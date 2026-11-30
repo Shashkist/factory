@@ -636,6 +636,8 @@ in force · factory · 2026-11-30 · revertible
 **Context.** Round 2 of #157 (#133) was CHANGES at 8a0cbdd: all six round-1 blockers verified fixed, one new blocker (macOS: `install` never creates the state folder that the plist's `StandardOutPath` points into, so launchd never starts the job). The review limit is 2.
 **Decision.** The manager fixes it in one commit (`install` creates `state_dir()` before writing the entry, with a unit test); a fresh reviewer verifies only that fix as round 3 and the verdict is posted as `Review round 3: ...`. The seven non-blocking items of round 2 go to one follow-up issue.
 **Why.** A one-line fix with a test; the skill's rule for last-round CHANGES.
+Decides: #157 round 3
+
 **Revert.** Revert the fix commit.
 
 **D59 amendment 2 (review round 1 of #158).** Amendment 1's "crew nodes carry no repository and are not covered" is withdrawn: it narrowed the owner's "no crew names" criterion. When any connected repository is private, the live view blanks the `title` and `label` of every crew node (type, state, tool and times stay), and a private repository's step events also lose their `substep` text (only `finished` is kept). The read token is owner item O2; Learning Factory's dashboard workflow wires it by reference (an LF issue).
