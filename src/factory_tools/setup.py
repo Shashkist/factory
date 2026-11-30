@@ -263,7 +263,7 @@ def put(wt: Path, rel: str, data: str) -> None:
 def body(files: list[str], pin: str, tag: str, labels: list[str], starter: str = "") -> str:
     lines = ["Makes this repository ready for the Factory.", "", "Files:"]
     lines += [f"- `{f}`" for f in files]
-    if starter:
+    if starter and any(f.startswith(".github/workflows/") for f in files):
         lines += ["", STARTER_NOTE.format(starter=starter)]
     lines += ["", f"CI pin: `{pin}` ({tag}). Move it in a pull request to take a newer release."]
     lines += ["", "Labels created: " + (", ".join(f"`{x}`" for x in labels) or "none")]
