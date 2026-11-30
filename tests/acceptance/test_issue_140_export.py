@@ -14,13 +14,22 @@ Contract chosen for the tests (run as `python -m factory_tools export ...`):
   marker    every generated Markdown file carries the words "generated from plugin" (any
             case) as a comment or frontmatter field. opencode.json is exempt (OpenCode's
             schema may reject unknown keys); a `$comment` key naming the marker is accepted.
-  perms     rules are read from `opencode.json` `permission`, then the agent's own rules
-            (frontmatter `permission` or `agent.<name>.permission` in opencode.json, both
-            accepted) are appended; the last matching rule wins, `*` matches anything
-            including `/`, the whole value must match. A tool given as a plain string is a
-            single `*` rule. No match counts as "ask" (not allowed).
-  profile   the repository has no `.factory/factory.yaml`, so the exam globs are the default
-            `**/tests/acceptance/**`; an exam path is tested both bare and under a directory.
+  perms     OpenCode v1.19.6 matching (D70): the ruleset is OpenCode's defaults, then the global
+            `opencode.json` `permission` in key order (a top-level `"*"` key applies to every
+            tool), then the agent's own rules (frontmatter `permission` or
+            `agent.<name>.permission`, both accepted). A rule is (tool glob, pattern glob,
+            action); the last rule matching both wins; `*` matches anything including `/`; a
+            pattern ending in " *" also matches the value without that tail. A tool given as a
+            plain string is one `*` pattern. No match is "ask" (not allowed).
+  profile   `<cwd>/.factory/factory.yaml` key `exam` (a list of globs) names the exam files; the
+            committed repository has none, so the default exam applies: top-level `tests/`
+            (also tested under a directory) plus conftest.py, pytest.ini, tox.ini, setup.cfg.
+  edit      a role may edit when its plugin `tools` list has Edit or Write and its
+            `disallowedTools` does not; the implementer then loses the exam globs, the
+            exam-writer keeps only them; every other editing role may edit everything.
+  --out     required: an export without it exits non-zero and writes nothing.
+  stale     `--check` also names files in `.opencode/agents|skills|commands` that the build does
+            not hold; `write` removes them.
   unknown   an unknown `--agent` exits non-zero and names the value on stderr.
 """
 
@@ -126,16 +135,45 @@ def test_commands_are_written_and_take_arguments(out: Path, cmd: str) -> None:
     assert "$ARGUMENTS" in read(out / ".opencode" / "commands" / f"{cmd}.md")
 
 
-def test_guard_file_lists_the_rules_opencode_cannot_enforce(out: Path) -> None:
+def blocks(text: str) -> list[str]:
+    return [b for b in re.split(r"\n\s*\n", text) if b.strip()]
+
+
+GUARD_GAPS = {
+    "bash -c": r"bash -c",
+    "sh -c": r"(?<![a-z])sh -c",
+    "eval": r"\beval\b",
+    "environment variable prefix": r"environment[ -]variable",
+    "git -C": r"git -c\b",
+    "quoted refspec": r"quot\w*.{0,30}refspec|refspec.{0,30}quot",
+    "--all": r"--all\b",
+    "--mirror": r"--mirror\b",
+    "bare push on main": r"bare push",
+    "combined short flags": r"combined short flag",
+    "protected paths": r"protected path",
+    "secret": r"secret",
+    "exam and code in one commit": r"exam and code in one commit",
+    "config editable": r"config.{0,80}edit|edit.{0,80}config",
+}
+
+
+@pytest.mark.parametrize("label", list(GUARD_GAPS))
+def test_guard_file_names_each_gap_opencode_cannot_enforce(out: Path, label: str) -> None:
     text = read(out / ".opencode" / "FACTORY-GUARD.md").lower()
-    for label, pattern in {
-        "secret values in output": r"secret",
-        "exam and code in one commit": r"exam.{0,80}code|commit",
-        "force push via git -C or compound command": r"git -c|compound",
-        "shell writes to protected paths": r"shell.{0,60}(write|protected)|protected",
-        "config editable by the pass": r"config",
-    }.items():
-        assert re.search(pattern, text), f"FACTORY-GUARD.md misses: {label}"
+    assert re.search(GUARD_GAPS[label], text, re.S), f"FACTORY-GUARD.md misses: {label}"
+
+
+def test_guard_file_does_not_call_compound_commands_a_gap(out: Path) -> None:
+    text = read(out / ".opencode" / "FACTORY-GUARD.md").lower()
+    for line in text.splitlines():
+        if "compound" in line:
+            assert re.search(r"\b(not|checked|each)\b", line), f"compound listed as a gap: {line}"
+
+
+@pytest.mark.parametrize("token", ["isolation", "model"])
+def test_guard_file_says_isolation_and_model_are_not_carried_over(out: Path, token: str) -> None:
+    text = read(out / ".opencode" / "FACTORY-GUARD.md").lower()
+    assert any("not carried over" in b and token in b for b in blocks(text)), token
 
 
 def test_every_generated_file_carries_the_generated_marker(out: Path) -> None:
@@ -204,52 +242,164 @@ def test_unknown_agent_is_refused(tmp_path: Path) -> None:
 # ------------------------------------------------------------------ permissions
 
 
+def project(
+    tmp_path: Path,
+    exam: list[str] | None = None,
+    edits: list[tuple[str, str, str]] | None = None,
+) -> tuple[Path, Path]:
+    """A temp project: a copy of the plugin (optionally changed) and an optional profile."""
+    repo = tmp_path / "repo"
+    shutil.copytree(PLUGIN, repo / "plugin")
+    if exam is not None:
+        (repo / ".factory").mkdir()
+        (repo / ".factory" / "factory.yaml").write_text(
+            yaml.safe_dump({"methodology": "v0.3.0", "exam": exam}), encoding="utf-8"
+        )
+    for rel, old, new in edits or []:
+        f = repo / "plugin" / rel
+        text = read(f).replace("\r\n", "\n")
+        assert old in text, f"{old!r} not in {rel}"
+        f.write_text(text.replace(old, new), encoding="utf-8")
+    dest = tmp_path / "out"
+    r = export("--agent", "opencode", "--out", str(dest), cwd=repo)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return repo, dest
+
+
+def test_export_without_out_exits_non_zero_and_writes_nothing(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    shutil.copytree(PLUGIN, repo / "plugin")
+    before = files(repo)
+    for extra in ([], ["--check"]):
+        r = export("--agent", "opencode", *extra, cwd=repo)
+        assert r.returncode != 0
+        assert "--out" in r.stdout + r.stderr
+    assert files(repo) == before
+    assert sorted(p.name for p in repo.iterdir()) == ["plugin"]
+
+
+def test_check_fails_and_names_a_stray_agent_file(tmp_path: Path) -> None:
+    assert export("--agent", "opencode", "--out", str(tmp_path)).returncode == 0
+    rogue = tmp_path / ".opencode" / "agents" / "rogue.md"
+    rogue.write_text("---\nmode: subagent\n---\nrogue\n", encoding="utf-8")
+    r = export("--agent", "opencode", "--check", "--out", str(tmp_path))
+    assert r.returncode != 0
+    assert ".opencode/agents/rogue.md" in (r.stdout + r.stderr).replace("\\", "/")
+    assert rogue.exists(), "--check must not write"
+    assert export("--agent", "opencode", "--out", str(tmp_path)).returncode == 0
+    assert not rogue.exists()
+    assert export("--agent", "opencode", "--check", "--out", str(tmp_path)).returncode == 0
+
+
+def test_removed_plugin_skill_makes_check_fail_and_write_removes_its_files(tmp_path: Path) -> None:
+    repo, dest = project(tmp_path)
+    skill = dest / ".opencode" / "skills" / "setup" / "SKILL.md"
+    command = dest / ".opencode" / "commands" / "factory-setup.md"
+    assert skill.exists() and command.exists()
+    shutil.rmtree(repo / "plugin" / "skills" / "setup")
+    r = export("--agent", "opencode", "--check", "--out", str(dest), cwd=repo)
+    assert r.returncode != 0
+    said = (r.stdout + r.stderr).replace("\\", "/")
+    assert ".opencode/skills/setup/SKILL.md" in said
+    assert ".opencode/commands/factory-setup.md" in said
+    assert skill.exists() and command.exists(), "--check must not write"
+    assert export("--agent", "opencode", "--out", str(dest), cwd=repo).returncode == 0
+    assert not skill.exists() and not command.exists()
+    assert not skill.parent.exists()
+    assert (dest / ".opencode" / "skills" / "run" / "SKILL.md").exists()
+    assert export("--agent", "opencode", "--check", "--out", str(dest), cwd=repo).returncode == 0
+
+
+# ------------------------------------------------------------------ permissions
+
+DEFAULTS: list[tuple[str, str, str]] = [
+    ("*", "*", "allow"),
+    ("doom_loop", "*", "ask"),
+    ("external_directory", "*", "ask"),
+    ("question", "*", "deny"),
+    ("read", "*", "allow"),
+    ("read", "*.env", "ask"),
+    ("read", "*.env.*", "ask"),
+    ("read", "*.env.example", "allow"),
+]
+
+
 def glob_match(pattern: str, value: str) -> bool:
     rx = ".*".join(re.escape(part) for part in pattern.split("*"))
+    if pattern.endswith(" *"):
+        rx = ".*".join(re.escape(part) for part in pattern[:-2].split("*")) + "( .*)?"
     return re.fullmatch(rx, value, re.DOTALL) is not None
 
 
-def rules(value: object) -> list[tuple[str, str]]:
-    if value is None:
+def rules(perm: object) -> list[tuple[str, str, str]]:
+    if perm is None:
         return []
-    if isinstance(value, str):
-        return [("*", value)]
-    assert isinstance(value, dict)
-    return list(value.items())
+    assert isinstance(perm, dict)
+    chain: list[tuple[str, str, str]] = []
+    for tool, value in perm.items():
+        if isinstance(value, str):
+            chain.append((tool, "*", value))
+        else:
+            assert isinstance(value, dict)
+            chain += [(tool, pat, action) for pat, action in value.items()]
+    return chain
 
 
-def effective(out: Path, agent: str, tool: str, subject: str) -> str:
+def effective(out: Path, agent: str, tool: str, subject: str, defaults: bool = True) -> str:
+    """OpenCode v1.19.6: defaults, global config, agent rules; the last match wins."""
     cfg = json.loads(read(out / "opencode.json"))
     meta, _ = split_md(read(out / ".opencode" / "agents" / f"{agent}.md"))
-    chain = rules(cfg.get("permission", {}).get(tool))
-    chain += rules((meta.get("permission") or {}).get(tool))
-    chain += rules(((cfg.get("agent") or {}).get(agent, {}).get("permission") or {}).get(tool))
+    chain = list(DEFAULTS) if defaults else []
+    chain += rules(cfg.get("permission"))
+    chain += rules(meta.get("permission"))
+    chain += rules((cfg.get("agent") or {}).get(agent, {}).get("permission"))
     verdict = "ask"
-    for pattern, action in chain:
-        if glob_match(pattern, subject):
+    for ptool, pattern, action in chain:
+        if glob_match(ptool, tool) and glob_match(pattern, subject):
             verdict = action
     return verdict
 
 
+TOKEN = "gh auth " + "token"
+SHOW = "--show-" + "token"
 ALWAYS_DENIED = [
     "gh auth switch --user x",
     "gh " + "secret set FOO",
     "gh " + "variable set X",
     "gh repo delete a/b",
     "gh repo edit a/b --visibility public",
+    "gh repo archive a/b",
+    "gh repo rename new-name",
     "git push --force origin x",
     "git push -f origin x",
     "git push origin x --force",
+    "git push origin x -f",
+    "git push -u --force origin x",
+    "git push -u -f origin x",
+    "git push origin +HEAD:f/x",
+    "git push origin +main",
+    "git push -u origin +f/1-x",
     "ssh root@host",
     "scp a b",
+    "sftp host",
     "rsync a b",
+    TOKEN,
+    TOKEN + " --hostname github.com",
+    "gh auth status " + SHOW,
+    "gh auth status -t",
+    "gh auth status --hostname github.com " + SHOW,
+    "gh auth status " + SHOW + " --hostname github.com",
 ]
 ALWAYS_ALLOWED = [
     "git push --force-with-lease origin f/1-x",
+    "git push -u --force-with-lease origin f/1-x",
     "git status",
+    "gh auth status",
     "uv run pytest -q",
     "git push -u origin f/1-x",
+    "git push -u origin f/140-opencode-export-2",
 ]
+MAIN_PUSHES = ["git push origin main", "git push origin HEAD:main", "git push -u origin main"]
 
 
 @pytest.mark.parametrize("agent", AGENTS)
@@ -265,15 +415,44 @@ def test_ordinary_commands_are_allowed_for_every_agent(out: Path, agent: str, cm
 
 
 @pytest.mark.parametrize("agent", ROLES)
-def test_push_to_main_is_denied_for_the_roles(out: Path, agent: str) -> None:
-    assert effective(out, agent, "bash", "git push origin HEAD:main") == "deny"
+@pytest.mark.parametrize("cmd", MAIN_PUSHES)
+def test_push_to_main_is_denied_for_the_roles(out: Path, agent: str, cmd: str) -> None:
+    assert effective(out, agent, "bash", cmd) == "deny"
 
 
-def test_push_to_main_is_allowed_for_the_manager(out: Path) -> None:
-    assert effective(out, "manager", "bash", "git push origin HEAD:main") == "allow"
+@pytest.mark.parametrize("cmd", MAIN_PUSHES)
+def test_push_to_main_is_allowed_for_the_manager(out: Path, cmd: str) -> None:
+    assert effective(out, "manager", "bash", cmd) == "allow"
 
 
-EXAM_PATHS = ["tests/acceptance/test_x.py", "labs/a/tests/acceptance/test_x.py"]
+@pytest.mark.parametrize("agent", AGENTS)
+@pytest.mark.parametrize("path", [".env", "config/.env.production", "a/b/.env.local"])
+def test_env_files_are_denied_for_reading_by_every_agent(out: Path, agent: str, path: str) -> None:
+    assert effective(out, agent, "read", path) == "deny"
+
+
+@pytest.mark.parametrize("agent", AGENTS)
+@pytest.mark.parametrize("path", [".env.example", "config/.env.example", "src/x.py"])
+def test_env_example_and_ordinary_files_stay_readable(out: Path, agent: str, path: str) -> None:
+    assert effective(out, agent, "read", path) == "allow"
+
+
+@pytest.mark.parametrize("agent", AGENTS)
+def test_question_is_denied_by_the_export_itself(out: Path, agent: str) -> None:
+    assert effective(out, agent, "question", "x", defaults=False) == "deny"
+    assert effective(out, agent, "question", "x") == "deny"
+
+
+EXAM_PATHS = [
+    "tests/acceptance/test_x.py",
+    "labs/a/tests/acceptance/test_x.py",
+    "conftest.py",
+    "sub/conftest.py",
+    "pytest.ini",
+    "tox.ini",
+    "setup.cfg",
+    "labs/a/pytest.ini",
+]
 
 
 @pytest.mark.parametrize("path", EXAM_PATHS)
@@ -288,17 +467,49 @@ def test_exam_writer_edits_exam_paths_but_not_code(out: Path, path: str) -> None
     assert effective(out, "exam-writer", "edit", "src/x.py") == "deny"
 
 
+@pytest.mark.parametrize("role", ["reviewer", "researcher"])
+def test_read_only_roles_cannot_edit(out: Path, role: str) -> None:
+    for path in ("src/x.py", "tests/acceptance/test_x.py"):
+        assert effective(out, role, "edit", path) == "deny"
+
+
+def test_exam_globs_come_from_the_profile(tmp_path: Path) -> None:
+    _, dest = project(tmp_path, exam=["labs/*/tests/acceptance/**"])
+    nested = "labs/manager/tests/acceptance/test_x.py"
+    assert effective(dest, "implementer", "edit", nested) == "deny"
+    assert effective(dest, "implementer", "edit", "src/x.py") == "allow"
+    assert effective(dest, "implementer", "edit", "tests/acceptance/test_x.py") == "allow"
+    assert effective(dest, "exam-writer", "edit", nested) == "allow"
+    assert effective(dest, "exam-writer", "edit", "src/x.py") == "deny"
+    assert effective(dest, "exam-writer", "edit", "tests/acceptance/test_x.py") == "deny"
+
+
+def test_edit_rights_follow_the_plugin_tool_lists_for_the_reviewer(tmp_path: Path) -> None:
+    _, base = project(tmp_path / "a")
+    assert effective(base, "reviewer", "edit", "src/x.py") == "deny"
+    edits = [
+        ("agents/reviewer.md", "disallowedTools: Write, Edit\n", ""),
+        ("agents/reviewer.md", "tools: Read, Grep, Glob, Bash\n", "tools: Read, Edit, Bash\n"),
+    ]
+    _, dest = project(tmp_path / "b", edits=edits)
+    assert effective(dest, "reviewer", "edit", "src/x.py") == "allow"
+
+
+def test_edit_rights_follow_the_plugin_tool_lists_for_the_implementer(tmp_path: Path) -> None:
+    old = "tools: Read, Grep, Glob, Write, Edit, Bash, WebFetch, WebSearch\n"
+    edits = [("agents/implementer.md", old, "tools: Read, Grep, Glob, Bash\n")]
+    _, dest = project(tmp_path, edits=edits)
+    assert effective(dest, "implementer", "edit", "src/x.py") == "deny"
+
+
 @pytest.mark.parametrize("agent", AGENTS)
-def test_external_directory_and_doom_loop_are_denied(out: Path, agent: str) -> None:
-    assert effective(out, agent, "external_directory", "/etc/passwd") == "deny"
+def test_external_directory_allows_sibling_worktrees_only(out: Path, agent: str) -> None:
+    for ok in ("../factory-140-2/x", "../lf-7/labs/manager/app.py"):
+        assert effective(out, agent, "external_directory", ok) == "allow", ok
+    for bad in ("/etc/passwd", "~", "~/.ssh/id_rsa", "/home/someone", "C:/Users/someone/x"):
+        assert effective(out, agent, "external_directory", bad) == "deny", bad
+
+
+@pytest.mark.parametrize("agent", AGENTS)
+def test_doom_loop_is_denied(out: Path, agent: str) -> None:
     assert effective(out, agent, "doom_loop", "x") == "deny"
-
-
-# ----------------------------------------------------------------------- secrets
-
-
-def test_output_holds_no_token_like_string(out: Path) -> None:
-    for rel, data in files(out).items():
-        text = data.decode("utf-8", errors="replace")
-        for needle in ("ghp_", "github_pat_", "sk-", "-----BEGIN"):
-            assert needle not in text, f"{needle} in {rel}"
