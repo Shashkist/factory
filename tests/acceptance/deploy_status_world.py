@@ -106,9 +106,9 @@ class World:
         }
         self.state["repos"][repo]["runs"].append(run)
 
-    def green(self, sha: str, *workflows: str) -> None:
+    def green(self, sha: str, *workflows: str, repo: str = HERE) -> None:
         for w in workflows:
-            self.run_on(w, sha)
+            self.run_on(w, sha, repo=repo)
 
     def running(self, workflow: str, sha: str, status: str = "in_progress") -> None:
         self.run_on(workflow, sha, status=status, conclusion=None)
