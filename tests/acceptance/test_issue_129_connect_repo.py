@@ -49,9 +49,9 @@ Command (module factory_tools.cli; run as `python -m factory_tools repos connect
   is closed with a comment; nothing else happens.
 * connect, repository missing or not pushable: the issue stays open and gets a comment. For a repository that
   is not pushable the comment says to add the account as a **collaborator**; for a missing one it names the
-  repository. A PRIVATE repository is refused with a comment that names #147 (private repositories are that
-  issue's work), issue left open. A slug whose parts do not start with a letter or digit, or that is `.`,
-  `..` or ends `.git`, is refused with a comment, and nothing happens.
+  repository. A PRIVATE repository is connected like a public one (D59, #147: its entry records
+  `visibility: private`, see test_issue_147_private_repos.py). A slug whose parts do not start with a letter
+  or digit, or that is `.`, `..` or ends `.git`, is refused with a comment, and nothing happens.
 * connect, repository already in the list (case-insensitive): no entry, no PR, no clone; the issue is closed
   with a comment that says it is **already** connected. An open list PR for the repository (branch
   `f/connect-<name>`) counts as already requested: no second PR, and the PR's URL is in the comment.
@@ -955,17 +955,24 @@ def test_c2_a_clone_path_that_is_already_in_the_list_is_refused_and_nothing_is_p
     assert w.heads(bare) == {"main"} and not (w.clones / "app").exists()
 
 
-# ---- D51 (8): private repositories are #147
+# ---- D51 (8), loosened by D59 (#147): a private repository is connected like a public one
 
-def test_c2_a_private_repository_is_refused_with_a_comment_that_names_147(tmp_path):
+def test_c2_a_private_repository_is_connected_like_a_public_one_and_its_entry_records_visibility_private(tmp_path):
     w = World(tmp_path)
-    bare = w.remote(NEW, perm="ADMIN", visibility="PRIVATE")
+    w.remote(NEW, perm="ADMIN", visibility="PRIVATE")
     w.issue(56, "Shashkist", NEW)
     p = w.cmd("connect", 56)
     assert p.returncode == 0, p.stdout + p.stderr
-    w.assert_refused(56, "#147")
-    w.assert_nothing_changed()
-    assert w.heads(bare) == {"main"}
+    s = w.load()
+    assert s["issues"]["56"]["state"] == "closed", w.closing_text(56)
+    pr = w.pr(LF)
+    assert pr is not None and pr["head"] == "f/connect-app", pr
+    text = w.show(w.origin, "f/connect-app", "docs/factory/repos.yaml")
+    new = text[len(w.repos_before.rstrip("\n")):]
+    assert re.search(r"(?m)^- repo: acme/app\s*$", new), new
+    assert re.search(r"(?m)^\s+visibility: private\s*$", new), new
+    repos, default, _ = read_back(text, tmp_path)
+    assert repos == [LF, FACTORY, NEW] and default == LF
 
 
 # ---- D51 (9): labels
