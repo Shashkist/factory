@@ -240,3 +240,58 @@ deploy:
 **The Hub (v1) adds** coordination when several people or machines work on one repository: atomic claims, a shared page with sign-in, and the GitHub App connector. A single user does not need it.
 
 **Repositories.** Public and private repositories can both be connected. A private repository's data is never shown on a public page (#129).
+
+## 20. The retrospective loop (v0.6)
+
+The factory looks at its own record on a fixed rhythm and turns what it finds into work. Epic #165. User-facing summary: `docs/retro.md`. Later issues of the epic link the paragraph they implement.
+
+### Cadence
+
+- A retro is due after N closed issues or D days since the last one, whichever comes first. Defaults: 15 closed issues or 3 days.
+- The profile can change both, for example `retro: {every_issues: 15, every_days: 3}`.
+- A due retro replaces the next new claim of a pass. Work in flight finishes first; nothing is dropped or interrupted.
+- The first retro counts from the first closed issue.
+
+### Inputs
+
+Only recorded facts. A retro reads:
+- the collector's numbers (#169);
+- the lessons ledger (#167);
+- open follow-ups;
+- incidents;
+- D-entries and their amendments;
+- pass logs.
+
+No impressions without a link. Every statement in the report points to a fact: an issue, a PR, a run, a ledger entry or a D-entry. A claim with no link is dropped.
+
+### Agenda
+
+Fixed, in this order. Each item has its own number so later issues can link it.
+
+1. **Previous retro actions.** Did they work? Show the "verify by" metric before and after.
+2. **What went wrong.** Each item with evidence and a root cause.
+3. **Architecture drift.** Where the code no longer matches the design.
+4. **Flaky tests.** Tests that failed and then passed with no change.
+5. **Error triage.** Group the recorded errors, rank them, name the top causes.
+6. **Security review.** Dependencies, secrets, workflow permissions, guard denials, as fixed by #173.
+7. **Tech debt.** What was left behind on purpose, and what it now costs.
+8. **Docs and design drift.** Where the spec, decisions or docs disagree with what runs.
+9. **Improvements to the factory itself.** Changes to roles, skills, tools or limits.
+
+### Outputs
+
+- A report at `docs/factory/retros/<date>.md`.
+- New or updated ledger entries (#167).
+- Action items as issues labelled `from:retro`. Each has:
+  - an owner repository: this client's repository, or Shashkist/factory when the cause is in the methodology or the tools;
+  - a priority by rule: p0 when it blocks the loop or exposes data, p1 when it repeated in this retro period, p2 for the rest;
+  - a "verify by" metric, which the next retro checks in agenda item 1.
+
+### Limits
+
+- At most 7 action items per retro. The rest go to the ledger as watched, and a later retro can promote them.
+- A retro is one pass at most. If it does not finish, it writes what it has and the next pass continues.
+
+### Privacy
+
+Reports and issues in a public repository hold no secret, no personal data and no raw error text. Quote the error class, the count and a link, never the message. Security findings follow #173: a real vulnerability goes to a private advisory or an owner item, never to a public issue.
