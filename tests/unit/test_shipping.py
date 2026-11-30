@@ -172,6 +172,36 @@ def test_a_ci_at_an_older_commit_does_not_license_a_deploy() -> None:
     assert shipping.decide([deploy(9, "b", 4)], "b", "main", gh, ci_runs=ci)[0] == "pending"
 
 
+def test_a_pending_deploy_with_older_deploys_is_one_compare_not_one_per_deploy() -> None:
+    compares: list[str] = []
+
+    def counting(args: list[str]) -> str:
+        compares.append(args[1])
+        return gh(args)
+
+    ci = [run(1, "b", created=1, updated=2)]
+    older = [deploy(100 - i, "a", 10 + i) for i in range(50)]  # older commits' Deploys
+    newest_first = [run(200, "b", "in_progress", None, created=5), *older]
+    assert shipping.decide(newest_first, "b", "main", counting, ci_runs=ci)[0] == "pending"
+    assert len(compares) <= 2
+
+
+def test_the_api_full_name_wins_over_the_repo_text() -> None:
+    renamed = {**run(1, "a"), "head_repository": {"full_name": "New/Name"}}
+
+    def fake(args: list[str]) -> str:
+        path = args[1]
+        if path == "repos/{owner}/{repo}":
+            return json.dumps({"default_branch": "main", "full_name": "New/Name"})
+        if "actions/workflows?" in path:
+            return json.dumps({"workflows": [{"id": 1, "name": "CI"}]})
+        if "/runs?" in path:
+            return json.dumps({"workflow_runs": [renamed]})
+        return gh(args)
+
+    assert shipping.status("a", "CI", None, fake, "Old/Name")[0] == "green"
+
+
 def test_workflows_are_read_100_to_a_page() -> None:
     seen: list[str] = []
 

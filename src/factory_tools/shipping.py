@@ -126,12 +126,6 @@ def decide(
             continue
         if not _ours(run, repo):
             continue
-        if (
-            ci_runs is not None
-            and run.get("event") == "workflow_run"
-            and not _ci_before(ci_runs, _parse(run["created_at"]), sha, branch, repo, gh)
-        ):
-            continue
         if run.get("event") in _PR_EVENTS:  # a fork's pull request from its own `main`
             continue
         if run["conclusion"] != "success" and run["conclusion"] not in _RED:
@@ -145,6 +139,12 @@ def decide(
                 break
             if relation not in _AHEAD:
                 continue
+        if (  # last: only a run that passed every stop rule above is worth a CI history lookup
+            ci_runs is not None
+            and run.get("event") == "workflow_run"
+            and not _ci_before(ci_runs, _parse(run["created_at"]), sha, branch, repo, gh)
+        ):
+            continue
         green = run["conclusion"] == "success"
         return (GREEN, run["updated_at"]) if green else (RED, None)
     return PENDING, None
@@ -166,7 +166,7 @@ def status(
 ) -> tuple[str, dict[str, str]]:
     info = _api(gh, "")
     branch = info["default_branch"]
-    repo = repo or info.get("full_name")
+    repo = info.get("full_name") or repo
     ids = _workflows(gh)
     for name in (ci, deploy):
         if name and name not in ids:
