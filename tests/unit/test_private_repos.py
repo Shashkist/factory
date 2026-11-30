@@ -71,3 +71,25 @@ def test_redaction_names_agents_in_order(monkeypatch: pytest.MonkeyPatch, tmp_pa
     out = progress.redact_private(evs)
     assert (out[0]["agent"], out[0]["title"], out[0]["detail"]) == ("private-1", "", "")
     assert out[1] == evs[1]
+
+
+def test_crew_is_blanked_unless_a_list_was_read_with_nothing_private(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("LF_REPOS_FILE", raising=False)
+    assert progress._crew_redacted() is False  # no list anywhere: only the built-in public pair
+    default = tmp_path / "docs" / "factory" / "repos.yaml"
+    default.parent.mkdir(parents=True)
+    default.write_text("- repo: a/b\n  default: true\n- repo: c/d\n  visibility: private\n")
+    assert progress._crew_redacted() is True  # the default list, as the claims read it
+    default.write_text("- repo: a/b\n  default: true\n- repo: c/d\n  visibility: public\n")
+    assert progress._crew_redacted() is False
+    for bad in ("[" * 5000, "x" * (progress.REPOS_FILE_MAX + 1), "just: a mapping\n"):
+        default.write_text(bad)
+        assert progress._crew_redacted() is True, bad[:20]  # unusable fails closed
+    listed = tmp_path / "listed.yaml"
+    monkeypatch.setenv("LF_REPOS_FILE", str(listed))
+    assert progress._crew_redacted() is True  # named but missing fails closed
+    listed.write_text("- repo: a/b\n  default: true\n")
+    assert progress._crew_redacted() is False

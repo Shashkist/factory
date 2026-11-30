@@ -134,7 +134,7 @@ Build the public live view from the events. Option: `--out` (required, the outpu
 factory-tools progress render --out live.json
 ```
 
-When `$LF_REPOS_FILE` marks a repository `visibility: private`, the issue titles, step details and agent names of its events are left out of the output (agents show as `private-1`, `private-2`).
+When `$LF_REPOS_FILE` marks a repository private (any `visibility` other than `public`; no key is public), the issue titles, step details and agent names of its events are left out of the output (agents show as `private-1`, `private-2`), and their substep text becomes `private` (only `finished` is kept). Crew nodes carry no repository, so their titles and labels are blanked for every node unless the repositories list (`$LF_REPOS_FILE`, else `docs/factory/repos.yaml` in the working directory, as the claims read it) was read and marks nothing private: a named but missing, oversized or unparsable list blanks them too. Type, state, tool and times stay.
 
 ### `factory-tools progress publish`
 

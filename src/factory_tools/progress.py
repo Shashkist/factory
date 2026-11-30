@@ -135,29 +135,49 @@ def _repo_list() -> _RepoList:
     return _repo_cache[key]
 
 
-def _private_repos() -> frozenset[str]:
-    """Lower-case names of the listed repositories marked `visibility: private`; empty when the
-    list is absent or unusable (the built-in pair is public)."""
-    path = os.environ.get("LF_REPOS_FILE")
-    if not path:
-        return frozenset()
+def _read_private(path: Path) -> frozenset[str] | None:
+    """Lower-case names of the repositories `path` marks private (any `visibility` other than
+    `public`; no key is public); None when the file is missing or unusable."""
     try:
         if os.stat(path).st_size > REPOS_FILE_MAX:
-            return frozenset()
+            return None
         import yaml
 
-        data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
-        rows = data if isinstance(data, list) else []
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if not isinstance(data, list):
+            return None
         return frozenset(
             r["repo"].lower()
-            for r in rows
+            for r in data
             if isinstance(r, dict)
             and isinstance(r.get("repo"), str)
             and r.get("visibility") is not None
             and str(r["visibility"]).strip().lower() != "public"
         )
     except Exception:
+        return None
+
+
+def _private_repos() -> frozenset[str]:
+    """Lower-case names of the repositories $LF_REPOS_FILE marks private; empty when the list is
+    absent or unusable (step events then use the built-in public pair, which drops the others)."""
+    path = os.environ.get("LF_REPOS_FILE")
+    if not path:
         return frozenset()
+    return _read_private(Path(path)) or frozenset()
+
+
+def _crew_redacted() -> bool:
+    """Whether crew titles and labels are blanked. Fails closed: they stay only when the
+    repositories list ($LF_REPOS_FILE, else docs/factory/repos.yaml here, as the claims read it)
+    was read and marks no repository private. With neither file there is no list: only the
+    built-in public pair."""
+    env = os.environ.get("LF_REPOS_FILE")
+    path = Path(env) if env else Path("docs") / "factory" / "repos.yaml"
+    if not env and not path.exists():
+        return False
+    private = _read_private(path)
+    return private is None or bool(private)
 
 
 def redact_private(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -441,7 +461,7 @@ def render_crew(at: datetime) -> list[dict[str, Any]]:
 
         pf = os.environ.get("LF_PROGRESS_FILE")
         nodes = crew.build(Path(d), at, scrub, Path(pf + ".crew-cache.json") if pf else None)
-        if _private_repos():  # crew titles and labels can name private work: blank them all
+        if _crew_redacted():  # crew titles and labels can name private work: blank them all
             nodes = [_blank_crew(n) for n in nodes]
         return nodes
     except Exception:  # noqa: BLE001 - the crew view must never break the publisher
