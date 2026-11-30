@@ -161,6 +161,16 @@ VERIFY = {  # kind -> (commands present, commands absent)
 }
 
 
+ATTRIBUTION = r"claude|co-authored|generated with|\bAI\b"
+
+
+def without_kit_paths(text: str) -> str:
+    """The text minus the kit's own file names (CLAUDE.md is one of them)."""
+    for path in KIT_FILES:
+        text = text.replace(path, "")
+    return text
+
+
 @pytest.fixture(params=list(KINDS))
 def kind(request: pytest.FixtureRequest) -> str:
     return str(request.param)
@@ -366,7 +376,7 @@ def test_pr_body_lists_the_files_the_pin_and_the_labels(kit: World) -> None:
     assert pin in body
     for label in kit.state()["labels"]:
         assert label in body
-    assert not re.search(r"claude|co-authored|generated with|\bAI\b", body, re.I)
+    assert not re.search(ATTRIBUTION, without_kit_paths(body), re.I)
 
 
 def test_labels_are_created_through_gh_in_the_four_families(kit: World) -> None:
@@ -416,7 +426,7 @@ def test_nothing_is_pushed_to_the_default_branch(fresh: World) -> None:
     assert heads == ["refs/heads/factory/setup", "refs/heads/main"]
     assert fresh.branch() == "main"
     msg = git(fresh.remote, "log", "--format=%an %ae %B", f"main..{HEAD}")
-    assert not re.search(r"claude|co-authored|generated with|\bAI\b", msg, re.I)
+    assert not re.search(ATTRIBUTION, without_kit_paths(msg), re.I)
 
 
 def test_no_secret_from_the_environment_is_read_into_anything(kit: World) -> None:
@@ -509,7 +519,7 @@ def test_a_missing_prerequisite_stops_with_one_clear_line_and_writes_nothing(
 def test_a_missing_prerequisite_exits_2(py: World) -> None:
     r = py.run(missing="uv")
     assert r.returncode == 2
-    assert len(lines(r)) == 1 and re.search(r"uv", lines(r)[0])
+    assert len(lines(r)) == 1 and re.search(r"\buv\b", lines(r)[0])
 
 
 def test_a_directory_that_is_not_a_git_repository_stops_with_one_line(tmp_path: Path) -> None:
