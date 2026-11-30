@@ -11,7 +11,8 @@ Run as: python fake_gh_deploy_status.py <gh args>, with FAKE_GH_STATE pointing a
                    "title": "chore: x", "status": "completed",
                    "conclusion": "success", "sha": "<sha>", "branch": "main",
                    "event": "push", "created": "2026-11-29T10:00:00Z",
-                   "updated": "2026-11-29T10:00:30Z"}]}}}
+                   "updated": "2026-11-29T10:00:30Z",
+                   "head_repo": "someone/fork"}]}}}   # head_repo: optional, default the repository
 
 A run's `workflow` is the WORKFLOW's name. Its `name` is the RUN name, as in the REST API; it
 defaults to the workflow name and may differ (`run-name: Deploy <sha>`).
@@ -22,14 +23,17 @@ Calls served (anything else exits 2 with "unsupported", which fails the exam on 
   --json ...`: a JSON list, newest first, camelCase like gh: databaseId, name (the DISPLAY
   TITLE, as in the real gh), workflowName, status, conclusion, headSha, headBranch, event,
   createdAt. The field list after --json and any --jq are ignored. --limit truncates.
-* `api repos/<o>/<r>/actions/workflows`: {"total_count": n, "workflows": [{id, name, path,
-  state}]}; `path` is `.github/workflows/<slug>.yml`.
+* `api repos/<o>/<r>/actions/workflows[?per_page=..&page=..]`: {"total_count": n, "workflows":
+  [{id, name, path, state}]}; `path` is `.github/workflows/<slug>.yml`. Paged like the REST
+  API: per_page defaults to 30 and is capped at 100, page starts at 1 (so a workflow beyond the
+  first 30 is not seen without per_page); with `--paginate` every page is printed.
 * `api repos/<o>/<r>/actions/workflows/<id or file>/runs[?branch=..&head_sha=..&status=..
   &event=..&per_page=..&page=..]` and the generic `api repos/<o>/<r>/actions/runs[?same]`:
   {"total_count": n, "workflow_runs": [...]}, newest first, snake_case like the REST API: id,
   workflow_id, name (the RUN name), display_title, status, conclusion, head_sha, head_branch,
-  event, created_at, updated_at. Paged: per_page defaults to 30 and is capped at 100, page
-  starts at 1, so a long list needs more than one call. With `--paginate` every page is
+  event, created_at, updated_at, head_repository {full_name} (the repository the run's head
+  commit lives in: a fork's run names the fork). Paged: per_page defaults to 30 and is capped
+  at 100, page starts at 1, so a long list needs more than one call. With `--paginate` every page is
   printed, one JSON object after the other, as gh does.
 * A `repos/{owner}/{repo}` path means the repository of the checkout (the state's `default`),
   never the repository the command was asked about.
@@ -117,6 +121,9 @@ def slug(name: str) -> str:
     return "".join(c if c.isalnum() else "-" for c in name.lower())
 
 
+CANON = {"name": ""}
+
+
 def rest_run(state: dict, r: dict) -> dict:
     name = r.get("name") or r["workflow"]
     return {
@@ -125,6 +132,7 @@ def rest_run(state: dict, r: dict) -> dict:
         "conclusion": r["conclusion"], "head_sha": r["sha"], "head_branch": r["branch"],
         "event": r["event"], "created_at": r["created"],
         "updated_at": r.get("updated") or r["created"],
+        "head_repository": {"full_name": r.get("head_repo") or CANON["name"]},
     }
 
 
@@ -184,17 +192,28 @@ elif group == "api":
         path = "repos/" + s["default"] + path[len("repos/{owner}/{repo}"):]
     parts = path.split("/")
     state = lookup("/".join(parts[1:3]))
+    CANON["name"] = next(k for k in s["repos"] if k.lower() == "/".join(parts[1:3]).lower())
     rest = "/".join(parts[3:])
     if rest == "":
         save()
         print(json.dumps({"default_branch": state["default_branch"]}))
     elif rest == "actions/workflows":
         ids = workflows_of(state)
-        save()
-        print(json.dumps({"total_count": len(ids), "workflows": [
+        q = {k: v[-1] for k, v in parse_qs(query).items()}
+        listed = [
             {"id": i, "name": n, "path": ".github/workflows/" + slug(n) + ".yml",
              "state": "active"} for n, i in ids.items()
-        ]}))
+        ]
+        per_page = min(int(q.get("per_page", 30)), 100)
+        pages = [listed[i:i + per_page] for i in range(0, len(listed), per_page)] or [[]]
+        save()
+        if "--paginate" in args:
+            for chunk in pages:
+                print(json.dumps({"total_count": len(listed), "workflows": chunk}))
+        else:
+            number = max(int(q.get("page", 1)), 1)
+            chunk = pages[number - 1] if number <= len(pages) else []
+            print(json.dumps({"total_count": len(listed), "workflows": chunk}))
     elif rest == "actions/runs" or (
         rest.startswith("actions/workflows/") and rest.endswith("/runs")
     ):
