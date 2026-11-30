@@ -216,9 +216,17 @@ class _Request:
         found = json.loads(
             _gh(
                 *("pr", "list", "-R", self.origin, "--head", branch),
-                *("--state", "open", "--json", "url"),
+                *("--state", "open", "--json", "url,title,isCrossRepository"),
             )
         )
+        # Only the factory's own PR for this very repository: a fork's PR from a branch of the
+        # same name, or the PR of another owner's repository with the same name, is not one.
+        found = [
+            p
+            for p in found
+            if not p.get("isCrossRepository")
+            and self.slug.lower() in str(p.get("title", "")).lower().split()
+        ]
         if found:
             self.say(f"Already requested: {found[0]['url']} is open for {self.slug}.", True)
         return bool(found)
@@ -286,9 +294,9 @@ class _Request:
         if reason:
             self.say(reason, False)
             return
-        path = _norm(Path(self.a.clone_root or self.here.resolve().parent) / name)
-        clone = Path(path)
-        if any(_norm(e["clone"]) == path for e in self.entries if e.get("clone")):
+        path = os.path.abspath(Path(self.a.clone_root or self.here.resolve().parent) / name)
+        clone = Path(path)  # written and cloned as named; _norm only for comparing
+        if any(_norm(e["clone"]) == _norm(path) for e in self.entries if e.get("clone")):
             self.say(f"The clone folder {name} is already used by a listed repository.", False)
             return
         if clone.exists() and (

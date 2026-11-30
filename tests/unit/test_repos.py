@@ -36,3 +36,23 @@ def test_the_repository_slug_pattern() -> None:
     assert repos.SLUG.match("acme/app-1.x_y")
     for bad in ("app", "a/b/c", "acme/", "/app", "a/b&c", "a/b\n", "acme/..", "-x/y", "../.."):
         assert not repos.SLUG.match(bad)
+
+
+def test_only_the_factorys_own_list_pr_counts_as_already_requested(
+    monkeypatch,  # type: ignore[no-untyped-def]
+) -> None:
+    import json
+
+    req = object.__new__(repos._Request)
+    req.slug, req.origin = "acme/app", "o/factory"
+    said: list[str] = []
+    req.say = lambda text, close: said.append(text)  # type: ignore[method-assign]
+    prs = [
+        {"url": "u/fork", "title": "chore(factory): connect acme/app", "isCrossRepository": True},
+        {"url": "u/other", "title": "chore(factory): connect other/app", "isCrossRepository": False},
+    ]
+    monkeypatch.setattr(repos, "_gh", lambda *a: json.dumps(prs))
+    assert not req.already_requested("f/connect-app") and not said
+    own = {"url": "u/own", "title": "chore(factory): connect ACME/app", "isCrossRepository": False}
+    prs.append(own)
+    assert req.already_requested("f/connect-app") and "u/own" in said[0]
