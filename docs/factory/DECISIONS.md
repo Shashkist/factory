@@ -616,3 +616,12 @@ in force · factory · 2026-11-30 · revertible
 **Why.** D51 item 8 was a stop-gap naming #147; the owner's criteria replace it.
 **Alternatives.** Leave the #129 case and pin #147 without criterion 3 (the issue would ship without its main criterion).
 **Revert.** Revert the exam and code commits of #147; the refusal comes back with the #129 case.
+
+## D60 · #133 portable runner contract
+in force · factory · 2026-11-30 · revertible
+
+**Context.** The #133 exam (141ccb5, 36 cases) fixes choices the issue leaves open.
+**Decision.** (1) `factory-tools runner once|install|uninstall|status`. (2) `once` runs ONE headless pass (`claude -p <prompt naming factory:factory>`, argv list, no shell, cwd `--repo-dir`) only when a listed repository (the `--repo` ones, else `docs/factory/repos.yaml`) has an unclaimed `status:ready` issue or an open `f/` PR; a failing `gh` skips the pass (exit 0) and the next tick tries again. (3) Lock file with the holder's pid: live pid = "another pass is running" (exit 0), dead or unreadable = stale, taken over; removed however the pass ends. (4) Exit codes: 0 done / no work / lock held / gh failed / silent pass (a "no output" warning); 1 pass failed; 3 sign-in expired ("sign in again", LF's patterns); 124 time limit (`--max-minutes`), the whole process tree killed. (5) `install --dry-run` prints the entry, never writes: Windows `schtasks /Create` task `FactoryRunner`; macOS plist `dev.factory.runner`; Linux `factory-runner.service` + `.timer`; default every 30 minutes. `uninstall --dry-run` prints what it removes; `status` says `installed`/`not installed`. (6) Skill `plugin/skills/run/SKILL.md` runs one pass now by loading the `factory` skill. Not in #133: LF's switch to the runner (a separate LF issue, criterion 3), progress hooks (#117), keep-awake, the PAUSE file.
+**Why.** The smallest portable core that carries LF's runner lessons (one at a time, time limit with no orphans, sign-in expiry, no-output alert) and is testable on Linux CI with fakes.
+**Alternatives.** Port the PowerShell runner as-is (Windows only); a long-running daemon instead of the OS scheduler (one more process to keep alive).
+**Revert.** Revert the #133 exam and code commits.
