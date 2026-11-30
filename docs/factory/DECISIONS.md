@@ -629,3 +629,11 @@ in force · factory · 2026-11-30 · revertible
 **D59 amendment 1 (the #147 exam, 0e1547a).** An entry with no `visibility` key is public. "N in progress" counts open issues labelled `status:in-progress`. With the token, every `gh` call naming the private repository runs with `GH_TOKEN` set to it (never in an argument); without it, no `gh` call names that repository. Published for a private repository: its name and the two counts only. The live view (`progress render`) drops issue titles, step details and agent names of its events; crew nodes from transcripts carry no repository and are not covered.
 
 **D60 amendment 1 (review round 1 of #157).** The exam commit is a9638c9 (141ccb5 rebased, same content). "Is there work?" also counts: an open `status:in-progress` issue whose claim is older than the stale limit (a pass stopped before its PR), a closed issue still labelled `status:in-review` (a pending close), and an open `connect-repo` or `disconnect-repo` request. The lock is an OS lock held on an open handle for the whole pass (`msvcrt.locking` / `fcntl.flock`); the pid in it is information only. On Windows the runner puts the pass in a kill-on-close job object; on POSIX it kills the process group in a `finally` and on SIGTERM, SIGHUP and SIGINT. `once` appends its result line and the pass output to `runner.log` beside the lock; scheduler entries carry the installer's PATH. The prompt asks the pass to stop 20 minutes before the kill.
+
+## D61 · #157 round 2 (the last): the manager fixes the one blocker; a fresh reviewer verifies it as round 3
+in force · factory · 2026-11-30 · revertible
+
+**Context.** Round 2 of #157 (#133) was CHANGES at 8a0cbdd: all six round-1 blockers verified fixed, one new blocker (macOS: `install` never creates the state folder that the plist's `StandardOutPath` points into, so launchd never starts the job). The review limit is 2.
+**Decision.** The manager fixes it in one commit (`install` creates `state_dir()` before writing the entry, with a unit test); a fresh reviewer verifies only that fix as round 3 and the verdict is posted as `Review round 3: ...`. The seven non-blocking items of round 2 go to one follow-up issue.
+**Why.** A one-line fix with a test; the skill's rule for last-round CHANGES.
+**Revert.** Revert the fix commit.
