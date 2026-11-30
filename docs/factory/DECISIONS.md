@@ -625,3 +625,5 @@ in force · factory · 2026-11-30 · revertible
 **Why.** The smallest portable core that carries LF's runner lessons (one at a time, time limit with no orphans, sign-in expiry, no-output alert) and is testable on Linux CI with fakes.
 **Alternatives.** Port the PowerShell runner as-is (Windows only); a long-running daemon instead of the OS scheduler (one more process to keep alive).
 **Revert.** Revert the #133 exam and code commits.
+
+**D59 amendment 1 (the #147 exam, 0e1547a).** An entry with no `visibility` key is public. "N in progress" counts open issues labelled `status:in-progress`. With the token, every `gh` call naming the private repository runs with `GH_TOKEN` set to it (never in an argument); without it, no `gh` call names that repository. Published for a private repository: its name and the two counts only. The live view (`progress render`) drops issue titles, step details and agent names of its events; crew nodes from transcripts carry no repository and are not covered.
