@@ -135,6 +135,69 @@ def _repo_list() -> _RepoList:
     return _repo_cache[key]
 
 
+def _read_private(path: Path) -> frozenset[str] | None:
+    """Lower-case names of the repositories `path` marks private (any `visibility` other than
+    `public`; no key is public); None when the file is missing or unusable."""
+    try:
+        if os.stat(path).st_size > REPOS_FILE_MAX:
+            return None
+        import yaml
+
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if not isinstance(data, list):
+            return None
+        return frozenset(
+            r["repo"].lower()
+            for r in data
+            if isinstance(r, dict)
+            and isinstance(r.get("repo"), str)
+            and "visibility" in r
+            and str(r["visibility"]).strip().lower() != "public"
+        )
+    except Exception:
+        return None
+
+
+def _private_repos() -> frozenset[str]:
+    """Lower-case names of the repositories $LF_REPOS_FILE marks private; empty when the list is
+    absent or unusable (step events then use the built-in public pair, which drops the others)."""
+    path = os.environ.get("LF_REPOS_FILE")
+    if not path:
+        return frozenset()
+    return _read_private(Path(path)) or frozenset()
+
+
+def _crew_redacted() -> bool:
+    """Whether crew titles and labels are blanked. Fails closed: they stay only when the
+    repositories list ($LF_REPOS_FILE, else docs/factory/repos.yaml in the working directory) was
+    read and marks no repository private. No list read at all also blanks them: a publisher that
+    runs outside the checkout cannot see the list the claims were made under."""
+    env = os.environ.get("LF_REPOS_FILE")
+    path = Path(env) if env else Path("docs") / "factory" / "repos.yaml"
+    private = _read_private(path)
+    return private is None or bool(private)
+
+
+def redact_private(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Step events of a private repository lose the issue title, the detail and the agent name
+    (the agent becomes private-1, private-2, ... in order of appearance) and the substep text
+    (only `finished` is kept)."""
+    private = _private_repos()
+    if not private:
+        return events
+    names: dict[str, str] = {}
+    out = []
+    for e in events:
+        repo = canon_repo(e.get("repo")) if e.get("kind") == "step" else None
+        if repo and repo.lower() in private:
+            agent = names.setdefault(str(e.get("agent")), f"private-{len(names) + 1}")
+            e = {**e, "agent": agent, "title": "", "detail": ""}
+            if e.get("substep") != "finished":
+                e["substep"] = "private"
+        out.append(e)
+    return out
+
+
 def canon_repo(repo: object) -> str | None:
     """The full canonical name of a listed repository (the default's name when none is given),
     None for anything else (names are compared case-insensitively)."""
@@ -380,6 +443,11 @@ def render_workers(evs: list[dict[str, Any]], at: datetime) -> list[dict[str, An
 # ---- render: the public schema ------------------------------------------------------------------
 
 
+def _blank_crew(n: dict[str, Any]) -> dict[str, Any]:
+    kids = [_blank_crew(c) for c in n.get("children") or []]
+    return {**n, "title": "", "label": "", "children": kids}
+
+
 def render_crew(at: datetime) -> list[dict[str, Any]]:
     """Agents and subagents from the transcripts (factory_tools.crew). Off unless LF_CREW_DIR is set
     (the laptop runner sets it), so tests and other machines never read anyone's transcripts."""
@@ -390,7 +458,10 @@ def render_crew(at: datetime) -> list[dict[str, Any]]:
         from factory_tools import crew
 
         pf = os.environ.get("LF_PROGRESS_FILE")
-        return crew.build(Path(d), at, scrub, Path(pf + ".crew-cache.json") if pf else None)
+        nodes = crew.build(Path(d), at, scrub, Path(pf + ".crew-cache.json") if pf else None)
+        if _crew_redacted():  # crew titles and labels can name private work: blank them all
+            nodes = [_blank_crew(n) for n in nodes]
+        return nodes
     except Exception:  # noqa: BLE001 - the crew view must never break the publisher
         return []
 
@@ -411,7 +482,7 @@ def render(events: list[dict[str, Any]]) -> dict[str, Any]:
     # names normalised
     evs = [
         {**e, "at": at, **({"repo": lane_repo(e.get("repo"))} if e.get("kind") == "step" else {})}
-        for e in current_pass(events)
+        for e in redact_private(current_pass(events))
         if (at := _event_time(e.get("at"))) is not None
         and (
             e.get("kind") != "step"

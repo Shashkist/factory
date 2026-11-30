@@ -134,6 +134,8 @@ Build the public live view from the events. Option: `--out` (required, the outpu
 factory-tools progress render --out live.json
 ```
 
+When `$LF_REPOS_FILE` marks a repository private (any `visibility` other than `public`; no key is public), the issue titles, step details and agent names of its events are left out of the output (agents show as `private-1`, `private-2`), and their substep text becomes `private` (only `finished` is kept). Crew nodes carry no repository, so their titles and labels are blanked for every node unless the repositories list (`$LF_REPOS_FILE`, else `docs/factory/repos.yaml` in the working directory) was read and marks nothing private: no list at all, or a named but missing, oversized or unparsable one, blanks them too (a publisher started outside the checkout cannot see the list the claims read, so set `$LF_REPOS_FILE` there). An empty `visibility:` is not public. Type, state, tool and times stay.
+
 ### `factory-tools progress publish`
 
 Push the rendered live view with a key that can write only that file. Options: `--key` (required, the key file), `--host` (required), `--force`, `--min-age` (seconds since the last push).
@@ -291,7 +293,11 @@ Options: `--repo` (the repository the request issue lives in, default `Shashkist
 factory-tools repos connect 12 --repo Shashkist/factory --clone-root ..
 ```
 
-Reads `repo: owner/name` and `ship: main-ci|deploy-smoke` from the issue body, clones the repository next to the checkout (or reuses the clone), adds an entry to the list in a pull request cut from the fetched default branch (never forced), opens a starter-profile pull request on the new repository when its default branch has no `.factory/factory.yaml`, creates the factory labels and closes the issue. A private repository, a missing or read-only one, an existing branch of the same name, or a clone folder that belongs to another repository is refused with a comment and the issue stays open.
+Reads `repo: owner/name` and `ship: main-ci|deploy-smoke` from the issue body, clones the repository next to the checkout (or reuses the clone), adds an entry to the list in a pull request cut from the fetched default branch (never forced), opens a starter-profile pull request on the new repository when its default branch has no `.factory/factory.yaml`, creates the factory labels and closes the issue. The entry records `visibility: public` or `private` (lower case, from `gh repo view`). A private repository is connected like a public one, and the public dashboard shows only its name and two counts (open, in progress); a private repository's CI minutes are limited by GitHub's plan. A missing or read-only repository, an existing branch of the same name, or a clone folder that belongs to another repository is refused with a comment and the issue stays open.
+
+### Private repositories on the dashboard
+
+`python -m factory_tools.dashboard build` reads `visibility` per entry of the list (no key means public). For a private repository it publishes only the name and two counts, shown in its tab as "private repository, N open / N in progress". Reading them needs the environment variable `FACTORY_PRIVATE_READ_TOKEN`, a read-only token the owner installs as a secret and the job passes by reference (`${{ secrets.FACTORY_PRIVATE_READ_TOKEN }}`); it is set as `GH_TOKEN` only for `gh` calls that name that repository, and is never an argument, a log line or a published file. Without it (unset, empty or blank) the tab says "private repository, n/a", no call names the repository, and the build still succeeds.
 
 ### `factory-tools repos disconnect`
 

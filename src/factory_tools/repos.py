@@ -134,6 +134,7 @@ def _add(text: str, entry: dict[str, str]) -> str:
         text.rstrip("\n")
         + f"\n- repo: {entry['repo']}\n  clone: {entry['clone']}\n"
         + f"  ship: {entry['ship']}\n  default: false\n"
+        + (f"  visibility: {entry['visibility']}\n" if "visibility" in entry else "")
     )
 
 
@@ -195,6 +196,7 @@ class _Request:
 
     def __init__(self, a: argparse.Namespace, here: Path, slug: str, ship: str) -> None:
         self.a, self.here, self.slug, self.ship = a, here, slug, ship
+        self.visibility = "public"  # set by refusal() from `gh repo view`
         self.name = slug.split("/")[1]
         view = json.loads(_gh("repo", "view", "--json", "nameWithOwner,defaultBranchRef"))
         self.origin = view["nameWithOwner"]
@@ -278,8 +280,7 @@ class _Request:
                 f"The factory's account cannot push to {slug}. Add that account as a "
                 "collaborator with write access, then comment here."
             )
-        if str(info["visibility"]).upper() != "PUBLIC":
-            return f"{slug} is private; private repositories are handled in #147, not here."
+        self.visibility = "public" if str(info["visibility"]).upper() == "PUBLIC" else "private"
         return None
 
     def connect(self) -> None:
@@ -314,7 +315,7 @@ class _Request:
         profile = _profile_files(clone, default, self.ship)
         if profile and self.branch_taken(clone, PROFILE_BRANCH):
             return
-        new = {"repo": slug, "clone": path, "ship": self.ship}
+        new = {"repo": slug, "clone": path, "ship": self.ship, "visibility": self.visibility}
         entry_pr = _branch_pr(
             self.here,
             self.base,

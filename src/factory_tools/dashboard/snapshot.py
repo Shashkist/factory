@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import statistics
@@ -26,6 +27,7 @@ CLAIM_END = "-->"
 DAYS = 14
 WORKFLOWS = ("CI", "Deploy", "Smoke")
 GH_TIMEOUT = 60  # seconds, per gh call
+TOKEN_VAR = "FACTORY_PRIVATE_READ_TOKEN"  # read token for private repositories
 
 
 def parse_time(value: str) -> datetime:
@@ -170,11 +172,19 @@ def read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8") if path.is_file() else ""
 
 
-def gh_run(args: list[str]) -> str:
+def private_token() -> str:
+    return os.environ.get(TOKEN_VAR, "").strip()
+
+
+def gh_run(args: list[str], token: str = "") -> str:
+    """Run gh; a `token` becomes GH_TOKEN for this call only (never an argument)."""
+    env = {k: v for k, v in os.environ.items() if k != TOKEN_VAR}
+    if token:
+        env["GH_TOKEN"] = token
     try:
         proc = subprocess.run(
             ["gh", *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=GH_TIMEOUT,
+            timeout=GH_TIMEOUT, env=env,
         )
     except (subprocess.TimeoutExpired, OSError) as err:
         raise RuntimeError("gh " + " ".join(args[:2]) + " failed: " + type(err).__name__) from err
@@ -183,16 +193,34 @@ def gh_run(args: list[str]) -> str:
     return proc.stdout
 
 
-def gh_json(args: list[str]) -> Any:
-    return json.loads(gh_run(args))
+def gh_json(args: list[str], token: str = "") -> Any:
+    return json.loads(gh_run(args, token) if token else gh_run(args))
 
 
 class Source:
     """Where the raw GitHub data comes from: recorded fixtures or the gh CLI."""
 
-    def __init__(self, fixtures: Path | None, repo: str = "") -> None:
+    def __init__(self, fixtures: Path | None, repo: str = "", private: bool = False) -> None:
         self.fixtures = fixtures / repo.replace("/", "__") if fixtures else None
         self.repo = repo
+        self.private = private
+        self.token = private_token() if private else ""
+        self.readable = not private or bool(self.token)   # a private repository needs the token
+
+    def counts(self) -> dict[str, int] | None:
+        """A private repository's two published numbers; None (n/a) without token or read."""
+        if not self.readable:
+            return None
+        try:
+            issues = self.issues()
+            opened = [i for i in issues if i["state"] == "OPEN"]
+            return {
+                "open": len(opened),
+                "in_progress": sum("in-progress" in label_values(i, "status:") for i in opened),
+            }
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            print(f"warning: private repository not read: {type(err).__name__}", file=sys.stderr)
+            return None
 
     def _fixture(self, name: str) -> Any:
         assert self.fixtures is not None
@@ -205,7 +233,7 @@ class Source:
         return cast(list[dict[str, Any]], gh_json([
             "issue", "list", "-R", self.repo, "--state", "all", "--limit", "1000", "--json",
             "number,title,state,stateReason,labels,createdAt,closedAt,url",
-        ]))
+        ], self.token))
 
     def prs(self) -> list[dict[str, Any]]:
         if self.fixtures:
@@ -255,8 +283,22 @@ class Source:
 
 def read_repos(path: Path) -> list[str]:
     """The `repo: owner/name` entries of a repos.yaml, in file order; other keys are ignored."""
+    return [repo for repo, _ in read_entries(path)]
+
+
+def is_private(visibility: object) -> bool:
+    """A missing key is public; any value other than `public` is private."""
+    return visibility is not None and str(visibility).strip().lower() != "public"
+
+
+def read_entries(path: Path) -> list[tuple[str, bool]]:
+    """(repo, is private) per entry; an entry without a visibility is public."""
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or []
-    return [str(e["repo"]) for e in data if isinstance(e, dict) and e.get("repo")]
+    return [
+        (str(e["repo"]), is_private(e.get("visibility")))
+        for e in data
+        if isinstance(e, dict) and e.get("repo")
+    ]
 
 
 def tag(repo: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -287,7 +329,8 @@ def first_claim(
 
 
 def build(sources: list[Source], now: datetime) -> dict[str, Any]:
-    per_repo = [(s, s.issues()) for s in sources]
+    # a private repository is never read for text: only its two counts (see Source.counts)
+    per_repo = [(s, [] if s.private else s.issues()) for s in sources]
     fetched: dict[tuple[str, int], list[dict[str, Any]]] = {}
 
     def comments(src: Source, number: int) -> list[dict[str, Any]]:   # one fetch per issue
@@ -309,6 +352,15 @@ def build(sources: list[Source], now: datetime) -> dict[str, Any]:
     decisions: list[dict[str, Any]] = []
     owner_open: list[dict[str, Any]] = []
     for src, issues in per_repo:
+        if src.private:
+            repos[src.repo] = {
+                "visibility": "private",
+                "private_counts": src.counts(),
+                "issues": count_issues([]),
+                "claim": None,
+                "throughput": throughput([], now),
+            }
+            continue
         counts = count_issues(issues)
         own = first_claim([(src, issues)], comments)
         repos[src.repo] = {
@@ -359,7 +411,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     now = parse_time(args.now) if args.now else datetime.now(UTC)
     fixtures = Path(args.fixtures) if args.fixtures else None
-    sources = [Source(fixtures, r) for r in read_repos(Path(args.repos))]
+    sources = [Source(fixtures, r, p) for r, p in read_entries(Path(args.repos))]
     snap = build(sources, now)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
