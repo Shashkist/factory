@@ -55,12 +55,17 @@ def test_crew_nodes_are_kept_when_all_repositories_are_public(
 ) -> None:
     from factory_tools import crew
 
-    monkeypatch.delenv("LF_REPOS_FILE", raising=False)
+    listed = tmp_path / "repos.yaml"
+    listed.write_text("- repo: a/b\n  default: true\n- repo: c/d\n  visibility: public\n")
+    monkeypatch.setenv("LF_REPOS_FILE", str(listed))
     progress._repo_cache.clear()
     monkeypatch.setenv("LF_CREW_DIR", str(tmp_path))
     monkeypatch.setattr(crew, "build", lambda *a, **k: [{"title": "T", "label": "L"}])
     out = progress.render_crew(progress.parse("2026-01-01T00:00:00+00:00"))
     assert out == [{"title": "T", "label": "L"}]
+    monkeypatch.delenv("LF_REPOS_FILE")
+    monkeypatch.chdir(tmp_path)  # no list read at all: blanked (D65)
+    assert progress.render_crew(progress.parse("2026-01-01T00:00:00+00:00")) != out
 
 
 @pytest.mark.parametrize(

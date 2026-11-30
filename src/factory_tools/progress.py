@@ -151,7 +151,7 @@ def _read_private(path: Path) -> frozenset[str] | None:
             for r in data
             if isinstance(r, dict)
             and isinstance(r.get("repo"), str)
-            and r.get("visibility") is not None
+            and "visibility" in r
             and str(r["visibility"]).strip().lower() != "public"
         )
     except Exception:
@@ -169,13 +169,11 @@ def _private_repos() -> frozenset[str]:
 
 def _crew_redacted() -> bool:
     """Whether crew titles and labels are blanked. Fails closed: they stay only when the
-    repositories list ($LF_REPOS_FILE, else docs/factory/repos.yaml here, as the claims read it)
-    was read and marks no repository private. With neither file there is no list: only the
-    built-in public pair."""
+    repositories list ($LF_REPOS_FILE, else docs/factory/repos.yaml in the working directory) was
+    read and marks no repository private. No list read at all also blanks them: a publisher that
+    runs outside the checkout cannot see the list the claims were made under."""
     env = os.environ.get("LF_REPOS_FILE")
     path = Path(env) if env else Path("docs") / "factory" / "repos.yaml"
-    if not env and not path.exists():
-        return False
     private = _read_private(path)
     return private is None or bool(private)
 

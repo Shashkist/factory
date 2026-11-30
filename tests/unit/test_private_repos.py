@@ -78,13 +78,15 @@ def test_crew_is_blanked_unless_a_list_was_read_with_nothing_private(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("LF_REPOS_FILE", raising=False)
-    assert progress._crew_redacted() is False  # no list anywhere: only the built-in public pair
+    assert progress._crew_redacted() is True  # no list read: the publisher may run elsewhere
     default = tmp_path / "docs" / "factory" / "repos.yaml"
     default.parent.mkdir(parents=True)
     default.write_text("- repo: a/b\n  default: true\n- repo: c/d\n  visibility: private\n")
     assert progress._crew_redacted() is True  # the default list, as the claims read it
     default.write_text("- repo: a/b\n  default: true\n- repo: c/d\n  visibility: public\n")
     assert progress._crew_redacted() is False
+    default.write_text("- repo: a/b\n  default: true\n- repo: c/d\n  visibility:\n")
+    assert progress._crew_redacted() is True  # an empty visibility is not public
     for bad in ("[" * 5000, "x" * (progress.REPOS_FILE_MAX + 1), "just: a mapping\n"):
         default.write_text(bad)
         assert progress._crew_redacted() is True, bad[:20]  # unusable fails closed
