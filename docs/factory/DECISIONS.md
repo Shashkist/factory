@@ -553,3 +553,12 @@ Decides: #150 round 3
 **Why.** Small, local fixes with existing exams green; the follow-ups need exam amendments that are not worth another re-sequence of a working change.
 **Alternatives.** Re-sequence again (a third exam round trip for code-only fixes); merge with the findings open (a stranger-triggered close, an API-limit drain).
 **Revert.** Revert the fix commits; the findings reopen as round-2 CHANGES.
+
+## D53 · #131 is built before #130: setup does not need the marketplace install
+in force · factory · 2026-11-30 · revertible
+
+**Context.** #131 (`/factory:setup`) says "Depends on the install issue" (#130, the marketplace manifest, p2, open). The pick order (D225 in Learning Factory) puts #131 first among ready p1 issues.
+**Decision.** Treat the dependency as ordering for the README, not for the code. Setup is a plugin skill plus a `factory-tools` command; it runs the same whether the plugin was installed from the marketplace or loaded with `--plugin-dir`. Its exam uses a fixture repository, a fake `gh` and a temporary git repository (criterion 1), so it needs nothing from #130. #130 still documents the install route; #134 (the trial) depends on both.
+**Why.** Keeps the p1 queue moving; the two share no file.
+**Alternatives.** Build #130 first (p2 ahead of p1, and its criterion 3 needs a clean Claude Code config by hand).
+**Revert.** Mark #131 blocked on #130 again; nothing in #131's code depends on the order.
