@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +49,14 @@ subprocess.Popen.__init__ = _patched
 shutil.which = _which_gh
 '''
 
+T0 = datetime(2026, 11, 29, 10, 0, tzinfo=UTC)
+
+
+def stamp(minutes: float) -> str:
+    """The time `minutes` after 10:00 on the exam's day, as GitHub writes it."""
+    return (T0 + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 DEPLOY_PROFILE = 'methodology: "0.1"\nship:\n  ci: CI\n  deploy: Deploy\n'
 NO_SHIP_PROFILE = 'methodology: "0.1"\n'
 
@@ -68,6 +77,7 @@ class World:
         self.repo: dict[str, Any] = {
             "default_branch": "main",
             "history": [S1, S2, S3],
+            "workflows": {"CI": 101, "Deploy": 102},
             "runs": [],
         }
         self.state: dict[str, Any] = {
@@ -76,7 +86,12 @@ class World:
             "writes": [],
             "repos": {
                 HERE: self.repo,
-                OTHER: {"default_branch": "main", "history": [], "runs": []},
+                OTHER: {
+                    "default_branch": "main",
+                    "history": [],
+                    "workflows": {"CI": 201, "Deploy": 202},
+                    "runs": [],
+                },
             },
         }
         self.clock = 0
@@ -90,9 +105,19 @@ class World:
         branch: str = "main",
         repo: str = HERE,
         event: str = "push",
+        run_name: str | None = None,
+        created: float | None = None,
+        completed: float | None = None,
     ) -> None:
-        """Add a run; each added run is created one minute after the one before."""
+        """Add a run; each added run is created one minute after the one before.
+
+        `run_name` is the run's own name (`run-name: Deploy <sha>`), apart from the workflow's.
+        `created` and `completed` are minutes after 10:00 and override the clock; a run
+        otherwise completes half a minute after it was created.
+        """
         self.clock += 1
+        made = self.clock if created is None else created
+        ended = made + 0.5 if completed is None else completed
         run = {
             "id": 1000 + self.clock,
             "workflow": workflow,
@@ -102,8 +127,11 @@ class World:
             "sha": sha,
             "branch": branch,
             "event": event,
-            "created": f"2026-11-29T10:{self.clock:02d}:00Z",
+            "created": stamp(made),
+            "updated": stamp(ended),
         }
+        if run_name is not None:
+            run["name"] = run_name
         self.state["repos"][repo]["runs"].append(run)
 
     def green(self, sha: str, *workflows: str, repo: str = HERE) -> None:
@@ -120,27 +148,36 @@ class World:
         self.state_path.write_text(json.dumps(self.state), encoding="utf-8")
 
     def command(
-        self, *args: str, cwd: Path | None = None, fail_all: bool = False
+        self,
+        *args: str,
+        cwd: Path | None = None,
+        fail_all: bool = False,
+        no_gh: bool = False,
     ) -> subprocess.CompletedProcess[str]:
+        """Run factory-tools with the fake `gh`; `no_gh` runs it with no `gh` on PATH at all."""
         self.state["fail_all"] = fail_all
         self._sync()
+        extra = {"FAKE_GH_STATE": str(self.state_path)}
+        if no_gh:
+            (self.base / "empty-path").mkdir(exist_ok=True)
+            extra["PYTHONPATH"] = str(ROOT / "src")  # no sitecustomize: `gh` is not redirected
+            extra["PATH"] = str(self.base / "empty-path")
+        else:
+            extra["PYTHONPATH"] = str(self.base / "site") + os.pathsep + str(ROOT / "src")
         return subprocess.run(
             [sys.executable, "-m", "factory_tools", *args],
             cwd=cwd or self.base,
-            env=env(
-                {
-                    "PYTHONPATH": str(self.base / "site") + os.pathsep + str(ROOT / "src"),
-                    "FAKE_GH_STATE": str(self.state_path),
-                }
-            ),
+            env=env(extra),
             capture_output=True,
             text=True,
             timeout=120,
         )
 
-    def status(self, sha: str = S1, *extra: str, **kw: Any) -> subprocess.CompletedProcess[str]:
+    def status(
+        self, sha: str = S1, *extra: str, repo: str = HERE, **kw: Any
+    ) -> subprocess.CompletedProcess[str]:
         return self.command(
-            "deploy-status", sha, "--repo", HERE, "--profile", str(self.profile_path), *extra, **kw
+            "deploy-status", sha, "--repo", repo, "--profile", str(self.profile_path), *extra, **kw
         )
 
     def writes(self) -> list[list[str]]:

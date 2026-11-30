@@ -1,4 +1,4 @@
-"""A fake `gh` for the deploy-status exam (#138): workflow runs, compare and the default branch.
+"""A fake `gh` for the deploy-status exam (#138): workflows, their runs, compare, default branch.
 
 Run as: python fake_gh_deploy_status.py <gh args>, with FAKE_GH_STATE pointing at a JSON file:
 
@@ -6,9 +6,15 @@ Run as: python fake_gh_deploy_status.py <gh args>, with FAKE_GH_STATE pointing a
      "repos": {"owner/name": {
          "default_branch": "main",
          "history": ["<sha>", ...],     # commits of the default branch, oldest first
-         "runs": [{"id": 1, "workflow": "CI", "title": "chore: x", "status": "completed",
+         "workflows": {"CI": 101, "Deploy": 102},     # workflow name -> id
+         "runs": [{"id": 1, "workflow": "CI", "name": "Deploy abc1234",   # name: optional
+                   "title": "chore: x", "status": "completed",
                    "conclusion": "success", "sha": "<sha>", "branch": "main",
-                   "event": "push", "created": "2026-11-29T10:00:00Z"}]}}}
+                   "event": "push", "created": "2026-11-29T10:00:00Z",
+                   "updated": "2026-11-29T10:00:30Z"}]}}}
+
+A run's `workflow` is the WORKFLOW's name. Its `name` is the RUN name, as in the REST API; it
+defaults to the workflow name and may differ (`run-name: Deploy <sha>`).
 
 Calls served (anything else exits 2 with "unsupported", which fails the exam on purpose):
 
@@ -16,10 +22,17 @@ Calls served (anything else exits 2 with "unsupported", which fails the exam on 
   --json ...`: a JSON list, newest first, camelCase like gh: databaseId, name (the DISPLAY
   TITLE, as in the real gh), workflowName, status, conclusion, headSha, headBranch, event,
   createdAt. The field list after --json and any --jq are ignored. --limit truncates.
-* `api repos/<o>/<r>/actions/runs[?head_sha=..&branch=..&status=..&per_page=..]`
-  (`--paginate` accepted): {"total_count": n, "workflow_runs": [...]}, newest first,
-  snake_case like the REST API: id, name (the WORKFLOW name, as in the real API),
-  display_title, status, conclusion, head_sha, head_branch, event, created_at.
+* `api repos/<o>/<r>/actions/workflows`: {"total_count": n, "workflows": [{id, name, path,
+  state}]}; `path` is `.github/workflows/<slug>.yml`.
+* `api repos/<o>/<r>/actions/workflows/<id or file>/runs[?branch=..&head_sha=..&status=..
+  &event=..&per_page=..&page=..]` and the generic `api repos/<o>/<r>/actions/runs[?same]`:
+  {"total_count": n, "workflow_runs": [...]}, newest first, snake_case like the REST API: id,
+  workflow_id, name (the RUN name), display_title, status, conclusion, head_sha, head_branch,
+  event, created_at, updated_at. Paged: per_page defaults to 30 and is capped at 100, page
+  starts at 1, so a long list needs more than one call. With `--paginate` every page is
+  printed, one JSON object after the other, as gh does.
+* A `repos/{owner}/{repo}` path means the repository of the checkout (the state's `default`),
+  never the repository the command was asked about.
 * `api repos/<o>/<r>/compare/<base>...<head>`: {"status": "identical|ahead|behind|diverged"},
   decided from `history` (base == head: identical; both in history: ahead when base is
   older than head, else behind; otherwise diverged).
@@ -93,6 +106,50 @@ def newest_first(runs: list[dict]) -> list[dict]:
     return sorted(runs, key=lambda r: (r["created"], r["id"]), reverse=True)
 
 
+def workflows_of(state: dict) -> dict[str, int]:
+    found = dict(state.get("workflows", {}))
+    for r in state["runs"]:
+        found.setdefault(r["workflow"], 900 + len(found))
+    return found
+
+
+def slug(name: str) -> str:
+    return "".join(c if c.isalnum() else "-" for c in name.lower())
+
+
+def rest_run(state: dict, r: dict) -> dict:
+    name = r.get("name") or r["workflow"]
+    return {
+        "id": r["id"], "workflow_id": workflows_of(state)[r["workflow"]], "name": name,
+        "display_title": r.get("name") or r["title"], "status": r["status"],
+        "conclusion": r["conclusion"], "head_sha": r["sha"], "head_branch": r["branch"],
+        "event": r["event"], "created_at": r["created"],
+        "updated_at": r.get("updated") or r["created"],
+    }
+
+
+def run_page(state: dict, runs: list[dict], query: str) -> list[dict]:
+    q = {k: v[-1] for k, v in parse_qs(query).items()}
+    for key, field in (("head_sha", "sha"), ("branch", "branch"), ("status", "status"),
+                       ("event", "event")):
+        if key in q:
+            runs = [r for r in runs if r[field] == q[key]]
+    runs = newest_first(runs)
+    per_page = min(int(q.get("per_page", 30)), 100)
+    pages = [runs[i:i + per_page] for i in range(0, len(runs), per_page)] or [[]]
+    out = []
+    if "--paginate" in args:
+        for number, chunk in enumerate(pages):
+            out.append({"total_count": len(runs), "workflow_runs":
+                        [rest_run(state, r) for r in chunk], "page": number + 1})
+    else:
+        number = max(int(q.get("page", 1)), 1)
+        chunk = pages[number - 1] if number <= len(pages) else []
+        out.append({"total_count": len(runs), "workflow_runs":
+                    [rest_run(state, r) for r in chunk]})
+    return out
+
+
 if args[:2] == ["run", "list"]:
     state = lookup(repo)
     runs = state["runs"]
@@ -124,29 +181,35 @@ elif group == "api":
         fail("unsupported api call: " + " ".join(args))
     path, _, query = raw.partition("?")
     if path.startswith("repos/{owner}/{repo}"):
-        path = "repos/" + repo + path[len("repos/{owner}/{repo}"):]
+        path = "repos/" + s["default"] + path[len("repos/{owner}/{repo}"):]
     parts = path.split("/")
     state = lookup("/".join(parts[1:3]))
     rest = "/".join(parts[3:])
     if rest == "":
         save()
         print(json.dumps({"default_branch": state["default_branch"]}))
-    elif rest == "actions/runs":
-        q = {k: v[-1] for k, v in parse_qs(query).items()}
-        runs = state["runs"]
-        for key, field in (("head_sha", "sha"), ("branch", "branch"), ("status", "status")):
-            if key in q:
-                runs = [r for r in runs if r[field] == q[key]]
-        runs = newest_first(runs)
-        if "per_page" in q and "--paginate" not in args:
-            runs = runs[: int(q["per_page"])]
+    elif rest == "actions/workflows":
+        ids = workflows_of(state)
         save()
-        print(json.dumps({"total_count": len(runs), "workflow_runs": [
-            {"id": r["id"], "name": r["workflow"], "display_title": r["title"],
-             "status": r["status"], "conclusion": r["conclusion"], "head_sha": r["sha"],
-             "head_branch": r["branch"], "event": r["event"], "created_at": r["created"]}
-            for r in runs
+        print(json.dumps({"total_count": len(ids), "workflows": [
+            {"id": i, "name": n, "path": ".github/workflows/" + slug(n) + ".yml",
+             "state": "active"} for n, i in ids.items()
         ]}))
+    elif rest == "actions/runs" or (
+        rest.startswith("actions/workflows/") and rest.endswith("/runs")
+    ):
+        runs = state["runs"]
+        if rest != "actions/runs":
+            key = rest[len("actions/workflows/"):-len("/runs")]
+            ids = workflows_of(state)
+            chosen = [n for n, i in ids.items() if str(i) == key or slug(n) + ".yml" == key]
+            if not chosen:
+                fail("HTTP 404: Not Found (" + path + ")")
+            runs = [r for r in runs if r["workflow"] == chosen[0]]
+        pages = run_page(state, runs, query)
+        save()
+        for page in pages:
+            print(json.dumps(page))
     elif rest.startswith("compare/"):
         base, _, head = rest[len("compare/"):].partition("...")
         hist = state["history"]
