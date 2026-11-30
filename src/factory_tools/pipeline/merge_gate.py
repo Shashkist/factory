@@ -55,6 +55,10 @@ def _check_reasons(checks: list[dict[str, Any]], exam_gate: str = EXAM_GATE) -> 
     return reasons
 
 
+class _NotPlain:
+    """An int written as YAML 1.1 reads it but GitHub shows differently (`010`, `1_000`)."""
+
+
 class _UniqueKeyLoader(yaml.SafeLoader):
     """A safe loader that refuses a mapping with the same key twice (loaders keep the last)."""
 
@@ -73,6 +77,14 @@ class _UniqueKeyLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep=deep)
 
 
+def _plain_int(loader: yaml.SafeLoader, node: yaml.Node) -> Any:
+    text = str(getattr(node, "value", ""))
+    return int(text) if re.fullmatch(r"0|-?[1-9][0-9]*", text) else _NotPlain()
+
+
+_UniqueKeyLoader.add_constructor("tag:yaml.org,2002:int", _plain_int)
+
+
 class _Reads:
     """The D29 reads of one decision (workflow runs, the head's ci.yml, compares), each made once.
 
@@ -84,6 +96,8 @@ class _Reads:
         self.cache: dict[str, str | None] = {}
         self.file_read = False
         self.file_reasons: list[str] = []
+        self.matrix: list[tuple[str, list[str]]] = []
+        self.names: dict[str, list[str]] = {}
 
     def _api(self, *args: str) -> str | None:
         key = " ".join(args)
@@ -139,23 +153,33 @@ class _Reads:
             return None
         if not self.file_read:
             self.file_read = True
+            owners: dict[str, list[str]] = {}
+            expanded: set[str] = set()
             for j, job in jobs.items():
                 raw = job.get("name") if isinstance(job, dict) else None
-                if "${{" in str(raw or ""):
+                legs = _matrix_names(str(raw), job) if "${{" in str(raw or "") else None
+                if legs is not None:
+                    self.matrix.append((str(raw), legs))
+                    names = list(dict.fromkeys(legs))
+                    expanded.update(names)
+                elif "${{" in str(raw or ""):
                     self.file_reasons.append(
                         f"{CI_FILE}: job {j!r} is named by an expression ({raw}),"
                         " which GitHub may show under any check name"
                     )
-                elif " / " in _shown(j, job):
+                    names = [str(raw)]
+                else:
+                    names = [_shown(j, job)]
+                self.names[j] = names
+                for n in names:
+                    if "${{" not in n:
+                        owners.setdefault(n, []).append(str(j))
+                        self.file_reasons += _name_reasons(j, n)
+            for n, ids in owners.items():
+                if len(ids) > 1 and n in expanded:
                     self.file_reasons.append(
-                        f"{CI_FILE}: job {j!r} is shown as {_shown(j, job)!r},"
-                        " a name with ' / ' that a called workflow's checks also take"
-                    )
-                elif _shown(j, job) != " ".join(_shown(j, job).split()):
-                    self.file_reasons.append(
-                        f"{CI_FILE}: job {j!r} is shown as {_shown(j, job)!r},"
-                        " a name with leading, trailing or repeated white space that"
-                        " GitHub may show as another job's name"
+                        f"{CI_FILE}: jobs {', '.join(map(repr, ids))} are all shown as {n!r},"
+                        " so a check of that name cannot be told apart"
                     )
         return jobs
 
@@ -168,10 +192,118 @@ class _Reads:
         return isinstance(status, dict) and status.get("status") in ("behind", "identical")
 
 
+def _name_reasons(job_id: Any, shown: str) -> list[str]:
+    """The HOLD reasons for a literal shown name of a job."""
+    if " / " in shown:
+        return [
+            f"{CI_FILE}: job {job_id!r} is shown as {shown!r},"
+            " a name with ' / ' that a called workflow's checks also take"
+        ]
+    if shown != " ".join(shown.split()):
+        return [
+            f"{CI_FILE}: job {job_id!r} is shown as {shown!r},"
+            " a name with leading, trailing or repeated white space that"
+            " GitHub may show as another job's name"
+        ]
+    return []
+
+
+MATRIX_EXPR = re.compile(r"\$\{\{\s*matrix\.([A-Za-z_][\w-]*)\s*\}\}")
+
+
+def _literal(value: Any) -> str | None:
+    """How GitHub shows a literal matrix value in a name, or None when it is not plain.
+
+    Only strings and plain decimal ints count: a bool is how YAML 1.1 reads `on`, and an int
+    that `_plain_int` refused is not a number GitHub would show as written.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str) and "${{" not in value:
+        return value
+    return None
+
+
+def _same(a: Any, b: Any) -> bool:
+    """Equal in type and value (`1` is not `true`)."""
+    return type(a) is type(b) and bool(a == b)
+
+
+def _matrix_names(name: str, job: Any) -> list[str] | None:
+    """The shown name of every leg of a job named only by `${{ matrix.<key> }}` expressions.
+
+    One entry per leg, so legs that share a name repeat it. None when the name has any other
+    expression, the job calls a workflow (`uses:`), an axis is not a literal list of plain
+    values, `include` adds legs, or an `exclude` entry cannot be read: the caller holds.
+    """
+    keys = MATRIX_EXPR.findall(name)
+    if not keys or "${{" in MATRIX_EXPR.sub("", name):
+        return None
+    if not isinstance(job, dict) or "uses" in job:
+        return None
+    strategy = job.get("strategy")
+    matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+    if not isinstance(matrix, dict) or "include" in matrix:
+        return None
+    excludes = matrix.get("exclude", [])
+    axes = {k: v for k, v in matrix.items() if k != "exclude"}
+    if not axes or not set(keys) <= set(axes):
+        return None
+    for values in axes.values():
+        if not isinstance(values, list) or not values or any(_literal(v) is None for v in values):
+            return None
+    if not isinstance(excludes, list) or not all(
+        isinstance(e, dict) and all(_literal(v) is not None for v in e.values()) for e in excludes
+    ):
+        return None
+    combos: list[dict[str, Any]] = [{}]
+    for k, values in axes.items():
+        combos = [{**c, k: v} for c in combos for v in values]
+    legs = []
+    for c in combos:
+        if any(all(k in c and _same(c[k], v) for k, v in e.items()) for e in excludes):
+            continue
+        n = name
+        for k in keys:
+            value = str(_literal(c[k])).replace("\\", "\\\\")
+            n = re.sub(r"\$\{\{\s*matrix\." + re.escape(k) + r"\s*\}\}", value, n)
+        legs.append(n)
+    return legs
+
+
 def _shown(job_id: Any, job: Any) -> str:
     """The name GitHub shows for a job: its `name:`, else its id."""
     name = job.get("name") if isinstance(job, dict) else None
     return str(name) if name else str(job_id)
+
+
+def _names_of(job_id: Any, job: Any, reads: _Reads) -> list[str]:
+    """Every name a job of the head's ci.yml is shown under: its legs when it is expanded."""
+    return reads.names.get(job_id) or [_shown(job_id, job)]
+
+
+def _matrix_reasons(checks: list[dict[str, Any]], reads: _Reads) -> list[str]:
+    """A check run for every expanded leg, or the skipped job's single raw-name check run."""
+    runs = [c for c in checks if c.get("__typename") == "CheckRun"]
+    reasons = []
+    for raw, legs in reads.matrix:
+        skipped = any(
+            c.get("name") == raw
+            and c.get("status", "COMPLETED") == "COMPLETED"
+            and str(c.get("conclusion") or "").upper() == "SKIPPED"
+            for c in runs
+        )
+        if skipped:
+            continue
+        for n in dict.fromkeys(legs):
+            have, want = sum(c.get("name") == n for c in runs), legs.count(n)
+            if have < want:
+                reasons.append(
+                    f"{n} has not run" if not have else f"{n}: {have} of {want} legs ran"
+                )
+    return reasons
 
 
 def _binding_reason(check: dict[str, Any], workflow: str, reads: _Reads) -> str | None:
@@ -210,9 +342,9 @@ def _binding_reason(check: dict[str, Any], workflow: str, reads: _Reads) -> str 
     jobs = reads.ci_jobs()
     if jobs is None:
         return f"{name}: cannot read {CI_FILE} at head {reads.head[:7]} as YAML with unique keys"
-    if any(_shown(j, job) == name for j, job in jobs.items()):
+    if any(name in _names_of(j, job, reads) for j, job in jobs.items()):
         return f"{name}: a job of {CI_FILE} is shown under the full check name"
-    callers = [job for j, job in jobs.items() if _shown(j, job) == caller]
+    callers = [job for j, job in jobs.items() if caller in _names_of(j, job, reads)]
     if len(callers) != 1:
         return f"{name}: {CI_FILE} has {len(callers)} jobs named {caller!r}, not one"
     uses = callers[0].get("uses") if isinstance(callers[0], dict) else None
@@ -266,7 +398,7 @@ def _binding_reasons(checks: list[dict[str, Any]], exam_gate: str, reads: _Reads
         reason = _binding_reason(c, workflow, reads)
         if reason:
             reasons.append(reason)
-    return reasons + reads.file_reasons
+    return reasons + reads.file_reasons + _matrix_reasons(checks, reads)
 
 
 def _verdicts(comments: list[dict[str, Any]], author: str) -> list[tuple[int, str, str]]:
