@@ -303,6 +303,28 @@ Options: `--repo`, `--clone-root`, `--owner`, as for connect.
 factory-tools repos disconnect 13 --repo Shashkist/factory
 ```
 
+## `factory-tools setup`
+
+Make a repository factory-ready in one pull request. The plugin skill `/factory:setup` drives it.
+
+```
+factory-tools setup [PATH] [--pin SHA] [--pin-tag TAG] [--test-command CMD]
+```
+
+`PATH` is the repository (default: the current directory), with a remote `origin`. It never prompts and never touches the checkout: it fetches `origin <default>` and works in a temporary worktree of what it fetched, so a stale or missing local default branch and unpushed local commits change nothing. It checks, in this order, `git` and a git repository, `gh`, `gh auth status`, the right to push (on the repository `origin` names), `uv`, Issues and the git `user.name` and `user.email`; the first missing one is exit 2 with one line on how to fix it, and nothing is written. A `CLAUDE.md` that is not UTF-8 stops the run the same way, before any label is created.
+
+It then creates the missing labels (`status:*`, `priority:*`, `type:*`, `phase:1`; present ones are left alone), writes the files the default branch lacks, commits them on the branch `factory/setup`, pushes that branch and opens one pull request. The files: `.factory/factory.yaml` (inferred from `pyproject.toml` and `package.json`, validated as `profile check` does, never rewritten when it exists), `.factory/DECISIONS.md`, `.factory/OWNER.md`, a section in `CLAUDE.md` between `<!-- factory:begin -->` and `<!-- factory:end -->`, and the CI workflows `.github/workflows/factory.yml` and `.github/workflows/factory-incident.yml` that call the [reusable workflows](ci.md). The pull request body lists the files, the pin and the labels created. Prints the pull request URL.
+
+The exam gate runs `uv run --with pytest pytest tests/acceptance -q --junitxml=acceptance.xml` (Python, or a repository with neither file), or for a repository with only `package.json` `node --test` with the JUnit reporter writing `acceptance.xml` (after `npm ci` when `package-lock.json` exists). On a fresh repository (nothing under `tests/acceptance`, no `--test-command`) the pull request has two commits: first one that adds only a starter acceptance test (`tests/acceptance/test_factory_ready.py`, or `tests/acceptance/factory-ready.test.mjs`) that checks `.factory/factory.yaml` exists, so the gate is green, then the kit.
+
+Running again changes nothing: with the pull request still open it prints its URL; after it merged it prints `already set up: nothing to do`.
+
+Options: `--pin` (the full 40-character commit SHA of the reusable workflows; default the commit of release `v0.2.0`; anything else is refused), `--pin-tag` (the release tag written in a comment next to the pin; default `v0.2.0`), `--test-command` (the exam command, written verbatim into the workflow; no starter test is added).
+
+```
+factory-tools setup ../my-repo --pin 29a613e65389cbee2dc646cec25e71863d00064c --pin-tag v0.2.0
+```
+
 ## `factory-tools pick`
 
 What to claim next. Prints the ready issues of every repository, best first. Read-only (`gh issue list` and `gh issue view`, each with `-R`). A new claim is the first line; the state file's "next" items never override it.
