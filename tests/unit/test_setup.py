@@ -59,11 +59,19 @@ def test_labels_reuse_the_repos_list_and_add_the_phase() -> None:
 
 def test_the_body_names_the_expected_exam_integrity_failure_only_with_a_starter() -> None:
     starter = "tests/acceptance/test_factory_ready.py"
-    with_starter = setup.body([".factory/factory.yaml", starter], "a" * 40, "v0", [], starter)
+    with_starter = setup.body(
+        [".factory/factory.yaml", ".github/workflows/factory.yml", starter],
+        "a" * 40,
+        "v0",
+        [],
+        starter,
+    )
     assert "PR changes the exam together with the CI surface" in with_starter
     assert starter in with_starter.split("Expected once:")[1]
     assert "#161" in with_starter
     assert "Expected once" not in setup.body([".factory/factory.yaml"], "a" * 40, "v0", [])
+    no_workflows = setup.body([".factory/factory.yaml", starter], "a" * 40, "v0", [], starter)
+    assert "Expected once" not in no_workflows
 
 
 def test_labels_are_listed_and_created_in_the_named_repository(
