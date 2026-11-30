@@ -742,3 +742,14 @@ in force · factory · 2026-12-01 · revertible
 **Alternatives.** Keep "watched" in the ledger and amend #167 (two issues change instead of one); keep the report folder fixed at `docs/factory/retros/` (splits a default client's memory).
 **Revert.** Revert the docs commit of the new PR; D68's items then stand only as notes for #167-#173.
 Decides: #181 round 1
+
+## D69 · #161 ships as an exam-only PR, then the code PR; the #5 round-1 "no --bootstrap" case is narrowed, not dropped
+in force · factory · 2026-12-01 · revertible
+
+**Context.** #161's code changes `.github/workflows/exam-integrity.yml`. The repository's own exam-integrity check refuses a PR that changes the exam together with the CI surface, so the exam (9dbaa5c) and the code cannot share one PR. That is the case #161 fixes for fresh repositories, but it is not this repository's case. The older case `test_issue_5_reusable_workflows_round1.py::test_round1_no_or_fallback_and_no_bootstrap_on_a_judge_run` forbids the literal `--bootstrap` in any judge run step. #161 criterion 1 requires the judge to get `--bootstrap` exactly when the fetched base has no `.factory/factory.yaml`. The first code attempt passed the flag through an environment variable, which keeps that case's text but not its intent.
+**Decision.**
+1. Two PRs, as LF D229 did: first an exam-only PR (`Part of #161`) with the #161 exam and an amendment of the #5 case, then the code PR (`Closes #161`) rebased on it.
+2. The #5 case is narrowed and named here as loosened. A judge run may pass `--bootstrap` only by a value set in one place: a step that tests the fetched base `origin/$BASE_REF` for `.factory/factory.yaml` and runs before the judge. No literal `--bootstrap` may appear in the judge step except through that value. The `||` fallback ban and every other #5 case stay as strict as they are. #161's own cases hold the rest of the guard: a base with a profile, including a PR that deletes it, still fails the whole-PR rule.
+**Why.** The spec (#161 criterion 1) requires the flag on a fresh base, so the older case must change. Narrowing it keeps its purpose, which is that nothing else switches the check off.
+**Alternatives.** Keep the environment-variable route without touching the #5 case (the guard is then met only in letter); one PR with the exam (refused by the check this repository runs on itself).
+**Revert.** Revert both PRs; the #5 case returns to its old text.
