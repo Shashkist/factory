@@ -84,6 +84,7 @@ class _Reads:
         self.cache: dict[str, str | None] = {}
         self.file_read = False
         self.file_reasons: list[str] = []
+        self.expanded: list[str] = []
 
     def _api(self, *args: str) -> str | None:
         key = " ".join(args)
@@ -141,22 +142,18 @@ class _Reads:
             self.file_read = True
             for j, job in jobs.items():
                 raw = job.get("name") if isinstance(job, dict) else None
-                if "${{" in str(raw or ""):
+                names = _matrix_names(str(raw), job) if "${{" in str(raw or "") else None
+                if names is not None:
+                    self.expanded += names
+                    for n in names:
+                        self.file_reasons += _name_reasons(j, n)
+                elif "${{" in str(raw or ""):
                     self.file_reasons.append(
                         f"{CI_FILE}: job {j!r} is named by an expression ({raw}),"
                         " which GitHub may show under any check name"
                     )
-                elif " / " in _shown(j, job):
-                    self.file_reasons.append(
-                        f"{CI_FILE}: job {j!r} is shown as {_shown(j, job)!r},"
-                        " a name with ' / ' that a called workflow's checks also take"
-                    )
-                elif _shown(j, job) != " ".join(_shown(j, job).split()):
-                    self.file_reasons.append(
-                        f"{CI_FILE}: job {j!r} is shown as {_shown(j, job)!r},"
-                        " a name with leading, trailing or repeated white space that"
-                        " GitHub may show as another job's name"
-                    )
+                else:
+                    self.file_reasons += _name_reasons(j, _shown(j, job))
         return jobs
 
     def on_main(self, sha: str) -> bool:
@@ -166,6 +163,76 @@ class _Reads:
         except ValueError:
             return False
         return isinstance(status, dict) and status.get("status") in ("behind", "identical")
+
+
+def _name_reasons(job_id: Any, shown: str) -> list[str]:
+    """The HOLD reasons for a literal shown name of a job."""
+    if " / " in shown:
+        return [
+            f"{CI_FILE}: job {job_id!r} is shown as {shown!r},"
+            " a name with ' / ' that a called workflow's checks also take"
+        ]
+    if shown != " ".join(shown.split()):
+        return [
+            f"{CI_FILE}: job {job_id!r} is shown as {shown!r},"
+            " a name with leading, trailing or repeated white space that"
+            " GitHub may show as another job's name"
+        ]
+    return []
+
+
+MATRIX_EXPR = re.compile(r"\$\{\{\s*matrix\.([A-Za-z_][\w-]*)\s*\}\}")
+
+
+def _literal(value: Any) -> str | None:
+    """How GitHub shows a literal matrix value in a name, or None when it is not plain."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (str, int)) and "${{" not in str(value):
+        return str(value)
+    return None
+
+
+def _matrix_names(name: str, job: Any) -> list[str] | None:
+    """The names a job named only by `${{ matrix.<key> }}` expressions is shown under.
+
+    None when the name has any other expression, or the matrix does not list every used key
+    literally, or `include` adds legs, or an `exclude` entry cannot be read: the caller holds.
+    """
+    keys = MATRIX_EXPR.findall(name)
+    if not keys or "${{" in MATRIX_EXPR.sub("", name):
+        return None
+    strategy = job.get("strategy") if isinstance(job, dict) else None
+    matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+    if not isinstance(matrix, dict) or "include" in matrix:
+        return None
+    excludes = matrix.get("exclude", [])
+    axes = {k: v for k, v in matrix.items() if k != "exclude"}
+    if excludes and set(axes) != {k for k, v in axes.items() if isinstance(v, list)}:
+        return None
+    for k in set(keys):
+        values = axes.get(k)
+        if not isinstance(values, list) or not values or any(_literal(v) is None for v in values):
+            return None
+    if not isinstance(excludes, list) or not all(
+        isinstance(e, dict) and all(_literal(v) is not None for v in e.values()) for e in excludes
+    ):
+        return None
+    used = {k: axes[k] for k in axes if k in keys or excludes}
+    combos: list[dict[str, Any]] = [{}]
+    for k, values in used.items():
+        combos = [{**c, k: v} for c in combos for v in values]
+    shown = []
+    for c in combos:
+        if any(all(c.get(k) == v for k, v in e.items()) for e in excludes):
+            continue
+        n = name
+        for k in keys:
+            value = str(_literal(c[k])).replace("\\", "\\\\")
+            n = re.sub(r"\$\{\{\s*matrix\." + re.escape(k) + r"\s*\}\}", value, n)
+        if n not in shown:
+            shown.append(n)
+    return shown
 
 
 def _shown(job_id: Any, job: Any) -> str:
@@ -266,7 +333,9 @@ def _binding_reasons(checks: list[dict[str, Any]], exam_gate: str, reads: _Reads
         reason = _binding_reason(c, workflow, reads)
         if reason:
             reasons.append(reason)
-    return reasons + reads.file_reasons
+    seen = {c.get("name") or c.get("context") for c in checks}
+    missing = [f"{n} has not run" for n in reads.expanded if n not in seen]
+    return reasons + reads.file_reasons + missing
 
 
 def _verdicts(comments: list[dict[str, Any]], author: str) -> list[tuple[int, str, str]]:

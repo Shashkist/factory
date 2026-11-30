@@ -410,3 +410,51 @@ def test_rounds_past_the_limit_hold_on_a_late_approve_or_a_backward_number(
 ])
 def test_decided_rounds_past_the_limit_merge(monkeypatch, tmp_path, rounds):
     assert _decide_rounds(monkeypatch, tmp_path, rounds) == []
+
+
+def _matrix_job(name, matrix):
+    return {"name": name, "strategy": {"matrix": matrix}}
+
+
+@pytest.mark.parametrize(
+    ("name", "matrix", "expected"),
+    [
+        ("s ${{ matrix.n }}", {"n": [1, 2]}, ["s 1", "s 2"]),
+        ("s ${{matrix.n}}", {"n": ["a"]}, ["s a"]),
+        ("s ${{ matrix.n }}", {"n": [True, False]}, ["s true", "s false"]),
+        ("${{ matrix.o }} ${{ matrix.p }}", {"o": ["a", "b"], "p": [1]}, ["a 1", "b 1"]),
+        ("${{ matrix.o }}", {"o": ["a", "b"], "p": [1, 2]}, ["a", "b"]),
+        (
+            "${{ matrix.o }}${{ matrix.p }}",
+            {"o": ["a", "b"], "p": [1, 2], "exclude": [{"o": "b", "p": 2}]},
+            ["a1", "a2", "b1"],
+        ),
+        ("s ${{ matrix.n }}", {"n": [1], "exclude": [{"n": 1}]}, []),
+    ],
+)
+def test_matrix_names_expand_literal_lists(name, matrix, expected):
+    assert merge_gate._matrix_names(name, _matrix_job(name, matrix)) == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "matrix"),
+    [
+        ("s ${{ github.ref }}", {"n": [1]}),
+        ("s ${{ matrix.n }} ${{ github.ref }}", {"n": [1]}),
+        ("s ${{ matrix.m }}", {"n": [1]}),
+        ("s ${{ matrix.n }}", "${{ fromJSON(x) }}"),
+        ("s ${{ matrix.n }}", {"n": "${{ fromJSON(x) }}"}),
+        ("s ${{ matrix.n }}", {"n": [1.5]}),
+        ("s ${{ matrix.n }}", {"n": [[1]]}),
+        ("s ${{ matrix.n }}", {"n": [1], "include": [{"n": 2}]}),
+        ("s ${{ matrix.n }}", {"n": [1], "exclude": [{"n": "${{ x }}"}]}),
+        ("s ${{ matrix.n }}", {"n": [1], "o": "${{ x }}", "exclude": [{"n": 1}]}),
+        ("s ${{ matrix.n }}", {"include": [{"n": 1}]}),
+    ],
+)
+def test_matrix_names_hold_when_not_literal(name, matrix):
+    assert merge_gate._matrix_names(name, _matrix_job(name, matrix)) is None
+
+
+def test_matrix_names_without_a_strategy_hold():
+    assert merge_gate._matrix_names("s ${{ matrix.n }}", {"name": "s"}) is None
