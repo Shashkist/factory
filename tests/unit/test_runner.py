@@ -172,3 +172,16 @@ def test_partial_output_is_kept_when_the_pass_is_killed(
     finally:
         if runner.pid_alive(pid):
             os.kill(pid, signal.SIGTERM)
+
+
+def test_install_creates_the_state_folder_before_the_entry(tmp_path, monkeypatch):
+    import argparse
+
+    from factory_tools import runner
+
+    state = tmp_path / "state" / "factory-tools"
+    monkeypatch.setattr(runner, "state_dir", lambda: state)
+    monkeypatch.setattr(runner, "entry", lambda *a: ([], {tmp_path / "e" / "x.plist": "x"}))
+    args = argparse.Namespace(os="macos", every=30, repo_dir=str(tmp_path), dry_run=False)
+    assert runner.install(args) == 0
+    assert state.is_dir()

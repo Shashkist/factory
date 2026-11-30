@@ -483,6 +483,8 @@ def install(a: argparse.Namespace) -> int:
             print(f"# file: {path}")
             print(text, end="" if text.endswith("\n") else "\n")
         return 0
+    # launchd neither creates the folder of StandardOutPath nor starts a job without it.
+    state_dir().mkdir(parents=True, exist_ok=True)
     for path, text in files.items():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
