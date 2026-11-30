@@ -410,3 +410,141 @@ def test_rounds_past_the_limit_hold_on_a_late_approve_or_a_backward_number(
 ])
 def test_decided_rounds_past_the_limit_merge(monkeypatch, tmp_path, rounds):
     assert _decide_rounds(monkeypatch, tmp_path, rounds) == []
+
+
+def _matrix_job(name, matrix):
+    return {"name": name, "strategy": {"matrix": matrix}}
+
+
+@pytest.mark.parametrize(
+    ("name", "matrix", "expected"),
+    [
+        ("s ${{ matrix.n }}", {"n": [1, 2]}, ["s 1", "s 2"]),
+        ("s ${{matrix.n}}", {"n": ["a"]}, ["s a"]),
+        ("s ${{ matrix.n }}", {"n": [0, -3]}, ["s 0", "s -3"]),
+        ("${{ matrix.o }} ${{ matrix.p }}", {"o": ["a", "b"], "p": [1]}, ["a 1", "b 1"]),
+        ("${{ matrix.o }}", {"o": ["a", "b"], "p": [1, 2]}, ["a", "a", "b", "b"]),
+        (
+            "${{ matrix.o }}${{ matrix.p }}",
+            {"o": ["a", "b"], "p": [1, 2], "exclude": [{"o": "b", "p": 2}]},
+            ["a1", "a2", "b1"],
+        ),
+        ("s ${{ matrix.n }}", {"n": [1], "exclude": [{"n": 1}]}, []),
+        ("s ${{ matrix.n }}", {"n": [1, "1"], "exclude": [{"n": "1"}]}, ["s 1"]),
+    ],
+)
+def test_matrix_names_expand_literal_lists(name, matrix, expected):
+    assert merge_gate._matrix_names(name, _matrix_job(name, matrix)) == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "matrix"),
+    [
+        ("s ${{ github.ref }}", {"n": [1]}),
+        ("s ${{ matrix.n }} ${{ github.ref }}", {"n": [1]}),
+        ("s ${{ matrix.m }}", {"n": [1]}),
+        ("s ${{ matrix.n }}", "${{ fromJSON(x) }}"),
+        ("s ${{ matrix.n }}", {"n": "${{ fromJSON(x) }}"}),
+        ("s ${{ matrix.n }}", {"n": [True]}),
+        ("s ${{ matrix.n }}", {"n": [1, 2], "exclude": [{"n": True}]}),
+        ("s ${{ matrix.n }}", {"n": [1.5]}),
+        ("s ${{ matrix.n }}", {"n": [[1]]}),
+        ("s ${{ matrix.n }}", {"n": [1], "include": [{"n": 2}]}),
+        ("s ${{ matrix.n }}", {"n": [1], "exclude": [{"n": "${{ x }}"}]}),
+        ("s ${{ matrix.n }}", {"n": [1], "o": "${{ x }}", "exclude": [{"n": 1}]}),
+        ("s ${{ matrix.n }}", {"include": [{"n": 1}]}),
+    ],
+)
+def test_matrix_names_hold_when_not_literal(name, matrix):
+    assert merge_gate._matrix_names(name, _matrix_job(name, matrix)) is None
+
+
+def test_matrix_names_without_a_strategy_hold():
+    assert merge_gate._matrix_names("s ${{ matrix.n }}", {"name": "s"}) is None
+
+
+def test_matrix_job_with_uses_is_not_expanded():
+    job = _matrix_job("s ${{ matrix.n }}", {"n": [1]})
+    job["uses"] = "./.github/workflows/x.yml"
+    assert merge_gate._matrix_names("s ${{ matrix.n }}", job) is None
+
+
+def _load(text):
+    return merge_gate.yaml.load(text, Loader=merge_gate._UniqueKeyLoader)
+
+
+@pytest.mark.parametrize("value", ["on", "010", "1_000", "0x1F", "+5", "1:30", "0b1"])
+def test_yaml_one_one_scalars_are_not_expanded(value):
+    matrix = _load(f"n: [{value}, plain]")
+    job = _matrix_job("s ${{ matrix.n }}", matrix)
+    assert merge_gate._matrix_names("s ${{ matrix.n }}", job) is None
+
+
+@pytest.mark.parametrize("value", ["0", "7", "-12", "1000"])
+def test_plain_decimal_ints_are_expanded(value):
+    matrix = _load(f"n: [{value}]")
+    job = _matrix_job("s ${{ matrix.n }}", matrix)
+    assert merge_gate._matrix_names("s ${{ matrix.n }}", job) == [f"s {value}"]
+
+
+def _file_reads(jobs):
+    text = merge_gate.yaml.dump({"jobs": jobs})
+    reads = merge_gate._Reads(lambda a: text, "o/r", "Shashkist/factory", HEAD)
+    assert reads.ci_jobs() is not None
+    return reads
+
+
+def _run(name, conclusion="SUCCESS", typename="CheckRun"):
+    return {"__typename": typename, "name": name, "status": "COMPLETED", "conclusion": conclusion}
+
+
+def test_caller_names_count_expanded_names_with_raw_ones():
+    reads = _file_reads({"a": _matrix_job("${{ matrix.c }}", {"c": ["acceptance"]})})
+    assert merge_gate._names_of("a", {}, reads) == ["acceptance"]
+
+
+def test_skipped_raw_name_stands_for_all_legs():
+    jobs = {"a": _matrix_job("s ${{ matrix.n }}", {"n": [1, 2]})}
+    reads = _file_reads(jobs)
+    raw = "s ${{ matrix.n }}"
+    assert merge_gate._matrix_reasons([_run(raw, "SKIPPED")], reads) == []
+    for conclusion in ("SUCCESS", "FAILURE", "CANCELLED"):
+        assert merge_gate._matrix_reasons([_run(raw, conclusion)], reads) == [
+            "s 1 has not run",
+            "s 2 has not run",
+        ]
+    assert merge_gate._matrix_reasons([_run(raw, "SKIPPED", "StatusContext")], reads)
+
+
+def test_commit_status_is_not_a_leg():
+    reads = _file_reads({"a": _matrix_job("s ${{ matrix.n }}", {"n": [1]})})
+    assert merge_gate._matrix_reasons([_run("s 1", typename="StatusContext")], reads) == [
+        "s 1 has not run"
+    ]
+    assert merge_gate._matrix_reasons([_run("s 1")], reads) == []
+
+
+def test_check_runs_must_cover_the_legs_of_a_name():
+    reads = _file_reads({"a": _matrix_job("s ${{ matrix.o }}", {"o": ["a"], "p": [1, 2]})})
+    assert merge_gate._matrix_reasons([_run("s a")], reads) == ["s a: 1 of 2 legs ran"]
+    assert merge_gate._matrix_reasons([_run("s a"), _run("s a")], reads) == []
+
+
+def test_expanded_name_equal_to_another_jobs_name_holds():
+    reads = _file_reads(
+        {
+            "lint": {"runs-on": "x"},
+            "tt": _matrix_job("${{ matrix.t }}", {"t": ["lint", "types"]}),
+        }
+    )
+    assert any("'lint', 'tt'" in r for r in reads.file_reasons), reads.file_reasons
+
+
+def test_two_matrix_jobs_expanding_to_one_name_hold():
+    reads = _file_reads(
+        {
+            "a": _matrix_job("${{ matrix.t }}", {"t": ["x"]}),
+            "b": _matrix_job("${{ matrix.u }}", {"u": ["x"]}),
+        }
+    )
+    assert any("'a', 'b'" in r for r in reads.file_reasons), reads.file_reasons
