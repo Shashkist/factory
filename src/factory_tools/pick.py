@@ -48,24 +48,40 @@ def parse_depends(body: str, repo: str) -> list[tuple[str, int]]:
     return out
 
 
-def _rank(labels: set[str]) -> int:
-    if "priority:p0" in labels:
-        return 0 if "type:incident" in labels else 1
+DEFAULT_LABELS = {
+    "ready": READY,
+    "p0": "priority:p0",
+    "p1": "priority:p1",
+    "p2": "priority:p2",
+    "p3": "priority:p3",
+    "incident": "type:incident",
+}
+LIMIT = 200
+
+
+def _rank(labels: set[str], names: dict[str, str] | None = None) -> int:
+    names = names or DEFAULT_LABELS
+    if names["p0"] in labels:
+        return 0 if names["incident"] in labels else 1
     for n in (1, 2, 3):
-        if f"priority:p{n}" in labels:
+        if names[f"p{n}"] in labels:
             return n + 1
     return NO_PRIORITY
 
 
-def _ready_label(profile_path: str) -> str:
-    """`labels.ready` of the profile; read leniently, so a profile that fails validation
-    elsewhere still names its label. The default name when absent or unreadable."""
+def _label_names(profile_path: str) -> dict[str, str]:
+    """The label names: `labels` of the profile over the defaults. Read leniently, so a
+    profile that fails validation elsewhere still names its labels."""
+    names = dict(DEFAULT_LABELS)
     try:
         data = yaml.safe_load(Path(profile_path).read_text(encoding="utf-8"))
-        name = data["labels"]["ready"]
-    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError):
-        return READY
-    return name if isinstance(name, str) and name else READY
+        given = data["labels"]
+        for key in names:
+            if isinstance(given.get(key), str) and given[key]:
+                names[key] = given[key]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError):
+        pass
+    return names
 
 
 def _dep_open(
@@ -84,9 +100,10 @@ def _dep_open(
 
 
 def pick(
-    repos: list[str], label: str, run: claims.Run = claims._run
+    repos: list[str], names: dict[str, str], run: claims.Run = claims._run
 ) -> tuple[list[str], list[str]]:
     """(output lines best first, repositories that could not be read)."""
+    label = names["ready"]
     failed: list[str] = []
     busy = {(r["repo"], r["number"]) for r in claims.claimed(repos, run, failed)}
     states: dict[tuple[str, int], bool] = {}
@@ -97,13 +114,15 @@ def pick(
         try:
             issues: list[dict[str, Any]] = json.loads(
                 run([
-                    "issue", "list", "-R", repo, "--state", "open", "--limit", "200",
+                    "issue", "list", "-R", repo, "--state", "open", "--limit", str(LIMIT),
                     "--label", label, "--json", "number,title,labels,createdAt,body",
                 ])
             )
         except (RuntimeError, ValueError):
             failed.append(repo)
             continue
+        if len(issues) >= LIMIT:
+            print(f"warning: {repo} returned {LIMIT} issues; the list may be cut", file=sys.stderr)
         for i in issues:
             labels = {lab["name"] for lab in i.get("labels", [])}
             if label not in labels or (repo, i["number"]) in busy:
@@ -111,16 +130,29 @@ def pick(
             deps = parse_depends(i.get("body") or "", repo)
             if any(_dep_open(d, repos, states, run) for d in deps):
                 continue
-            rank = _rank(labels)
+            rank = _rank(labels, names)
             prio = "-" if rank == NO_PRIORITY else "p0" if rank <= 1 else f"p{rank - 1}"
             line = f"{repo}#{i['number']}\t{prio}\t{i.get('title', '')}"
             rows.append((rank, i["createdAt"], line))
     return [r[2] for r in sorted(rows, key=lambda r: (r[0], r[1]))], failed
 
 
+def _positive(text: str) -> int:
+    n = int(text)
+    if n < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return n
+
+
 def run_command(args: argparse.Namespace) -> int:
-    repos = args.repo or claims.read_repos(Path(claims.REPOS_FILE), "")[0]
-    lines, failed = pick(repos, _ready_label(args.profile))
+    repos = args.repo
+    if not repos:
+        path = Path(args.repos_file) if args.repos_file else None
+        repos = claims.read_repos(path, "")[0]
+    if not repos:
+        print("no repository: pass --repo owner/name", file=sys.stderr)
+        return 1
+    lines, failed = pick(repos, _label_names(args.profile))
     for line in lines[: args.limit]:
         print(line)
     for repo in failed:
@@ -132,5 +164,6 @@ def add_commands(groups: Any) -> None:
     p = groups.add_parser("pick", help="the ready issues of every repository, best first")
     p.add_argument("--repo", action="append", help="owner/name; repeatable (default: repos.yaml)")
     p.add_argument("--profile", default=profile.DEFAULT_PATH)
-    p.add_argument("--limit", type=int, help="print only the first N lines")
+    p.add_argument("--repos-file", help="repositories list (- repo: owner/name)")
+    p.add_argument("--limit", type=_positive, help="print only the first N lines")
     p.set_defaults(func=run_command)

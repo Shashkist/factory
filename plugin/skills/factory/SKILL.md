@@ -75,7 +75,7 @@ git checkout -b f/<n>-<slug>
 
 Update the state file (what is in flight, by repository) and commit it straight to the default branch as a state update.
 
-**Work in parallel: up to 3 issues in flight by default** (the limit `parallel_issues`). Whenever one issue is waiting (CI, a reviewer, an agent running in the background), claim the next independent one instead of idling.
+**Work in parallel: up to 3 issues in flight by default** (the limit `parallel_issues`). Whenever one issue is waiting (CI, a reviewer, an agent running in the background), claim the next independent one in the pick order instead of idling.
 - **Independent** means no `Depends on` between them and no overlap in the code they will change. Issues in different repositories never overlap in code, but a cross-repository `Depends on` still orders them.
 - Each issue gets its own claim, branch and worktree. The limit counts all repositories together.
 - An issue of another repository is built in a worktree of that repository's clone. Its `gh` calls pass `-R <repo>`, its `factory-tools` calls pass `--repo <repo>`, and that repository's own `CLAUDE.md`, decisions file and owner file apply. Render that repository's own profile, `factory-tools methodology render --profile <that clone>/.factory/factory.yaml`, and use the documented defaults when it has none; its own verify commands and limits apply.
@@ -134,7 +134,7 @@ Prune after the release, run from the clone of the repository the issue belongs 
 
 ## 8 - Loop or stop
 
-Go to step 1 until **about 90 minutes of work or 3 merged PRs**. Then stop cleanly: no half-done branch without a claim note. The wait budget of step 6 applies here too: a merged issue whose CI or Deploy is still running when the budget is spent is a pending close in the state file, and the pass ends clean. The state file says exactly where the next session should continue.
+Go to step 1 until **about 90 minutes of work or 3 merged PRs**. Then stop cleanly: no half-done branch without a claim note. The wait budget of step 6 applies here too: a merged issue whose CI or Deploy is still running when the budget is spent is a pending close in the state file, and the pass ends clean. The state file lists the in-flight work the next session resumes.
 
 ## Never
 
