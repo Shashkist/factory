@@ -581,3 +581,12 @@ in force · factory · 2026-11-30 · revertible
 **Why.** The simplest contract that meets the three criteria and keeps setup safe to rerun.
 **Alternatives.** Interactive prompts in the command (untestable, and the skill already talks to the user); one workflow file (the incident trigger cannot share it).
 **Revert.** An exam-only amendment of `test_issue_131_setup.py` and a code change.
+
+## D56 · #150 re-sequenced to a new PR after the rebase (amends D54)
+in force · factory · 2026-11-30 · revertible
+
+**Context.** D54 had a fresh reviewer verify #150's rebase as round 4 (APPROVE at e51f0f6). The merge gate then held: "review round 3 was not a CHANGES verdict, more followed". Past the limit, every extra round must answer a CHANGES; a rebase after a past-limit APPROVE has no path through the gate.
+**Decision.** As D48 and D50: close #150 and open a new PR from the same branch `f/129-connect-repo-2` (head e51f0f6, unchanged), linking #150's four rounds. A fresh reviewer reviews the whole change as round 1 of the new PR; merge on APPROVE with the gate's MERGE. The gate gap goes to a new issue.
+**Why.** The gate stays strict; the code was already approved three times, so a full fresh review is the cheapest honest verdict for the new head.
+**Alternatives.** Merge on a manual reading of the gate (never: merge only on MERGE); delete the round-3 or round-4 comment (rewrites the review record).
+**Revert.** Close the new PR and reopen #150.
