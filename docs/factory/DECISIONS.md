@@ -762,4 +762,55 @@ in force · factory · 2026-12-01 · revertible
 - **Exam-first holds in authorship.** The exams were committed before the code was built against them.
 - **Release prerequisite.** This repository has no `.factory/factory.yaml`, so once its own `ci.yml` pins a release holding #161, every PR here would bootstrap. The whole-PR rule would then be off for the Factory itself.
   - The pin in this repository's `ci.yml` moves to that release only after the repository carries a `.factory/factory.yaml`.
-  - That is a p1 follow-up, and part of criterion 3's release step.
+  - That is a p1 follow-up (#186), and part of criterion 3's release step.
+
+## D70 · #183 round 1 (#140 step 1): how the export settles the findings; re-sequenced to `f/140-opencode-export-2`
+in force · factory · 2026-12-01 · revertible
+
+**Context.** Round 1 of #183 was CHANGES at 7e51da2. The reviewer checked OpenCode v1.19.6 source:
+- last match wins;
+- `*` crosses `/`;
+- a trailing ` *` also matches without the tail;
+- each parsed command of a compound command is checked on its own.
+
+The blocking findings:
+1. `.env` reads and credential-printing `gh auth` forms are silently allowed, because `"*": "allow"` overrides OpenCode's default ask.
+2. Force pushes are missing: `+ref`, a force flag between other arguments, combined short flags.
+3. `--check` misses deleted and extra files.
+4. The unenforceable list is wrong both ways.
+
+The exam could not see 1, 2 or 4, so its cases must change first. Exam integrity refuses an exam after code, so the work moves to a new branch (as D48 and D68).
+
+**Decision.** D67 is amended:
+1. `read` gets `"*": "allow"` and then denies for `*.env` and `*.env.*`, with `*.env.example` allowed after them. Bash denies the `gh auth` token subcommand and status with its show-token flag, in every form a glob can express.
+2. Force-push denies added: any `+` refspec (`git push *+*`) and a force flag in any position (`git push * --force *`, `git push * -f *`). `--force-with-lease` stays allowed. Combined short flags such as `-fu` are listed as a gap.
+3. `--check` also reports every file under the generated trees (`.opencode/agents`, `.opencode/skills`, `.opencode/commands`) that is not in the build. `write` removes such files.
+4. `FACTORY-GUARD.md` is rewritten to match OpenCode's real matching. Compound commands are checked and are not a gap. The gaps are:
+   - `bash -c`, `sh -c` and `eval`;
+   - an environment variable in front of the command;
+   - `git -C`;
+   - quoted refspecs;
+   - `--all`, `--mirror`, and a bare push while on main;
+   - combined short flags;
+   - shell writes to protected paths;
+   - secret values in output;
+   - exam and code in one commit;
+   - the config being editable by the pass.
+5. `question: deny` for every agent.
+6. `--out` is required, so nothing is written into the repository root by default.
+7. The exam globs come from the profile when one exists (`exam_paths`), else the judge's defaults including the pytest config files. The exam-writer may edit exactly those.
+8. `external_directory`: allow under the parent folder of the start directory (worktrees sit beside the checkout, the `C:\projects\<name>-<n>` pattern), deny elsewhere. The plugin's `isolation: worktree` and `model` are written into `FACTORY-GUARD.md` as "not carried over", with what the manager does instead: it creates the worktree itself before dispatch. Edit rights are derived from each plugin agent's `tools` and `disallowedTools`, not from its name.
+9. The exam-writer adds exam-only commits on `f/140-opencode-export-2` (from main, with 7c318cc cherry-picked):
+   - The permission model includes the top-level `*` key and OpenCode's defaults.
+   - Cases for items 1-3, 5-8.
+   - Pushes to `main` in their other forms.
+   - Each deny of D67 item 3 one by one.
+   - `FACTORY-GUARD.md` names each gap of item 4 and does not call compound commands a gap.
+10. The implementer then makes one code commit.
+11. #183 is closed in favour of the new PR. Its first review is round 2, the last.
+12. Item 10 of the review (redundant patterns) is left as is.
+
+**Why.** Item 1 is a credential leak path; items 2-4 make the guard look stronger than it is; the rest make the output follow the plugin it claims to come from.
+**Alternatives.** A JavaScript guard plugin now (D67 kept it a follow-up; it is still unverified for subagent calls). Keep `external_directory: deny` and run OpenCode passes without worktrees (the methodology requires them).
+**Revert.** Revert the new PR; D67 stands as written.
+Decides: #183 round 1
