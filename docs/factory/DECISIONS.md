@@ -660,3 +660,20 @@ in force · factory · 2026-11-30 · revertible
 **Why.** The issue's own rules; a Deploy whose deploy step skipped proves nothing, and a wait that cannot end breaks the pass's time limit.
 **Alternatives.** Read the Deploy job's steps to see whether the deploy step ran (one more API call per run and a project-specific step name).
 **Revert.** Revert the #151 exam and code commits; D50 stands as written.
+
+## D64 · #158 round 2 (the last): crew redaction fails closed; the manager fixes it; a fresh reviewer verifies it as round 3
+in force · factory · 2026-11-30 · revertible
+
+**Context.** Round 2 of #158 (#147) was CHANGES at 3e94863. Round 1's blocking items were verified fixed, but one new blocker was found. `render_crew` blanked crew titles and labels only when `$LF_REPOS_FILE` was set and readable. With it unset, or with an oversized or unparsable file, crew nodes naming private work were published. Meanwhile `claims`, `pick` and `runner` read `docs/factory/repos.yaml` by default. The review limit is 2.
+**Decision.**
+1. The manager makes one commit. Crew titles and labels stay only when the repositories list was read and marks nothing private. The list is `$LF_REPOS_FILE`, or else `docs/factory/repos.yaml` in the working directory, as the claims read it.
+2. A named but missing, oversized, non-list or unparsable file blanks them.
+3. When neither file exists there is no list, only the built-in public pair, so nothing is blanked.
+4. Step-event redaction is unchanged: an unusable list falls back to the built-in pair, which already drops other repositories' events.
+5. The commit adds a unit test and the `docs/tools.md` text (round 2 nit 2).
+6. A fresh reviewer verifies only that commit as round 3, and the verdict is posted as `Review round 3: ...`.
+7. Non-blocking items 3 to 6, and round 1's items 7, 8 and 10, go to **#164** (p2). The PR body is updated.
+**Why.** The owner's criterion is "no crew names". A privacy filter that depends on an environment variable nothing guarantees must fail closed.
+**Alternatives.** Blank crew nodes whenever no list was read (this hides the crew view on every machine without a list, including the public pair's own); make the runner always set `LF_REPOS_FILE` (owner infrastructure, and it would still fail open elsewhere).
+**Revert.** Revert the fix commit.
+Decides: #158 round 3
