@@ -112,7 +112,7 @@ Shipped means what the project says: for a repository with a deploy, the deploy 
 
 **Wait budget.** Waiting for CI or Deploy never runs past the pass's time budget (75 minutes of the run limit). Before each wait, run `factory-tools wait-budget --pass-start <ISO 8601 start of this pass> --expected-minutes <expected CI plus Deploy time>`: it prints `wait` or `stop`. It stops when 75 minutes are used or when the remaining time is shorter than the expected CI plus Deploy time. On `stop`, the pass does not start a new wait: record a **pending close** in the state file (the issue, the merge commit, and what the smoke check must show) and end the pass cleanly. The merge has already closed the issue (`Closes #n`), still labelled in-review; the next pass gives it its evidence comment and the done label in step 0.
 
-Wait with `factory-tools deploy-status <merge commit> --repo <repo>` (green, red or pending, exit 0, 1 or 3), not with `gh run watch`. The expected minutes are the durations of the last green CI run and the last green Deploy run, added.
+Wait with `factory-tools deploy-status <merge commit> --repo <repo> --profile <that repository's clone>/.factory/factory.yaml` (as in step 0; green, red or pending, exit 0, 1 or 3), not with `gh run watch`. The expected minutes are the durations of the last green CI run and the last green Deploy run, added.
 
 ## 7 - Close with evidence
 

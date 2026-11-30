@@ -21,6 +21,7 @@ CODES = {GREEN: 0, RED: 1, PENDING: 3}
 NO_VERDICT = 4
 _RED = {"failure", "timed_out", "startup_failure"}
 _AHEAD = {"identical", "ahead"}
+_PR_EVENTS = {"pull_request", "pull_request_target"}
 
 Gh = Callable[[list[str]], str]
 
@@ -56,11 +57,14 @@ def decide(
 
     The newest completed relevant run decides; cancelled and skipped runs prove nothing. A run
     is relevant when it ran on the default branch at ``sha`` or at a later commit (``sha`` is
-    an ancestor of its head, by compare). A run of a later head counts only when it was created
-    at or after ``not_before`` (by default any does).
+    an ancestor of its head, by compare), and was not started by a pull request. The scan stops
+    at the first run whose head is older than ``sha``. A run of a later head counts only when it
+    was created at or after ``not_before`` (by default any does).
     """
     for run in runs:
         if run.get("head_branch") != branch or run.get("status") != "completed":
+            continue
+        if run.get("event") in _PR_EVENTS:  # a fork's pull request from its own `main`
             continue
         if run["conclusion"] != "success" and run["conclusion"] not in _RED:
             continue
@@ -68,7 +72,10 @@ def decide(
         if head != sha:
             if _parse(run["created_at"]) < not_before:
                 continue
-            if _compare(gh, sha, head) not in _AHEAD:
+            relation = _compare(gh, sha, head)
+            if relation == "behind":  # runs come newest first: every later one is older too
+                break
+            if relation not in _AHEAD:
                 continue
         green = run["conclusion"] == "success"
         return (GREEN, run["updated_at"]) if green else (RED, None)
