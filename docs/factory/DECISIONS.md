@@ -753,3 +753,13 @@ in force · factory · 2026-12-01 · revertible
 **Why.** The spec (#161 criterion 1) requires the flag on a fresh base, so the older case must change. Narrowing it keeps its purpose, which is that nothing else switches the check off.
 **Alternatives.** Keep the environment-variable route without touching the #5 case (the guard is then met only in letter); one PR with the exam (refused by the check this repository runs on itself).
 **Revert.** Revert both PRs; the #5 case returns to its old text.
+
+**Amendment 1 (2026-12-01).** Item 1 is reversed in merge order, as D for #65 did. An exam-only PR cannot be green while its #161 cases are red without the code.
+- **(A) Code first.** `f/161-exam-integrity-bootstrap-code`, `Part of #161`: the code commit only.
+  - The reviewer runs the #161 exam (9dbaa5c) and the narrowed #5 case (e69bf0d) against A's head, and the PR body shows the result.
+  - On A, the old #5 case passes because the flag reaches the judge through `BASE_PROFILE_FLAG`. That is the gap B closes.
+- **(B) Exam second.** `f/161-exam-integrity-bootstrap-exam` (9dbaa5c and e69bf0d unchanged, rebased after A), `Closes #161`.
+- **Exam-first holds in authorship.** The exams were committed before the code was built against them.
+- **Release prerequisite.** This repository has no `.factory/factory.yaml`, so once its own `ci.yml` pins a release holding #161, every PR here would bootstrap. The whole-PR rule would then be off for the Factory itself.
+  - The pin in this repository's `ci.yml` moves to that release only after the repository carries a `.factory/factory.yaml`.
+  - That is a p1 follow-up, and part of criterion 3's release step.
