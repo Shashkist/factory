@@ -1,0 +1,63 @@
+# The retrospective
+
+The factory reviews its own record on a fixed rhythm and turns the findings into issues. The design is in `docs/spec/2026-11-20-factory-product-design.md`, section 20. This page repeats every rule of it.
+
+## Cadence
+
+- A retro is due per repository, after 15 closed issues or 3 days since the last retro, whichever comes first.
+- The profile can change both numbers with a `retro` key (`every_issues`, `every_days`). The key is added by #168 and is not accepted yet; until then the defaults apply.
+- "The last retro" is the newest report marked complete: its header says `status: complete`. With no complete report, the clock starts at the first pass that runs a methodology holding section 20. That first pass writes the start date into `README.md` in the retros folder.
+- A due retro replaces the next new claim of that repository. An open incident p0 is still claimed first. In-flight work finishes first; nothing is dropped or interrupted.
+- A retro that runs out of its pass leaves its report marked `status: unfinished`. The next pass of that repository resumes it before any new claim. After a complete retro the rest of the pass works as usual.
+
+## Inputs
+
+Only recorded facts:
+- the collector's numbers (#169);
+- the lessons ledger (#167);
+- open follow-ups;
+- incidents;
+- D-entries and their amendments;
+- pass logs.
+
+No impressions without a link. A statement with no link to a fact is dropped.
+
+## Agenda
+
+Always the same nine items, in this order:
+
+1. Previous retro actions: did they work, with the metric before and after.
+2. What went wrong: each item with evidence and a root cause.
+3. Architecture drift.
+4. Flaky tests.
+5. Error triage.
+6. Security review (#173).
+7. Tech debt.
+8. Docs and design drift.
+9. Improvements to the factory itself.
+
+## Outputs
+
+- A report at `<folder of the decisions file>/retros/<date>.md`. For this repository and Learning Factory that is `docs/factory/retros/`; for a default client it is `.factory/retros/`. A second report on the same day gets `-2`, then `-3`. The header says `status: complete` or `status: unfinished`.
+- New or updated ledger entries (#167).
+- Action items as issues labelled `from:retro`. Each has:
+  - an owner repository: this client's repository, or Shashkist/factory when the cause is in the methodology or the tools;
+  - a priority by rule: p0 when it blocks the loop or exposes data, p1 when it repeated in this retro period, p2 for the rest;
+  - one line `Verify by: <metric> <op> <value>`, the metric named as in #169. The next retro checks it.
+
+## Limits
+
+- At most 7 action items per retro.
+- Items past the cap go to a Watched list inside the report, not to the ledger. The next retro may promote them.
+- A retro is one pass at most. If it does not finish, it marks the report `status: unfinished` and the next pass resumes it.
+
+## Ledger
+
+- A lesson counts once it is enforced: by a test, a check or a guard rule.
+- A lesson that stays prose for two retros becomes an action item.
+
+## Privacy
+
+- Reports, ledger entries and issues hold no secret, no personal data and no raw error text. Give the error class, the count and a link.
+- A vulnerability detail goes only to a private security advisory (#173). The owner file and any issue say only that an advisory is waiting. A data-exposure action follows the same path.
+- An action filed in a public repository (Shashkist/factory) for a private client holds no name, link or detail from that client.
