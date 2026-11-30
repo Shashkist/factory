@@ -1,6 +1,14 @@
 import os
 import plistlib
+import signal
+import subprocess
+import sys
+import threading
+import time
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from factory_tools import runner
 
@@ -10,6 +18,11 @@ def test_sign_in_pattern_ignores_the_early_warning() -> None:
     assert runner.signed_out("fine\nNot logged in")
     assert not runner.signed_out("Your sign-in ends between 02:00 and 04:00 (status 401 soon)")
     assert not runner.signed_out("all good")
+
+
+def test_stop_time_is_before_the_kill() -> None:
+    assert runner.stop_after(110) == 90
+    assert runner.stop_after(10) == 5
 
 
 def test_lock_holder_parsing(tmp_path: Path) -> None:
@@ -23,16 +36,28 @@ def test_lock_holder_parsing(tmp_path: Path) -> None:
     assert runner.lock_holder(f) is None
 
 
-def test_lock_is_exclusive_and_stale_ones_are_replaced(tmp_path: Path) -> None:
+def test_lock_is_exclusive_and_released(tmp_path: Path) -> None:
     f = tmp_path / "sub" / "l"
-    assert runner.take_lock(f)
-    assert f.read_text(encoding="utf-8").split()[0] == str(os.getpid())
-    assert not runner.take_lock(f)  # held by this live process
+    fd = runner.take_lock(f)
+    assert fd is not None
+    assert runner.lock_holder(f) == os.getpid()
+    assert runner.take_lock(f) is None  # the OS lock is held on an open handle
+    runner.release_lock(fd, f)
+    assert not f.exists()
+    again = runner.take_lock(f)
+    assert again is not None
+    runner.release_lock(again, f)
+
+
+def test_a_dead_pid_in_the_file_is_stale(tmp_path: Path) -> None:
+    f = tmp_path / "l"
     f.write_text("0\n", encoding="utf-8")  # never a live pid
-    assert runner.take_lock(f)
+    fd = runner.take_lock(f)
+    assert fd is not None
+    runner.release_lock(fd, f)
 
 
-def test_entries_name_the_repo_dir_and_interval(tmp_path: Path) -> None:
+def test_entries_name_the_repo_dir_interval_and_path(tmp_path: Path) -> None:
     cmds, files = runner.entry("windows", 45, tmp_path)
     assert files == {} and cmds[0][:3] == ["schtasks", "/Create", "/TN"]
     assert "45" in cmds[0] and str(tmp_path) in cmds[0][-1]
@@ -40,13 +65,110 @@ def test_entries_name_the_repo_dir_and_interval(tmp_path: Path) -> None:
     plist = plistlib.loads(next(iter(files.values())).encode())
     assert plist["StartInterval"] == 120
     assert plist["ProgramArguments"][-4:-2] == ["runner", "once"]
+    assert plist["EnvironmentVariables"]["PATH"] == os.environ.get("PATH", "")
+    assert plist["StandardOutPath"].endswith("runner.log")
     _, files = runner.entry("linux", 10, tmp_path)
     timer = next(t for p, t in files.items() if p.name.endswith(".timer"))
     assert "OnUnitActiveSec=10min" in timer
+    service = next(t for p, t in files.items() if p.name.endswith(".service"))
+    assert "Environment=\"PATH=" in service
 
 
-def test_removal_names_the_entry(tmp_path: Path) -> None:
+def test_systemd_escapes_specifiers_and_variables() -> None:
+    assert runner.unit_quote("a%b$c") == "a%%b$$c"
+
+
+def test_removal_names_the_entry() -> None:
     assert runner.removal("windows")[0][0][:2] == ["schtasks", "/Delete"]
     assert [p.name for p in runner.removal("linux")[1]] == [
         "factory-runner.timer", "factory-runner.service",
     ]
+
+
+# --- the pass tree ---
+
+_real_popen = subprocess.Popen
+
+
+def fake_claude(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, body: str) -> Path:
+    """Make `claude` a python script running `body`; its pid files go to tmp_path."""
+    script = tmp_path / "fake_claude.py"
+    script.write_text(body, encoding="utf-8")
+    monkeypatch.setattr(runner.shutil, "which", lambda _name: "claude-fake")
+
+    def popen(args: Any, *a: Any, **k: Any) -> Any:
+        if isinstance(args, list) and args and args[0] == "claude-fake":
+            args = [sys.executable, str(script), str(tmp_path)]
+        return _real_popen(args, *a, **k)
+
+    monkeypatch.setattr(runner.subprocess, "Popen", popen)
+    return script
+
+
+def gone(pid: int) -> bool:
+    deadline = time.time() + 10
+    while runner.pid_alive(pid) and time.time() < deadline:
+        time.sleep(0.2)
+    return not runner.pid_alive(pid)
+
+
+LEAVES_A_CHILD = """\
+import subprocess, sys
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+open(sys.argv[1] + "/child.pid", "w").write(str(child.pid))
+print("parent done", flush=True)
+"""
+
+
+def test_a_child_left_by_a_finished_pass_is_gone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fake_claude(monkeypatch, tmp_path, LEAVES_A_CHILD)
+    code, output, timed_out = runner.run_pass(tmp_path, 5)
+    pid = int((tmp_path / "child.pid").read_text(encoding="utf-8"))
+    try:
+        assert code == 0 and not timed_out and "parent done" in output
+        assert gone(pid), "the child outlived the pass"
+    finally:
+        if runner.pid_alive(pid):
+            os.kill(pid, signal.SIGTERM)
+
+
+HANGS = """\
+import subprocess, sys, time
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+open(sys.argv[1] + "/child.pid", "w").write(str(child.pid))
+print("working", flush=True)
+time.sleep(600)
+"""
+
+
+def test_an_interrupted_runner_kills_the_pass_tree(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fake_claude(monkeypatch, tmp_path, HANGS)
+    timer = threading.Timer(3, lambda: signal.raise_signal(signal.SIGINT))
+    timer.start()
+    pid = 0
+    try:
+        with pytest.raises(SystemExit):
+            runner.run_pass(tmp_path, 5)
+        pid = int((tmp_path / "child.pid").read_text(encoding="utf-8"))
+        assert gone(pid), "the child outlived the interrupted runner"
+    finally:
+        timer.cancel()
+        if pid and runner.pid_alive(pid):
+            os.kill(pid, signal.SIGTERM)
+
+
+def test_partial_output_is_kept_when_the_pass_is_killed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fake_claude(monkeypatch, tmp_path, HANGS)
+    code, output, timed_out = runner.run_pass(tmp_path, 0.05)
+    pid = int((tmp_path / "child.pid").read_text(encoding="utf-8"))
+    try:
+        assert timed_out and "working" in output
+    finally:
+        if runner.pid_alive(pid):
+            os.kill(pid, signal.SIGTERM)

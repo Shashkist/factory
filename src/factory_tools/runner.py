@@ -1,9 +1,10 @@
 """The portable runner: one headless manager pass when there is work, and the scheduler entries.
 
-`once` is what the OS scheduler runs every few minutes: it takes a lock, looks for work, runs
-`claude -p` for one pass under a time limit (the whole process tree dies with it) and turns
-the result into an exit code. `install`, `uninstall` and `status` manage the scheduler entry
-on Windows (Task Scheduler), macOS (launchd) and Linux (a systemd user timer).
+`once` is what the OS scheduler runs every few minutes: it takes an OS lock, looks for work,
+runs `claude -p` for one pass under a time limit (the whole process tree dies with it, whatever
+ends the runner) and turns the result into an exit code and a line in `runner.log`. `install`,
+`uninstall` and `status` manage the scheduler entry on Windows (Task Scheduler), macOS (launchd)
+and Linux (a systemd user timer).
 """
 
 from __future__ import annotations
@@ -16,9 +17,12 @@ import re
 import shlex
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import threading
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +33,9 @@ LABEL = "dev.factory.runner"
 UNIT = "factory-runner"
 DEFAULT_MAX_MINUTES = 110.0
 BG_WAIT_MS = "3600000"  # headless claude stops background subagents 10 min after the last turn
+LOCK_BYTE = 4096  # Windows locks this byte, so the pid in the first bytes stays readable
+REVIEW = "status:in-review"
+REQUESTS = ("connect-repo", "disconnect-repo")
 
 PROMPT = (
     "You are the manager of this software factory, running one pass. Load the plugin skill "
@@ -45,6 +52,11 @@ SIGN_IN = re.compile(
 
 def signed_out(output: str) -> bool:
     return any("sign-in ends" not in ln and SIGN_IN.search(ln) for ln in output.splitlines())
+
+
+def stop_after(max_minutes: float) -> float:
+    """When the pass is asked to stop: 20 minutes before the kill (half for small limits)."""
+    return max(max_minutes - 20, max_minutes / 2)
 
 
 # --- the lock ---
@@ -73,49 +85,130 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
-def lock_holder(path: Path) -> int | None:
-    """The pid on the first line of the lock, or None when it is unreadable."""
+def parse_pid(text: str) -> int | None:
+    """The pid on the first line of a lock file, or None when it is unreadable."""
     try:
-        return int(path.read_text(encoding="utf-8").split()[0])
-    except (OSError, ValueError, IndexError):
+        return int(text.split()[0])
+    except (ValueError, IndexError):
         return None
 
 
-def take_lock(path: Path) -> bool:
-    """True when the lock is ours now; False when a live pass holds it. A stale lock is replaced."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    for _ in range(2):
+def lock_holder(path: Path) -> int | None:
+    try:
+        return parse_pid(path.read_text(encoding="utf-8"))
+    except OSError:
+        return None
+
+
+def _os_lock(fd: int) -> bool:
+    """Take the OS lock without waiting. It goes when the handle closes or the process dies."""
+    if sys.platform == "win32":
+        import msvcrt
+
+        os.lseek(fd, LOCK_BYTE, 0)
         try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            holder = lock_holder(path)
-            if holder is not None and pid_alive(holder):
-                return False
-            path.unlink(missing_ok=True)
-            continue
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(str(os.getpid()) + "\n")
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        finally:
+            os.lseek(fd, 0, 0)
         return True
-    return False
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
 
 
-def default_lock() -> Path:
+def take_lock(path: Path) -> int | None:
+    """The open handle that holds the lock, or None when another pass holds it.
+
+    The OS lock is taken first and only then is the file read or written, so two runners can
+    never both pass. A live pid in the file also counts as held (written by a holder that
+    could not use the OS lock); the pid is information, a dead or unreadable one is ignored.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(5):
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        if not _os_lock(fd):
+            os.close(fd)
+            return None
+        if sys.platform != "win32":  # the previous holder unlinked it before we locked it
+            try:
+                same = os.fstat(fd).st_ino == os.stat(path).st_ino
+            except OSError:
+                same = False
+            if not same:
+                os.close(fd)
+                continue
+        holder = parse_pid(os.read(fd, 64).decode("utf-8", errors="replace"))
+        if holder is not None and holder != os.getpid() and pid_alive(holder):
+            os.close(fd)
+            return None
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, 0)
+        os.write(fd, (str(os.getpid()) + "\n").encode())
+        return fd
+    return None
+
+
+def release_lock(fd: int, path: Path) -> None:
+    """POSIX removes the file while it still holds the lock (a racer then sees a new inode)."""
+    try:
+        if sys.platform != "win32":
+            path.unlink(missing_ok=True)
+        os.close(fd)
+        if sys.platform == "win32":
+            path.unlink(missing_ok=True)
+    except OSError:
+        pass  # a racer already holds it; theirs now
+
+
+def state_dir() -> Path:
     if sys.platform == "win32":
         base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
     else:
         base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
-    return base / "factory-tools" / "runner.lock"
+    return base / "factory-tools"
+
+
+def default_lock() -> Path:
+    return state_dir() / "runner.lock"
+
+
+def say(log: Path, text: str, stamp: bool = True) -> None:
+    """Print a line and append it to the log (a scheduler discards what is printed)."""
+    print(text)
+    try:
+        with log.open("a", encoding="utf-8") as f:
+            f.write((datetime.now().isoformat(timespec="seconds") + "  " if stamp else "") + text)
+            f.write("\n")
+    except OSError:
+        pass
 
 
 # --- is there work? ---
 
 
+def _issues(repo: str, *args: str) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = json.loads(
+        claims._run(["issue", "list", "-R", repo, "--limit", "200", *args, "--json", "number"])
+    )
+    return rows
+
+
 def has_work(repos: list[str], profile_path: Path) -> bool:
-    """An unclaimed ready issue or an open `f/` pull request. RuntimeError when gh fails."""
+    """Ready and unclaimed, in flight (an open `f/` pull request, a claim gone stale, a closed
+    issue still in review) or a connect request. RuntimeError when gh fails."""
     lines, failed = pick.pick(repos, pick._label_names(str(profile_path)))
     if failed:
         raise RuntimeError("gh could not read " + ", ".join(failed))
     if lines:
+        return True
+    stale = claims.DEFAULT_STALE_AFTER.total_seconds() / 60
+    if any(r["age"] >= stale and not r["claim"].get("blocked") for r in claims.claimed(repos)):
         return True
     for repo in repos:
         prs = json.loads(
@@ -125,17 +218,54 @@ def has_work(repos: list[str], profile_path: Path) -> bool:
         )
         if any(str(p.get("headRefName", "")).startswith("f/") for p in prs):
             return True
+        if _issues(repo, "--state", "closed", "--label", REVIEW):
+            return True
+        if any(_issues(repo, "--state", "open", "--label", name) for name in REQUESTS):
+            return True
     return False
 
 
 # --- one pass ---
 
 
-def kill_tree(proc: subprocess.Popen[bytes]) -> None:
+def make_job() -> Any:
+    """A Windows job object that kills everything in it when its handle closes (or the runner
+    dies). None elsewhere, or when Windows refuses."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.windll.kernel32  # type: ignore[attr-defined,unused-ignore]
+    k32.CreateJobObjectW.restype = ctypes.c_void_p
+    k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    k32.SetInformationJobObject.argtypes = [
+        ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+    ]
+    job = k32.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    info = ctypes.create_string_buffer(144 if ctypes.sizeof(ctypes.c_void_p) == 8 else 112)
+    struct.pack_into("<I", info, 16, 0x2000)  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not k32.SetInformationJobObject(job, 9, info, len(info)):
+        k32.CloseHandle(ctypes.c_void_p(job))
+        return None
+    return job
+
+
+def kill_tree(proc: subprocess.Popen[bytes], job: Any) -> None:
+    """Kill the pass and everything it started (also what a finished pass left behind)."""
     if sys.platform == "win32":
-        subprocess.run(
-            ["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, check=False
-        )
+        import ctypes
+
+        k32 = ctypes.windll.kernel32  # type: ignore[attr-defined,unused-ignore]
+        if job:
+            k32.TerminateJobObject.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+            k32.TerminateJobObject(job, 1)
+        else:
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, check=False
+            )
     else:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -146,30 +276,77 @@ def kill_tree(proc: subprocess.Popen[bytes]) -> None:
 
 
 def run_pass(repo_dir: Path, minutes: float) -> tuple[int, str, bool]:
-    """(exit code, output, timed out). Everything the pass started is gone on return."""
+    """(exit code, output, timed out). Everything the pass started is gone on return, also when
+    the runner is interrupted or told to stop."""
     exe = shutil.which("claude")
     if not exe:
         return 127, "claude is not on PATH", False
     env = dict(os.environ)
     env["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] = BG_WAIT_MS
-    proc = subprocess.Popen(
-        [exe, "-p", PROMPT.format(minutes=minutes), "--permission-mode", "auto"],
-        cwd=repo_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        start_new_session=sys.platform != "win32",
-    )
+    try:
+        proc = subprocess.Popen(
+            [exe, "-p", PROMPT.format(minutes=stop_after(minutes)), "--permission-mode", "auto"],
+            cwd=repo_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            start_new_session=sys.platform != "win32",
+            # Windows: start suspended, join the job, then resume, so no child escapes the job.
+            creationflags=0x4 if sys.platform == "win32" else 0,  # CREATE_SUSPENDED
+        )
+    except OSError as e:
+        return 127, f"claude could not start: {e}", False
+    job = make_job()
+    if sys.platform == "win32":
+        import ctypes
+
+        handle = ctypes.c_void_p(int(proc._handle))  # type: ignore[attr-defined]
+        if job:
+            k32 = ctypes.windll.kernel32  # type: ignore[attr-defined,unused-ignore]
+            k32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            k32.AssignProcessToJobObject(job, handle)
+        ctypes.windll.ntdll.NtResumeProcess(handle)  # type: ignore[attr-defined,unused-ignore]
     chunks: list[bytes] = []
     stream = proc.stdout
     assert stream is not None
-    reader = threading.Thread(target=lambda: chunks.append(stream.read()))
+
+    def read() -> None:
+        for line in iter(stream.readline, b""):
+            chunks.append(line)
+
+    reader = threading.Thread(target=read, daemon=True)
     reader.start()
+
+    def stop(signum: int, _frame: Any) -> None:
+        kill_tree(proc, job)
+        raise SystemExit(128 + signum)
+
+    previous: dict[int, Any] = {}
+    for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"):
+        sig = getattr(signal, name, None)
+        if sig is not None:
+            try:
+                previous[sig] = signal.signal(sig, stop)
+            except ValueError:  # not the main thread
+                pass
     timed_out = False
+    deadline = time.monotonic() + minutes * 60
     try:
-        proc.wait(timeout=minutes * 60)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-    kill_tree(proc)  # on time out, and to sweep what a finished pass left behind
-    proc.wait()
-    reader.join(10)
+        while True:  # short waits: a wait with one long timeout is not interrupted on Windows
+            try:
+                proc.wait(timeout=max(0.0, min(0.5, deadline - time.monotonic())))
+                break
+            except subprocess.TimeoutExpired:
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    break
+    finally:
+        kill_tree(proc, job)
+        proc.wait()
+        reader.join(10)
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        if job and sys.platform == "win32":
+            import ctypes
+
+            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(job))  # type: ignore[attr-defined,unused-ignore]
     return proc.returncode, b"".join(chunks).decode("utf-8", errors="replace"), timed_out
 
 
@@ -177,34 +354,41 @@ def once(a: argparse.Namespace) -> int:
     repo_dir = Path(a.repo_dir).resolve()
     repos = a.repo or claims.read_repos(repo_dir / claims.REPOS_FILE, "")[0]
     lock = Path(a.lock) if a.lock else default_lock()
-    if not take_lock(lock):
-        print("another pass is running; nothing started")
+    log = lock.parent / "runner.log"
+    if not repos:
+        say(log, "no repository: pass --repo owner/name")
+        return 1
+    fd = take_lock(lock)
+    if fd is None:
+        say(log, "another pass is running; nothing started")
         return 0
     try:
         try:
             work = has_work(repos, repo_dir / profile.DEFAULT_PATH)
-        except (RuntimeError, ValueError) as e:
-            print(f"skipped: gh failed ({e}); the next tick tries again")
+        except (RuntimeError, ValueError, OSError) as e:
+            say(log, f"skipped: gh failed ({e}); the next tick tries again")
             return 0
         if not work:
-            print("no work: nothing ready and no open f/ pull request")
+            say(log, "no work: nothing ready, in flight or requested")
             return 0
         code, output, timed_out = run_pass(repo_dir, a.max_minutes)
     finally:
-        lock.unlink(missing_ok=True)
+        release_lock(fd, lock)
     if output.strip():
-        print(output.rstrip())
+        say(log, output.rstrip(), stamp=False)
     if timed_out:
-        print(f"time limit of {a.max_minutes:g} minutes exceeded: the pass was stopped")
+        say(log, f"time limit of {a.max_minutes:g} minutes exceeded: the pass was stopped")
         return 124
-    if signed_out(output):
-        print("sign in again: Claude Code is signed out (run: claude auth login)")
+    if code != 0 and signed_out(output):
+        say(log, "sign in again: Claude Code is signed out (run: claude auth login)")
         return 3
     if code != 0:
-        print(f"pass failed with exit code {code}")
+        say(log, f"pass failed with exit code {code}")
         return 1
     if not output.strip():
-        print("warning: the pass produced no output; is Claude Code signed in?")
+        say(log, "warning: the pass produced no output; is Claude Code signed in?")
+    else:
+        say(log, "pass done")
     return 0
 
 
@@ -228,9 +412,16 @@ def unit_directory() -> Path:
     return base / "systemd" / "user"
 
 
+def unit_quote(text: str) -> str:
+    """systemd expands `%` specifiers and `$` variables in a command line."""
+    return text.replace("%", "%%").replace("$", "$$")
+
+
 def entry(os_name: str, every: int, repo_dir: Path) -> tuple[list[list[str]], dict[Path, str]]:
-    """(commands to run after writing the files, files by path)."""
+    """(commands to run after writing the files, files by path). The task of Windows inherits
+    the user's environment; launchd and systemd get the installer's PATH (`claude`, `gh`)."""
     cmd = command(repo_dir)
+    path_env = os.environ.get("PATH", "")
     if os_name == "windows":
         create = [
             "schtasks", "/Create", "/TN", TASK, "/SC", "MINUTE", "/MO", str(every), "/F",
@@ -238,16 +429,21 @@ def entry(os_name: str, every: int, repo_dir: Path) -> tuple[list[list[str]], di
         ]
         return [create], {}
     if os_name == "macos":
+        log = str(state_dir() / "runner.log")
         plist = {
             "Label": LABEL, "ProgramArguments": cmd, "StartInterval": every * 60,
             "WorkingDirectory": str(repo_dir), "RunAtLoad": True,
+            "EnvironmentVariables": {"PATH": path_env},
+            "StandardOutPath": log, "StandardErrorPath": log,
         }
         path = agent_path()
         return [["launchctl", "load", "-w", str(path)]], {path: plistlib.dumps(plist).decode()}
     unit_dir = unit_directory()
     service = (
         "[Unit]\nDescription=Factory runner, one manager pass\n\n[Service]\nType=oneshot\n"
-        f"WorkingDirectory={repo_dir}\nExecStart={shlex.join(cmd)}\n"
+        f"WorkingDirectory={repo_dir}\n"
+        f'Environment="PATH={path_env.replace("%", "%%")}"\n'
+        f"ExecStart={unit_quote(shlex.join(cmd))}\n"
     )
     timer = (
         "[Unit]\nDescription=Factory runner timer\n\n[Timer]\nOnBootSec=5min\n"
@@ -300,15 +496,19 @@ def install(a: argparse.Namespace) -> int:
 
 def uninstall(a: argparse.Namespace) -> int:
     cmds, files = removal(a.os)
+    after = [["systemctl", "--user", "daemon-reload"]] if a.os == "linux" else []
     if a.dry_run:
         say_commands(cmds)
         for path in files:
             print(f"# remove: {path}")
+        say_commands(after)
         return 0
     for c in cmds:
         subprocess.run(c, capture_output=True, check=False)
     for path in files:
         path.unlink(missing_ok=True)
+    for c in after:
+        subprocess.run(c, capture_output=True, check=False)
     print("removed")
     return 0
 
@@ -316,13 +516,15 @@ def uninstall(a: argparse.Namespace) -> int:
 def status(a: argparse.Namespace) -> int:
     if a.os == "windows":
         cmd = ["schtasks", "/Query", "/TN", TASK]
-        query = subprocess.run(cmd, capture_output=True, check=False)
-        found = query.returncode == 0
+        found = subprocess.run(cmd, capture_output=True, check=False).returncode == 0
     elif a.os == "macos":
         found = agent_path().exists()
     else:
         found = (unit_directory() / f"{UNIT}.timer").exists()
     print("installed" if found else "not installed")
+    holder = lock_holder(default_lock())
+    if holder is not None and pid_alive(holder):
+        print(f"pass running (pid {holder})")
     return 0
 
 

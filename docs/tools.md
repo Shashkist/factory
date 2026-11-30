@@ -327,9 +327,13 @@ One headless manager pass, started by the operating system's scheduler.
 factory-tools runner once [--repo OWNER/NAME ...] [--repo-dir PATH] [--max-minutes N] [--lock PATH]
 ```
 
-Runs `claude -p` (naming the `factory:factory` skill, working directory `--repo-dir`, default here) only when a repository has an unclaimed ready issue (as `pick` decides) or an open pull request on an `f/` branch. The repositories are the `--repo` ones, else `docs/factory/repos.yaml` under `--repo-dir`. One pass at a time: the lock file holds the pid of the pass; a live pid prints `another pass is running` and exits 0, a dead or unreadable one is taken over; the lock goes when the pass ends. `--max-minutes` (default 110) stops the pass and everything it started.
+Runs `claude -p` (naming the `factory:factory` skill, working directory `--repo-dir`, default here) only when there is work: an unclaimed ready issue (as `pick` decides), an open pull request on an `f/` branch, an open `status:in-progress` issue whose claim is older than the stale limit, a closed issue still labelled `status:in-review`, or an open `connect-repo` or `disconnect-repo` request. The repositories are the `--repo` ones, else `docs/factory/repos.yaml` under `--repo-dir`; with none, it prints `no repository: pass --repo` and exits 1.
 
-Exit codes: 0 pass done, no work, lock held, `gh` failed (the next tick retries) or a pass with no output (a warning line); 1 the pass failed; 3 signed out (`sign in again`); 124 time limit; 2 usage error.
+One pass at a time: the lock is an OS lock held on an open handle for the whole pass (the pid in the file is information only); a second `once` prints `another pass is running` and exits 0, and the lock goes when the pass ends or the runner dies. `--max-minutes` (default 110) kills the pass and everything it started (a job object on Windows, the process group elsewhere, also when the runner is interrupted); the pass is asked to stop 20 minutes earlier.
+
+Every result line and the pass output are appended to `runner.log` beside the lock (default folder: `%LOCALAPPDATA%\factory-tools` on Windows, `$XDG_STATE_HOME/factory-tools` or `~/.local/state/factory-tools` elsewhere), because a scheduler discards what is printed.
+
+Exit codes: 0 pass done, no work, lock held, `gh` failed (the next tick retries) or a pass with no output (a warning line); 1 the pass failed or no repository; 3 signed out (`sign in again`, only when the pass failed); 124 time limit; 2 usage error.
 
 ### `factory-tools runner install`
 
@@ -337,7 +341,7 @@ Exit codes: 0 pass done, no work, lock held, `gh` failed (the next tick retries)
 factory-tools runner install [--os windows|macos|linux] [--every MINUTES] [--repo-dir PATH] [--dry-run]
 ```
 
-Adds a Task Scheduler task `FactoryRunner` (Windows), the launchd agent `dev.factory.runner` (macOS) or the systemd user timer `factory-runner.timer` with its service (Linux) for `--os` (default: this machine), every `--every` minutes (default 30), running the pass in `--repo-dir`. `--dry-run` prints the entry (`# file: <path>` before each file) and changes nothing.
+Adds a Task Scheduler task `FactoryRunner` (Windows), the launchd agent `dev.factory.runner` (macOS) or the systemd user timer `factory-runner.timer` with its service (Linux) for `--os` (default: this machine), every `--every` minutes (default 30), running the pass in `--repo-dir`. `--dry-run` prints the entry (`# file: <path>` before each file) and changes nothing. The launchd agent and the systemd service carry the installer's `PATH`, so `claude` and `gh` are found; the Windows task inherits the user's environment. The launchd agent also writes `runner.log`. A systemd user timer runs only while the user is logged in unless you run `loginctl enable-linger $USER` once. One machine has one entry (task name `FactoryRunner`); to work several repositories list them in `docs/factory/repos.yaml`.
 
 ### `factory-tools runner uninstall`
 
@@ -353,4 +357,4 @@ Removes that entry (`--os`, default this machine). `--dry-run` prints what it wo
 factory-tools runner status [--os windows|macos|linux]
 ```
 
-Prints `installed` or `not installed` and exits 0. The skill `run` runs one pass right now.
+Prints `installed` or `not installed` and exits 0; a second line `pass running (pid N)` follows when a pass holds the lock. The skill `run` runs one pass right now.
