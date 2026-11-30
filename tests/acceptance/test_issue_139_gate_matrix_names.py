@@ -13,8 +13,17 @@ matrices, `include` and `exclude` are not pinned beyond "never a false MERGE".
 """
 
 import pytest
-from merge_gate_world import check, holds
-from test_issue_80_gate_pinned_workflows import good_rollup, world
+from merge_gate_world import HERE, caller, check, holds, run_check, status_context
+from test_issue_80_gate_pinned_workflows import (
+    GATE,
+    GATE_FILE,
+    GATE_RUN,
+    INT_RUN,
+    INTEGRITY,
+    good_callers,
+    good_rollup,
+    world,
+)
 
 EXPRESSION = "named by an expression"
 
@@ -259,3 +268,152 @@ def test_include_that_adds_a_leg_which_did_not_run_never_merges(tmp):
     jobs = [job("docker-shard", "docker shard ${{ matrix.shard }}", matrix)]
     code, lines = judged(tmp, jobs, legs(shards(2))).run()
     assert code == 1 and "MERGE" not in lines, (code, lines)
+
+
+# ---- review round 1 (D48): holes the first implementation left open -------------------
+
+def never_merges(result):
+    """A HOLD with at least one HOLD line, whatever its reason."""
+    code, lines = result
+    assert code == 1 and "MERGE" not in lines and holds(lines), result
+
+
+def guarded_job(job_id, name, matrix):
+    """A matrix job that may be skipped (`if:`), as Learning Factory's `docker` job."""
+    text = job(job_id, name, matrix)
+    return text.replace(
+        "    runs-on:", "    if: github.event_name == 'pull_request'\n    runs-on:", 1
+    )
+
+
+# finding 1: a caller check must not be stood in for by a matrix leg of the same name
+
+FAKE_CALLER = (
+    "  fake:\n    name: ${{ matrix.c }}\n    strategy:\n      matrix:\n        c: [acceptance]\n"
+    "    uses: ./.github/workflows/fake.yml\n"
+)
+
+
+def spoof_world(tmp, matrix_job):
+    rollup = [
+        check("Lint, types, unit tests"),
+        run_check("acceptance", HERE, GATE_RUN, "11", "SKIPPED"),
+        run_check(GATE, HERE, GATE_RUN, "14"),
+        run_check(INTEGRITY, HERE, INT_RUN, "13"),
+    ]
+    callers = [caller("acceptance", GATE_FILE, if_="false"), good_callers()[1]]
+    return world(tmp, rollup=rollup, callers=callers, extra_jobs=[matrix_job])
+
+
+def test_matrix_named_job_calling_a_local_workflow_cannot_stand_in_for_a_skipped_exam_caller(tmp):
+    never_merges(spoof_world(tmp, FAKE_CALLER).run())
+
+
+def test_matrix_job_with_uses_holds_whatever_checks_exist(tmp):
+    text = (
+        "  reuse:\n    name: s ${{ matrix.c }}\n    strategy:\n      matrix:\n"
+        "        c: [x, y]\n    uses: ./.github/workflows/reuse.yml\n"
+    )
+    names = ["s x", "s y", "s x / inner", "s y / inner"]
+    never_merges(judged(tmp, [text], legs(names)).run())
+
+
+# finding 2: a skipped matrix job is one SKIPPED check with the raw name, no legs
+
+SKIPPED_RAW = "docker shard ${{ matrix.shard }}"
+
+
+def skipped_matrix(tmp, conclusion, extra=()):
+    jobs = [guarded_job("docker-shard", SKIPPED_RAW, listed("shard", range(1, 5)))]
+    return judged(tmp, jobs, [check(SKIPPED_RAW, conclusion), *extra]).run()
+
+
+def test_skipped_matrix_job_shown_under_the_raw_name_does_not_hold_on_its_legs(tmp):
+    assert_merge(skipped_matrix(tmp, "SKIPPED"))
+
+
+def test_skipped_matrix_job_behind_a_skipped_gate_job_merges(tmp):
+    jobs = [
+        guarded_job("docker-shard", SKIPPED_RAW, listed("shard", range(1, 5))),
+        gate_job(),
+    ]
+    rollup = [check(SKIPPED_RAW, "SKIPPED"), check("docker", "SKIPPED")]
+    assert_merge(judged(tmp, jobs, rollup).run())
+
+
+@pytest.mark.parametrize("conclusion", ["FAILURE", "SUCCESS", "CANCELLED"])
+def test_raw_name_check_that_is_not_skipped_does_not_stand_for_the_legs(tmp, conclusion):
+    never_merges(skipped_matrix(tmp, conclusion))
+
+
+def test_skipped_raw_name_does_not_excuse_legs_that_ran_red(tmp):
+    never_merges(skipped_matrix(tmp, "SKIPPED", [check("docker shard 2", "FAILURE")]))
+
+
+# finding 3: a leg must not hide behind another check of the same name
+
+def test_missing_leg_hidden_by_a_plain_job_of_the_same_name_holds(tmp):
+    jobs = [
+        "  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n",
+        job("tt", "${{ matrix.t }}", listed("t", ["lint", "types"])),
+    ]
+    never_merges(judged(tmp, jobs, legs(["lint", "types"])).run())
+
+
+def test_commit_status_does_not_stand_for_a_missing_leg(tmp):
+    jobs = [job("docker-shard", "docker shard ${{ matrix.shard }}", listed("shard", range(1, 5)))]
+    rollup = [status_context("docker shard 1")] + legs(shards(4)[1:])
+    never_merges(judged(tmp, jobs, rollup).run())
+
+
+# finding 4: legs with the same expanded name need one check run each
+
+DUP_MATRIX = "      matrix:\n        o: [a, b]\n        p: [1, 2]\n"
+
+
+def test_four_legs_with_two_names_and_two_checks_hold(tmp):
+    jobs = [job("dup", "s ${{ matrix.o }}", DUP_MATRIX)]
+    never_merges(judged(tmp, jobs, legs(["s a", "s b"])).run())
+
+
+def test_four_legs_with_two_names_and_three_checks_hold(tmp):
+    jobs = [job("dup", "s ${{ matrix.o }}", DUP_MATRIX)]
+    never_merges(judged(tmp, jobs, legs(["s a", "s a", "s b"])).run())
+
+
+def test_four_legs_with_two_names_and_four_green_checks_merge(tmp):
+    jobs = [job("dup", "s ${{ matrix.o }}", DUP_MATRIX)]
+    assert_merge(judged(tmp, jobs, legs(["s a", "s a", "s b", "s b"])).run())
+
+
+def test_one_red_check_among_duplicate_named_legs_holds(tmp):
+    jobs = [job("dup", "s ${{ matrix.o }}", DUP_MATRIX)]
+    checks = legs(["s a", "s a", "s b"]) + legs(["s b"], "FAILURE")
+    never_merges(judged(tmp, jobs, checks).run())
+
+
+# finding 5: exclude compares type and value (1 is not true)
+
+EXCLUDE_TRUE = "      matrix:\n        n: [1, true]\n        exclude:\n          - n: true\n"
+
+
+def test_exclude_of_true_does_not_drop_the_leg_with_the_number_one(tmp):
+    jobs = [job("ex", "s ${{ matrix.n }}", EXCLUDE_TRUE)]
+    # the leg `s 1` is missing; a check for the excluded value must not stand for it
+    never_merges(judged(tmp, jobs, legs(["s true"])).run())
+
+
+def test_exclude_of_true_with_no_checks_at_all_holds(tmp):
+    jobs = [job("ex", "s ${{ matrix.n }}", EXCLUDE_TRUE)]
+    never_merges(judged(tmp, jobs, []).run())
+
+
+# finding 6: values that YAML 1.1 reads differently from GitHub keep the expression hold
+
+@pytest.mark.parametrize("value", ["on", "010", "1_000"])
+def test_yaml_one_one_scalar_matrix_values_are_not_expanded(tmp, value):
+    jobs = [job("odd", "s ${{ matrix.v }}", listed("v", [value, "plain"]))]
+    names = [f"s {value}", "s plain", "s true", "s True", "s 8", "s 1000", "s 1_000"]
+    result = judged(tmp, jobs, legs(names)).run()
+    never_merges(result)
+    assert any(EXPRESSION in ln and "'odd'" in ln for ln in holds(result[1])), result
