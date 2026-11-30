@@ -70,6 +70,12 @@ class Smoke:
 
 
 @dataclass(frozen=True)
+class Ship:
+    ci: str = "CI"
+    deploy: str | None = None
+
+
+@dataclass(frozen=True)
 class Planning:
     spec: str
     keep_ready: int = 5
@@ -96,6 +102,14 @@ class Profile:
     areas: dict[str, tuple[str, ...]] = field(default_factory=dict)
     planning: Planning | None = None
     owner_files: OwnerFiles = field(default_factory=OwnerFiles)
+
+
+@dataclass(frozen=True)
+class ShippingProfile(Profile):
+    """A loaded profile: the model above plus ``ship``, which the older exams keep out of
+    ``Profile`` itself (its fields are pinned to the spec's list)."""
+
+    ship: Ship = field(default_factory=Ship)
 
 
 def _join(base: str, key: str | int) -> str:
@@ -251,8 +265,21 @@ class _Validator:
             owner = self.string(m["owner"], _join(path, "owner"), True) or ""
         return OwnerFiles(decisions=decisions, owner=owner)
 
-    def profile(self, data: Any) -> Profile | None:
-        names = {f.name for f in fields(Profile)}
+    def ship(self, value: Any, path: str) -> Ship | None:
+        m = self.mapping(value, path, {"ci", "deploy"})
+        if m is None:
+            return None
+        d = Ship()
+        ci = d.ci
+        if "ci" in m:
+            ci = self.string(m["ci"], _join(path, "ci"), True) or ""
+        deploy = d.deploy
+        if "deploy" in m:
+            deploy = self.string(m["deploy"], _join(path, "deploy"), True) or ""
+        return Ship(ci=ci, deploy=deploy)
+
+    def profile(self, data: Any) -> ShippingProfile | None:
+        names = {f.name for f in fields(Profile)} | {"ship"}
         m = self.mapping(data, "", names)
         if m is None:
             return None
@@ -278,10 +305,12 @@ class _Validator:
         for key, fn in sections.items():
             if key in m:
                 kw[key] = fn(m[key], key)
+        if "ship" in m:
+            kw["ship"] = self.ship(m["ship"], "ship")
         if self.problems:
             return None
         optional = ("smoke", "planning")
-        return Profile(**{k: v for k, v in kw.items() if v is not None or k in optional})
+        return ShippingProfile(**{k: v for k, v in kw.items() if v is not None or k in optional})
 
 
 def _glob_problem(glob: str) -> str | None:
@@ -323,7 +352,7 @@ def _walk(
 
 def load_profile(
     path: str | Path, root: Path | None = None
-) -> tuple[Profile | None, list[Problem]]:
+) -> tuple[ShippingProfile | None, list[Problem]]:
     """Read and validate a profile. Never executes anything from it.
 
     Area globs are checked against ``root`` only when a root is given.
