@@ -7,7 +7,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from factory_tools import claims, methodology, profile, progress, shipping, worktrees
+from factory_tools import claims, methodology, profile, progress, repos, shipping, worktrees
 from factory_tools.pipeline import incident_gate, merge_gate, paths
 
 
@@ -41,6 +41,7 @@ def build_parser() -> argparse.ArgumentParser:
     claims.add_commands(groups)
     worktrees.add_commands(groups)
     shipping.add_commands(groups)
+    repos.add_commands(groups)
 
     meth = groups.add_parser("methodology", help="the methodology plugin")
     meth_cmds = meth.add_subparsers(dest="command", required=True)

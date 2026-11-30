@@ -1,0 +1,38 @@
+"""Unit tests for the list editing in `factory_tools.repos` (the command is the #129 exam)."""
+
+from factory_tools import repos
+
+LISTED = (
+    "# the repositories\n"
+    "- repo: a/one\n  clone: /x/one\n  ship: main-ci\n  default: true\n"
+    "# a/two: client work\n"
+    "- repo: a/two\n  clone: /x/two\n  ship: main-ci\n  default: false\n"
+    "# a/three: client work\n"
+    "- repo: a/three\n  clone: /x/three\n  ship: main-ci\n  default: false\n"
+)
+NEW = {"repo": "a/new", "clone": "C:\\x\\new", "ship": "deploy-smoke"}
+
+
+def test_add_appends_an_unquoted_block_and_keeps_the_text() -> None:
+    out = repos._add(LISTED, NEW)
+    assert out.startswith(LISTED)
+    assert [e["repo"] for e in repos._entries(out)] == ["a/one", "a/two", "a/three", "a/new"]
+    assert repos._entries(out)[-1]["clone"] == "C:\\x\\new"
+
+
+def test_remove_drops_the_entry_and_its_heading_and_keeps_the_next_heading() -> None:
+    out = repos._remove(LISTED, "a/two")
+    assert "a/two" not in out.replace("# a/two: client work", "") and "# a/two" not in out
+    assert "# a/three: client work" in out and "# the repositories" in out
+    assert [e["repo"] for e in repos._entries(out)] == ["a/one", "a/three"]
+
+
+def test_remove_matches_case_and_quotes_and_the_last_entry() -> None:
+    text = LISTED + '# a/four\n- repo: "A/Four"\n  clone: /x/four\n'
+    assert repos._remove(text, "a/four") == LISTED
+
+
+def test_the_repository_slug_pattern() -> None:
+    assert repos.SLUG.match("acme/app-1.x_y")
+    for bad in ("app", "a/b/c", "acme/", "/app", "a/b&c", "a/b\n", "acme/..", "-x/y", "../.."):
+        assert not repos.SLUG.match(bad)

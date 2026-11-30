@@ -227,6 +227,22 @@ function render(s) {
     t.open_incidents + ".";
 }
 
+// Connect a repository: opens a pre-filled GitHub issue. GitHub signs the person in; the page holds no token.
+document.getElementById("connect-open").addEventListener("click", function () {
+  var f = document.getElementById("connect-form");
+  f.hidden = !f.hidden;
+});
+document.getElementById("connect-form").addEventListener("submit", function (ev) {
+  ev.preventDefault();
+  var repo = document.getElementById("connect-repo").value.trim();
+  var ship = document.getElementById("connect-ship").value === "deploy-smoke" ? "deploy-smoke" : "main-ci";
+  if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repo)) return;
+  var q = "title=" + encodeURIComponent("Connect repository " + repo) +
+    "&body=" + encodeURIComponent("repo: " + repo + "\nship: " + ship + "\n") +
+    "&labels=connect-repo";
+  window.open("https://github.com/Shashkist/factory/issues/new?" + q, "_blank", "noopener");
+});
+
 document.getElementById("theme-toggle").addEventListener("click", function () {
   var root = document.documentElement;
   var next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
