@@ -145,13 +145,129 @@ def test_round1_every_factory_tools_ci_reference_is_under_the_judge_checkout_pat
     assert not judge_prefix_problems(scripts, path), judge_prefix_problems(scripts, path)
 
 
+def is_judge_step(step: dict[str, Any]) -> bool:
+    return any(w in str(step.get("run", "")) for w in JUDGE_WORDS)
+
+
+BASE_PROFILE_REF = re.compile(r"origin/\$\{?BASE_REF\}?:\.factory/factory\.yaml")
+
+
+def bootstrap_problems(steps: list[dict[str, Any]]) -> list[str]:
+    """Narrowed by D69 for #161. `--bootstrap` switches the check off, so it may reach a
+    judge only by a variable set in ONE non-judge run step before the judge, a step that
+    tests the fetched base (`origin/$BASE_REF`), never the PR head's tree."""
+    problems: list[str] = []
+    # Any step that runs judge code must not hold the literal; "the judge" proper is the
+    # step that runs exam_integrity or junit_gate (not, say, the marker reader).
+    judge_code = [i for i, s in enumerate(steps) if is_judge_step(s)]
+    for i in judge_code:
+        if "--bootstrap" in blob(steps[i]):
+            problems.append("a judge step contains a literal --bootstrap")
+    judges = [i for i in judge_code if re.search(r"exam_integrity|junit_gate", steps[i]["run"])]
+    holders = [i for i, s in enumerate(steps) if "--bootstrap" in blob(s) and i not in judge_code]
+    if not holders:
+        return problems
+    if len(holders) > 1:
+        return [*problems, "--bootstrap appears in more than one non-judge step"]
+    i = holders[0]
+    run = steps[i].get("run")
+    if not isinstance(run, str):
+        return [*problems, "the --bootstrap step is not a run step"]
+    if judges and i > judges[0]:
+        problems.append("the --bootstrap step runs after the judge step")
+    if not BASE_PROFILE_REF.search(run):
+        problems.append("the --bootstrap step does not test origin/$BASE_REF:.factory/factory.yaml")
+    if len(BASE_PROFILE_REF.findall(run)) != run.count("factory.yaml"):
+        problems.append("the --bootstrap step reads .factory/factory.yaml outside origin/$BASE_REF")
+    if not re.search(r"git\s+(cat-file|ls-tree|show)\b", run):
+        problems.append("the --bootstrap step does not use git cat-file, ls-tree or show")
+    if not re.search(r"\$\{?GITHUB_(ENV|OUTPUT)\b", run):
+        problems.append("the --bootstrap step does not write to GITHUB_ENV or GITHUB_OUTPUT")
+    m = re.search(r"([A-Za-z_][A-Za-z0-9_]*)=--bootstrap", run)
+    if not m:
+        return [*problems, "the --bootstrap step does not write the flag into a variable"]
+    var = m.group(1)
+    setter = re.compile(rf"(^|[\s;\"']){var}\s*[=:]", re.M)
+    for j, other in enumerate(steps):
+        env_lines = [f"{k}: {v}" for k, v in (other.get("env") or {}).items()]
+        text = str(other.get("run", "")) + "\n" + "\n".join(env_lines)
+        if j != i and setter.search(text):
+            problems.append(f"step {j} also sets {var}")
+    for j in judges:
+        if not re.search(rf"\$\{{?{var}\b", str(steps[j].get("run", ""))):
+            problems.append(f"the judge step does not use ${var}")
+    return problems
+
+
 @pytest.mark.parametrize("name", FILES)
 def test_round1_no_or_fallback_and_no_bootstrap_on_a_judge_run(name: str) -> None:
+    # Narrowed by D69 for #161: --bootstrap only through a variable set by one earlier
+    # step that tests the fetched base for .factory/factory.yaml. The `||` ban is unchanged.
     judge_runs = [r for r in runs(name) if any(w in r for w in JUDGE_WORDS)]
     assert judge_runs, "no run step runs a judge"
     for r in judge_runs:
         assert "||" not in r, "a fallback after the judge can hide its failure"
-        assert "--bootstrap" not in r, "--bootstrap switches the check off"
+    assert not bootstrap_problems(all_steps(name)), bootstrap_problems(all_steps(name))
+
+
+FLAG = '"$BASE_PROFILE_FLAG"'
+GOOD_DECIDE = """
+if git rev-parse --verify -q "origin/$BASE_REF" > /dev/null \
+  && ! git cat-file -e "origin/$BASE_REF:.factory/factory.yaml"; then
+  echo "BASE_PROFILE_FLAG=--bootstrap" >> "$GITHUB_ENV"
+fi
+"""
+JUDGE = f"python3 -I .factory-tools/src/factory_tools/ci/exam_integrity.py a b {FLAG}"
+SETTER = 'echo "BASE_PROFILE_FLAG=--bootstrap" >> "$GITHUB_ENV"'
+
+
+def synthetic(
+    decide: str = GOOD_DECIDE, judge: str = JUDGE, extra: str = ""
+) -> list[dict[str, Any]]:
+    steps: list[dict[str, Any]] = [{"run": "echo hi"}]
+    if extra:
+        steps.append({"run": extra})
+    if decide:
+        steps.append({"run": decide})
+    steps.append({"run": judge})
+    return steps
+
+
+def test_bootstrap_checker_accepts_the_base_profile_decision() -> None:
+    assert not bootstrap_problems(synthetic())
+
+
+def test_bootstrap_checker_accepts_no_bootstrap_anywhere() -> None:
+    assert not bootstrap_problems(synthetic(decide="", judge=JUDGE.replace(FLAG, "")))
+
+
+_TREE_READ = GOOD_DECIDE.replace("origin/$BASE_REF:.factory/factory.yaml", ".factory/factory.yaml")
+_MIXED_READ = GOOD_DECIDE.replace("; then", " && ls .factory/factory.yaml; then")
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        synthetic(judge=JUDGE + " --bootstrap"),
+        synthetic(decide=_TREE_READ),
+        synthetic(decide=_MIXED_READ),
+        synthetic(extra=SETTER),
+        synthetic(extra='echo "BASE_PROFILE_FLAG=" >> "$GITHUB_ENV"'),
+        synthetic(judge=JUDGE.replace(FLAG, "")),
+        [synthetic()[-1], {"run": GOOD_DECIDE}],
+    ],
+    ids=[
+        "literal-in-judge",
+        "working-tree-read",
+        "mixed-read",
+        "second-setter-bootstrap",
+        "second-setter-plain",
+        "judge-ignores-var",
+        "decision-after-judge",
+    ],
+)
+def test_bootstrap_checker_refuses_mutations(steps: list[dict[str, Any]]) -> None:
+    assert bootstrap_problems(steps)
 
 
 @pytest.mark.parametrize("name", FILES)
