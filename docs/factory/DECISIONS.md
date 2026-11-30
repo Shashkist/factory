@@ -677,3 +677,18 @@ in force · factory · 2026-11-30 · revertible
 **Alternatives.** Blank crew nodes whenever no list was read (this hides the crew view on every machine without a list, including the public pair's own); make the runner always set `LF_REPOS_FILE` (owner infrastructure, and it would still fail open elsewhere).
 **Revert.** Revert the fix commit.
 Decides: #158 round 3
+
+## D65 · #158 round 3: no list read also blanks crew nodes (amends D64 item 3); a fresh reviewer verifies it as round 4
+in force · 2026-11-30 · revertible
+
+**Context.** Round 3 (CHANGES at ccc24ab) reproduced a leak D64 item 3 left open: the default `docs/factory/repos.yaml` is looked up in the publishing process's working directory, and Learning Factory's live publisher runs in the runner's own process (outside the worktree, `LF_CREW_DIR` set, `LF_REPOS_FILE` never set). The claims, made inside the worktree, can see a private entry the publisher cannot, so crew titles of private work would be published.
+**Decision.**
+1. D64 item 3 is replaced: when no list is read at all (no `$LF_REPOS_FILE` and no `docs/factory/repos.yaml` in the working directory), crew titles and labels are blanked. The alternative D64 rejected is taken, because the only cost (a blank crew view on a machine without a list) is visible and safe, and the leak is not.
+2. An empty `visibility:` (YAML null) counts as private: only a missing key is public (round 1 item 5, round 3 nit 2).
+3. The manager makes the one fix commit (code, its unit test, `docs/tools.md`); a fresh reviewer verifies only it as round 4, posted as `Review round 4: ...`.
+4. Round 3 nit 3 (one parser for the list) joins **#164**.
+5. Consumers that publish from outside the checkout set `LF_REPOS_FILE` to the list. For Learning Factory that is the laptop runner (owner infrastructure): it rides with the owner's next pin bump to a factory release holding #147, as one owner item there.
+**Why.** A privacy filter must not depend on the publisher's working directory.
+**Alternatives.** Resolve the default list from the git top level (still the publisher's directory); keep crew titles when every stored step event names only the built-in pair (more code, and the store can be older than a newly connected private repository).
+**Revert.** Revert the fix commit; D64 item 3 applies again.
+Decides: #158 round 4
