@@ -231,17 +231,27 @@ jobs:
     }
 
 
-def create_labels(root: Path) -> list[str]:
-    out = run(root, "gh", "label", "list", "--limit", "500", "--json", "name").stdout
+def create_labels(root: Path, slug: str) -> list[str]:
+    out = run(root, "gh", "label", "list", "-R", slug, "--limit", "500", "--json", "name").stdout
     have = {x["name"] for x in json.loads(out)}
     created = []
     for name in LABELS:
         if name not in have:
             family = name.split(":")[0]
-            run(root, "gh", "label", "create", name, "--color", COLORS[family],
+            run(root, "gh", "label", "create", name, "-R", slug, "--color", COLORS[family],
                 "--description", f"Factory {family}")  # fmt: skip
             created.append(name)
     return created
+
+
+STARTER_NOTE = (
+    'Expected once: `exam-integrity` fails on this pull request with "PR changes the exam '
+    'together with the CI surface". The default branch has no Factory yet, so this one PR '
+    "adds the starter test `{starter}` (its own exam-only first commit) and the workflows "
+    "together; the per-commit rules still pass. The reusable workflow at this pin cannot "
+    "tell a first setup apart (Shashkist/factory#161, D62): check the starter commit, "
+    "then merge this PR by hand."
+)
 
 
 def put(wt: Path, rel: str, data: str) -> None:
@@ -250,9 +260,11 @@ def put(wt: Path, rel: str, data: str) -> None:
     p.write_bytes(data.encode("utf-8"))
 
 
-def body(files: list[str], pin: str, tag: str, labels: list[str]) -> str:
+def body(files: list[str], pin: str, tag: str, labels: list[str], starter: str = "") -> str:
     lines = ["Makes this repository ready for the Factory.", "", "Files:"]
     lines += [f"- `{f}`" for f in files]
+    if starter:
+        lines += ["", STARTER_NOTE.format(starter=starter)]
     lines += ["", f"CI pin: `{pin}` ({tag}). Move it in a pull request to take a newer release."]
     lines += ["", "Labels created: " + (", ".join(f"`{x}`" for x in labels) or "none")]
     lines += ["", "Check `.factory/factory.yaml`, then merge. Secrets stay the owner's."]
@@ -323,7 +335,8 @@ def setup(path: Path, pin: str, tag: str, test_command: str | None = None) -> st
         raise Stop("--test-command must not be empty: give the command that runs your exam.")
     root, repo = prerequisites(path)
     branch = repo["defaultBranchRef"]["name"]
-    listed = run(root, "gh", "pr", "list", "--head", HEAD, "--state", "open", "--json",
+    slug = str(repo["nameWithOwner"])
+    listed = run(root, "gh", "pr", "list", "-R", slug, "--head", HEAD, "--state", "open", "--json",
                  "number,url,headRefName,state").stdout  # fmt: skip
     for pr in json.loads(listed):
         if pr["headRefName"] == HEAD and pr["state"].upper() == "OPEN":
@@ -338,7 +351,7 @@ def setup(path: Path, pin: str, tag: str, test_command: str | None = None) -> st
             if changed and needs_starter(wt, test_command):
                 starter, text = starter_test(wt)
                 put(wt, starter, text)
-            labels = create_labels(root)
+            labels = create_labels(root, slug)
             if not changed:
                 return None
             if starter:
@@ -350,9 +363,9 @@ def setup(path: Path, pin: str, tag: str, test_command: str | None = None) -> st
         finally:
             run(root, "git", "worktree", "remove", "--force", str(wt), check=False)
     files = sorted([*changed, starter] if starter else changed)
-    made = run(root, "gh", "pr", "create", "--base", branch, "--head", HEAD,
+    made = run(root, "gh", "pr", "create", "-R", slug, "--base", branch, "--head", HEAD,
                "--title", "Make the repository factory-ready",
-               "--body", body(files, pin, tag, labels)).stdout.strip()  # fmt: skip
+               "--body", body(files, pin, tag, labels, starter)).stdout.strip()  # fmt: skip
     return made.splitlines()[-1] if made else None
 
 

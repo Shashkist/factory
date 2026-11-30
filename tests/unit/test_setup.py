@@ -55,3 +55,31 @@ def test_a_non_utf8_claude_md_is_one_clear_stop(tmp_path: Path) -> None:
 def test_labels_reuse_the_repos_list_and_add_the_phase() -> None:
     assert set(setup.LABELS) == {*setup.repos.LABELS, "phase:1"}
     assert {n.split(":")[0] for n in setup.LABELS} == set(setup.COLORS)
+
+
+def test_the_body_names_the_expected_exam_integrity_failure_only_with_a_starter() -> None:
+    starter = "tests/acceptance/test_factory_ready.py"
+    with_starter = setup.body([".factory/factory.yaml", starter], "a" * 40, "v0", [], starter)
+    assert "PR changes the exam together with the CI surface" in with_starter
+    assert starter in with_starter.split("Expected once:")[1]
+    assert "#161" in with_starter
+    assert "Expected once" not in setup.body([".factory/factory.yaml"], "a" * 40, "v0", [])
+
+
+def test_labels_are_listed_and_created_in_the_named_repository(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    class Done:
+        stdout = "[]"
+
+    def fake_run(root: Path, *argv: str, check: bool = True) -> Done:
+        calls.append(argv)
+        return Done()
+
+    monkeypatch.setattr(setup, "run", fake_run)
+    made = setup.create_labels(tmp_path, "someone/thing")
+    assert made == list(setup.LABELS)
+    assert calls and all(c[:2] == ("gh", "label") for c in calls)
+    assert all(c[c.index("-R") + 1] == "someone/thing" for c in calls)
