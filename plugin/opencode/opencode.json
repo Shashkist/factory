@@ -1,0 +1,32 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "instructions": [
+    "CLAUDE.md"
+  ],
+  "permission": {
+    "*": "allow",
+    "bash": {
+      "*": "allow",
+      "gh auth switch*": "deny",
+      "gh secret*": "deny",
+      "gh variable*": "deny",
+      "gh repo delete*": "deny",
+      "gh repo edit*": "deny",
+      "gh repo archive*": "deny",
+      "gh repo rename*": "deny",
+      "git push --force": "deny",
+      "git push --force *": "deny",
+      "git push -f": "deny",
+      "git push -f *": "deny",
+      "git push * --force": "deny",
+      "git push * -f": "deny",
+      "ssh *": "deny",
+      "scp *": "deny",
+      "sftp *": "deny",
+      "rsync *": "deny"
+    },
+    "edit": "allow",
+    "external_directory": "deny",
+    "doom_loop": "deny"
+  }
+}
