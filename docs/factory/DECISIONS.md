@@ -542,3 +542,14 @@ Decides: #146 round 1
 **Why.** The command must work against the real list and leave other people's branches and folders alone; private repositories need redaction work of their own.
 **Alternatives.** Keep criteria 6-7 in this PR (doubles its size past one PR); `Part of #129` (the merge gate holds on a missing `Closes`).
 **Revert.** Close the `-2` PR, reopen #146, move criteria 6-7 back.
+
+## D52 · #149 and #150 after the review limit: the blocking round-2 findings are fixed in one code commit each, verified by a fresh reviewer as round 3
+in force · factory · 2026-11-30 · revertible
+Decides: #149 round 3
+Decides: #150 round 3
+
+**Context.** Round 2 (the last) of both PRs was CHANGES with small code-only blocking findings: #149 (#138) compared every older run while CI ran (about 370 API calls per call on Learning Factory) and counted a fork's pull request from its own `main` as a main run; #150 (#129) let a fork's PR from a branch named `f/connect-<name>`, or another owner's same-named repository's list PR, close a request and be linked as its list PR. The other findings need exam amendments or are text.
+**Decision.** As D47: the manager fixes the blocking findings in code only, with no exam change. #149: b0d23aa (stop the scan at the first `behind`; skip `pull_request`/`pull_request_target` runs; step 6 passes `--profile`; spec 5.2 names `ship`). #150: 8422393 + bb09978 (only same-repository list PRs whose title names the slug count; the clone path is written and cloned as named, lowered only to compare; a unit test). A fresh reviewer verifies each fix as round 3; the manager posts its verdict and merges on APPROVE. The rest goes to #151 (p1, #149 items 3, 5, 7-10; #148 depends on it) and #152 (p2, #150 items 3-9).
+**Why.** Small, local fixes with existing exams green; the follow-ups need exam amendments that are not worth another re-sequence of a working change.
+**Alternatives.** Re-sequence again (a third exam round trip for code-only fixes); merge with the findings open (a stranger-triggered close, an API-limit drain).
+**Revert.** Revert the fix commits; the findings reopen as round-2 CHANGES.
