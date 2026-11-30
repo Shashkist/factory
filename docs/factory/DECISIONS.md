@@ -692,3 +692,18 @@ in force · 2026-11-30 · revertible
 **Alternatives.** Resolve the default list from the git top level (still the publisher's directory); keep crew titles when every stored step event names only the built-in pair (more code, and the store can be older than a newly connected private repository).
 **Revert.** Revert the fix commit; D64 item 3 applies again.
 Decides: #158 round 4
+
+## D66 · #140 (OpenCode as a factory agent) ships in five steps, one PR each
+in force · factory · 2026-12-01 · revertible
+
+**Context.** #140 is the first p1 on the pick list. Its scope (an agent-neutral export, an OpenCode runner, runner identity in claims, a second live-view lane, guard rules in OpenCode's permission config, two owner trials) is several times the one-PR size the methodology asks for, and it touches `methodology`, `runner`, `claims`, the dashboard and `setup` at once.
+**Decision.** #140 stays one issue and is delivered as five PRs, each `Part of #140` with its own exam file `tests/acceptance/test_issue_140_<step>.py`, in this order:
+1. `export`: `factory-tools export --agent opencode` writes `AGENTS.md`, OpenCode agents for the five roles and commands, generated from the plugin sources, plus a drift test (criterion 1). The guard deny rules go into OpenCode's permission config in the same output, with a plain list of rules OpenCode cannot enforce (criterion 5).
+2. `runner`: `runner install --agent opencode` on Linux (systemd user timer or cron), one pass at a time with a time limit, refuses root, `--dry-run` prints the entry (criterion 2).
+3. `claims`: a claim carries the runner identity (host plus agent); two runners racing for one issue leave exactly one claim (criterion 3).
+4. `live`: a second runner's events form their own lane labelled with agent and host; its own publish key, installed by the owner (criterion 4). The key goes to OWNER.md, absence is a supported state.
+5. `trials`: the two owner trials (criterion 6) become one owner item once steps 1-4 are merged; the last PR says `Closes #140` only after the owner records them.
+Steps 1, 2 and 3 touch different modules and may run side by side; 4 depends on 3 (the label comes from the claim identity).
+**Why.** One PR per reviewable change keeps each review round inside its limit and lets the owner start trial (a) as soon as 1-3 ship.
+**Alternatives.** Five new issues (more tracking for one owner request); one large PR (past every review limit).
+**Revert.** Merge the remaining steps into one PR; this entry then only records the order.
