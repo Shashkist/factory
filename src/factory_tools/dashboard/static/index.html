@@ -16,8 +16,22 @@
     <p class="muted" id="updated">loading...</p>
     <p class="muted" id="runner">Runner: waiting for the first live update...</p>
   </div>
-  <button type="button" id="theme-toggle" class="btn" aria-label="Toggle light and dark theme">Theme</button>
+  <div class="actions">
+    <button type="button" id="connect-open" class="btn">Connect repository</button>
+    <button type="button" id="theme-toggle" class="btn" aria-label="Toggle light and dark theme">Theme</button>
+  </div>
 </header>
+
+<form id="connect-form" class="connect" hidden>
+  <label>Repository <input id="connect-repo" name="repo" placeholder="owner/name" required></label>
+  <label>Ships by
+    <select id="connect-ship" name="ship">
+      <option value="main-ci">main-ci</option>
+      <option value="deploy-smoke">deploy-smoke</option>
+    </select>
+  </label>
+  <button type="submit" class="btn">Open the request on GitHub</button>
+</form>
 
 <nav id="repo-tabs" class="tabs" aria-label="Repositories"></nav>
 
