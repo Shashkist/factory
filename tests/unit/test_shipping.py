@@ -115,15 +115,105 @@ def test_status_without_deploy_ignores_it() -> None:
         path = args[1]
         if path == "repos/{owner}/{repo}":
             return json.dumps({"default_branch": "main"})
-        if path.endswith("actions/workflows"):
+        if "actions/workflows?" in path:
             return json.dumps({"workflows": [{"id": 1, "name": "CI"}]})
         if "/runs?" in path:
             return json.dumps({"workflow_runs": [run(1, "a")]})
         return gh(args)
 
     assert shipping.status("a", "CI", None, fake) == ("green", {"ci": "green"})
-    verdict, per = shipping.status("a", "CI", "Deploy", fake)  # no such workflow: pending
-    assert (verdict, per) == ("pending", {"ci": "green", "deploy": "pending"})
+    with pytest.raises(RuntimeError, match="workflow Deploy not found"):
+        shipping.status("a", "CI", "Deploy", fake)
+
+
+def test_an_older_completed_run_after_a_running_one_is_one_compare_and_pending() -> None:
+    compares: list[str] = []
+
+    def counting(args: list[str]) -> str:
+        compares.append(args[1])
+        return gh(args)
+
+    runs = [run(2, "b", "in_progress", None), run(1, "a")]  # newest first
+    assert shipping.decide(runs, "b", "main", counting)[0] == "pending"
+    assert len(compares) == 1
+
+
+def test_a_failed_pull_request_run_on_main_is_ignored() -> None:
+    failed = {**run(2, "a", conclusion="failure"), "event": "pull_request"}
+    assert shipping.decide([failed, run(1, "a")], "a", "main", gh)[0] == "green"
+
+
+def test_a_fork_s_run_is_ignored() -> None:
+    fork = {**run(2, "a", conclusion="failure"), "head_repository": {"full_name": "x/fork"}}
+    own = {**run(1, "a"), "head_repository": {"full_name": "Own/Repo"}}
+    assert shipping.decide([fork, own], "a", "main", gh, repo="own/repo")[0] == "green"
+    assert shipping.decide([fork], "a", "main", gh, repo="own/repo")[0] == "pending"
+    assert shipping.decide([run(1, "a")], "a", "main", gh, repo="own/repo")[0] == "pending"
+
+
+def deploy(n: int, sha: str, created: int) -> dict[str, Any]:
+    return {**run(n, sha, created=created), "event": "workflow_run"}
+
+
+def test_a_workflow_run_deploy_needs_the_ci_before_it_green() -> None:
+    ci = [run(5, "b", "in_progress", None, created=3), run(1, "a", created=1, updated=2)]
+    # newest CI before the Deploy (created at 4) is still running: it does not count
+    assert shipping.decide([deploy(9, "a", 4)], "a", "main", gh, ci_runs=ci)[0] == "pending"
+    done = [run(5, "b", created=3, updated=3), *ci[1:]]
+    assert shipping.decide([deploy(9, "b", 4)], "a", "main", gh, ci_runs=done)[0] == "green"
+    # a CI run created after the Deploy is irrelevant; with none before it nothing counts
+    assert shipping.decide([deploy(9, "a", 4)], "a", "main", gh, ci_runs=[run(7, "a", created=6)])[
+        0
+    ] == "pending"
+
+
+def test_a_ci_at_an_older_commit_does_not_license_a_deploy() -> None:
+    ci = [run(1, "a", created=1, updated=2)]
+    assert shipping.decide([deploy(9, "b", 4)], "b", "main", gh, ci_runs=ci)[0] == "pending"
+
+
+def test_a_pending_deploy_with_older_deploys_is_one_compare_not_one_per_deploy() -> None:
+    compares: list[str] = []
+
+    def counting(args: list[str]) -> str:
+        compares.append(args[1])
+        return gh(args)
+
+    ci = [run(1, "b", created=1, updated=2)]
+    older = [deploy(100 - i, "a", 10 + i) for i in range(50)]  # older commits' Deploys
+    newest_first = [run(200, "b", "in_progress", None, created=5), *older]
+    assert shipping.decide(newest_first, "b", "main", counting, ci_runs=ci)[0] == "pending"
+    assert len(compares) <= 2
+
+
+def test_the_api_full_name_wins_over_the_repo_text() -> None:
+    renamed = {**run(1, "a"), "head_repository": {"full_name": "New/Name"}}
+
+    def fake(args: list[str]) -> str:
+        path = args[1]
+        if path == "repos/{owner}/{repo}":
+            return json.dumps({"default_branch": "main", "full_name": "New/Name"})
+        if "actions/workflows?" in path:
+            return json.dumps({"workflows": [{"id": 1, "name": "CI"}]})
+        if "/runs?" in path:
+            return json.dumps({"workflow_runs": [renamed]})
+        return gh(args)
+
+    assert shipping.status("a", "CI", None, fake, "Old/Name")[0] == "green"
+
+
+def test_workflows_are_read_100_to_a_page() -> None:
+    seen: list[str] = []
+
+    def fake(args: list[str]) -> str:
+        seen.append(args[1])
+        page = int(args[1].rsplit("page=", 1)[1])
+        n = 100 if page == 1 else 1
+        return json.dumps({"workflows": [{"id": page * 1000 + i, "name": f"W{page}-{i}"}
+                                         for i in range(n)]})
+
+    ids = shipping._workflows(fake)
+    assert len(ids) == 101 and all("per_page=100" in p for p in seen) and len(seen) == 2
 
 
 def test_ship_defaults_and_validation(tmp_path: Any) -> None:

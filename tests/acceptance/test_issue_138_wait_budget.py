@@ -252,6 +252,10 @@ def test_without_a_ship_key_red_ci_is_red(tmp_path: Path) -> None:
 def test_workflow_names_come_from_the_profile(tmp_path: Path) -> None:
     w = World(tmp_path, profile='methodology: "0.1"\nship:\n  ci: Main CI\n  deploy: Ship it\n')
     w.green(S1, "CI", "Deploy")  # the default names mean nothing for this profile
+    r = w.status(S1)  # D63 (#151): a name that is not a workflow of the repository is exit 4
+    assert verdict(r) not in ("green", "red", "pending"), r.stdout
+    assert r.returncode == 4, r.stdout + r.stderr
+    w.workflows_listed("Main CI", "Ship it")  # the workflows exist, with no runs yet
     expect(w.status(S1), "pending", 3)
     w.green(S1, "Main CI", "Ship it")
     expect(w.status(S1), "green", 0)
@@ -356,9 +360,11 @@ def test_a_workflow_run_deploy_of_a_later_head_that_began_after_the_ci_counts(
     expect(world.status(S1), "green", 0)  # at the completion of the CI counts, too
 
 
-def test_the_commits_own_deploy_counts_whenever_it_began(world: World) -> None:
+def test_the_commits_own_deploy_counts_when_it_began_after_its_ci(world: World) -> None:
+    # D63 (#151): the Deploy created before its own CI completed answers pending (see the #151
+    # exam); one created at or after that completion counts.
     world.run_on("CI", S1, created=1, completed=5)
-    world.run_on("Deploy", S1, event="workflow_run", created=2, completed=3)
+    world.run_on("Deploy", S1, event="workflow_run", created=6, completed=7)
     expect(world.status(S1), "green", 0)
 
 

@@ -108,12 +108,15 @@ class World:
         run_name: str | None = None,
         created: float | None = None,
         completed: float | None = None,
+        head_repo: str | None = None,
     ) -> None:
         """Add a run; each added run is created one minute after the one before.
 
         `run_name` is the run's own name (`run-name: Deploy <sha>`), apart from the workflow's.
         `created` and `completed` are minutes after 10:00 and override the clock; a run
-        otherwise completes half a minute after it was created.
+        otherwise completes half a minute after it was created. `head_repo` is the repository
+        the run's head commit lives in (default: the repository the run is on); a fork's run
+        names the fork, as `head_repository.full_name` does in the REST API.
         """
         self.clock += 1
         made = self.clock if created is None else created
@@ -132,7 +135,15 @@ class World:
         }
         if run_name is not None:
             run["name"] = run_name
+        if head_repo is not None:
+            run["head_repo"] = head_repo
         self.state["repos"][repo]["runs"].append(run)
+
+    def workflows_listed(self, *names: str) -> None:
+        """Make the repository list these workflows (with no runs), before CI and Deploy."""
+        found = {n: 500 + i for i, n in enumerate(names)}
+        found.update(self.repo["workflows"])
+        self.repo["workflows"] = found
 
     def green(self, sha: str, *workflows: str, repo: str = HERE) -> None:
         for w in workflows:

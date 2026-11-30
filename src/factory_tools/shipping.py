@@ -46,12 +46,70 @@ def _runs(gh: Gh, workflow_id: Any, branch: str) -> Iterator[dict[str, Any]]:
             return
 
 
+def _workflows(gh: Gh) -> dict[str, Any]:
+    """Workflow name to id, read 100 to a page (at most ``MAX_PAGES`` pages)."""
+    found: dict[str, Any] = {}
+    for page in range(1, MAX_PAGES + 1):
+        listed = _api(gh, f"actions/workflows?per_page={PAGE}&page={page}")["workflows"]
+        found.update({w["name"]: w["id"] for w in listed})
+        if len(listed) < PAGE:
+            break
+    return found
+
+
+def _ours(run: dict[str, Any], repo: str | None) -> bool:
+    """A run whose head commit lives in ``repo`` (a fork's runs are not this repository's)."""
+    if not repo:
+        return True
+    head = (run.get("head_repository") or {}).get("full_name") or ""
+    return bool(head.lower() == repo.lower())
+
+
+class _Memo:
+    """An iterable that can be walked again, pulling from ``source`` only when it must."""
+
+    def __init__(self, source: Iterable[dict[str, Any]]) -> None:
+        self._it = iter(source)
+        self._seen: list[dict[str, Any]] = []
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        i = 0
+        while True:
+            if i == len(self._seen):
+                try:
+                    self._seen.append(next(self._it))
+                except StopIteration:
+                    return
+            yield self._seen[i]
+            i += 1
+
+
+def _ci_before(
+    ci_runs: Iterable[dict[str, Any]], created: datetime, sha: str, branch: str,
+    repo: str | None, gh: Gh,
+) -> bool:
+    """D63: the newest CI run created before ``created`` is at ``sha`` or later and was green."""
+    for run in ci_runs:
+        if run.get("head_branch") != branch or run.get("event") in _PR_EVENTS:
+            continue
+        if not _ours(run, repo) or _parse(run["created_at"]) >= created:
+            continue
+        if run.get("status") != "completed" or run.get("conclusion") != "success":
+            return False
+        if _parse(run["updated_at"]) > created:
+            return False
+        return run["head_sha"] == sha or _compare(gh, sha, run["head_sha"]) in _AHEAD
+    return False
+
+
 def decide(
     runs: Iterable[dict[str, Any]],
     sha: str,
     branch: str,
     gh: Gh,
     not_before: datetime = EARLIEST,
+    repo: str | None = None,
+    ci_runs: Iterable[dict[str, Any]] | None = None,
 ) -> tuple[str, str | None]:
     """The verdict of one workflow for ``sha`` and the completion time of its deciding green run.
 
@@ -59,10 +117,14 @@ def decide(
     is relevant when it ran on the default branch at ``sha`` or at a later commit (``sha`` is
     an ancestor of its head, by compare), and was not started by a pull request. The scan stops
     at the first run whose head is older than ``sha``. A run of a later head counts only when it
-    was created at or after ``not_before`` (by default any does).
+    was created at or after ``not_before`` (by default any does). With ``repo``, only runs
+    whose head repository is ``repo`` count. With ``ci_runs``, a ``workflow_run`` run counts only
+    when the newest of them created before it was green at ``sha`` or later by its creation.
     """
     for run in runs:
         if run.get("head_branch") != branch or run.get("status") != "completed":
+            continue
+        if not _ours(run, repo):
             continue
         if run.get("event") in _PR_EVENTS:  # a fork's pull request from its own `main`
             continue
@@ -77,6 +139,12 @@ def decide(
                 break
             if relation not in _AHEAD:
                 continue
+        if (  # last: only a run that passed every stop rule above is worth a CI history lookup
+            ci_runs is not None
+            and run.get("event") == "workflow_run"
+            and not _ci_before(ci_runs, _parse(run["created_at"]), sha, branch, repo, gh)
+        ):
+            continue
         green = run["conclusion"] == "success"
         return (GREEN, run["updated_at"]) if green else (RED, None)
     return PENDING, None
@@ -93,18 +161,24 @@ def overall(verdicts: list[str]) -> str:
     return GREEN if all(v == GREEN for v in verdicts) else PENDING
 
 
-def status(sha: str, ci: str, deploy: str | None, gh: Gh) -> tuple[str, dict[str, str]]:
-    branch = _api(gh, "")["default_branch"]
-    ids = {w["name"]: w["id"] for w in _api(gh, "actions/workflows")["workflows"]}
+def status(
+    sha: str, ci: str, deploy: str | None, gh: Gh, repo: str | None = None
+) -> tuple[str, dict[str, str]]:
+    info = _api(gh, "")
+    branch = info["default_branch"]
+    repo = info.get("full_name") or repo
+    ids = _workflows(gh)
+    for name in (ci, deploy):
+        if name and name not in ids:
+            raise RuntimeError(f"workflow {name} not found")
 
-    def runs(name: str) -> Iterable[dict[str, Any]]:
-        return _runs(gh, ids[name], branch) if name in ids else []
-
+    ci_runs = _Memo(_runs(gh, ids[ci], branch))
     per = {}
-    per["ci"], done = decide(runs(ci), sha, branch, gh)
+    per["ci"], done = decide(ci_runs, sha, branch, gh, repo=repo)
     if deploy:
         floor = _parse(done) if done else NEVER
-        per["deploy"], _ = decide(runs(deploy), sha, branch, gh, floor)
+        deploys = _runs(gh, ids[deploy], branch)
+        per["deploy"], _ = decide(deploys, sha, branch, gh, floor, repo, ci_runs)
     return overall(list(per.values())), per
 
 
@@ -117,7 +191,9 @@ def _deploy_status(args: argparse.Namespace) -> int:
             return NO_VERDICT
         ship = prof.ship
     try:
-        verdict, per = status(args.sha, ship.ci, ship.deploy, claims.scoped(claims._run, args.repo))
+        verdict, per = status(
+            args.sha, ship.ci, ship.deploy, claims.scoped(claims._run, args.repo), args.repo
+        )
     except (RuntimeError, ValueError, KeyError, TypeError, OSError) as e:
         print("no verdict: " + str(e)[:200])
         return NO_VERDICT
