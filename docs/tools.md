@@ -302,3 +302,17 @@ Options: `--repo`, `--clone-root`, `--owner`, as for connect.
 ```
 factory-tools repos disconnect 13 --repo Shashkist/factory
 ```
+
+## `factory-tools pick`
+
+What to claim next. Prints the ready issues of every repository, best first. Read-only (`gh issue list` and `gh issue view`, each with `-R`). A new claim is the first line; the state file's "next" items never override it.
+
+```
+factory-tools pick [--repo OWNER/NAME ...] [--profile PATH] [--limit N]
+```
+
+One line per issue: `owner/name#n<TAB>pK<TAB>title`, `pK` being `p0` to `p3` (an incident is `p0` too) or `-` without a priority label. Order: incident p0, p0, p1, p2, p3, no priority label; oldest first within a priority. Left out: issues without the ready label (`labels.ready` of the profile, default `status:ready`), claimed issues (a live claim comment, as `status` finds it) and issues with an open dependency. A dependency is a line starting `Depends on` with `#n` or `owner/name#n`; `Depends on none` is none, and prose such as "no longer depends on #3" is not one.
+
+Options: `--repo` (repeatable; default every repository of `docs/factory/repos.yaml`), `--profile` (default `.factory/factory.yaml`; missing or without the key means `status:ready`), `--limit` (only the first N lines).
+
+Exit codes: 0 every repository was read (also with nothing ready, then nothing is printed), 1 a repository could not be read (it is named on stderr; the others are still printed), 2 usage error.

@@ -46,7 +46,8 @@ The pass works over **every repository in the repositories list** (the list the 
 
 - At orient, open issues labelled `connect-repo` or `disconnect-repo` are handled first, with `factory-tools repos connect <n> --repo <repository of the request issue>` or `factory-tools repos disconnect <n> --repo <...>`, run in the checkout that holds the repositories list (it checks the requester and the repository, opens the pull requests and closes the issue with the evidence). The request repository must have both labels; without them the dashboard's requests arrive unlabelled and are never handled.
 - An open dependency-update PR is handled first, without an issue: CI green, check each new pin is the tag's commit and skim the release notes, squash-merge.
-- If the state file names an issue and branch in progress, that is the work to resume, unless its claim is held by a live session.
+- Run `factory-tools pick` at every pass, and put its first lines (or "nothing ready") into the detail of the pass's first progress event (`orient`), so a skipped pick is visible on the live page.
+- The state file's resume list holds in-flight work only: an open PR, or a pushed branch with a claim note. That is the work to resume, unless its claim is held by a live session. New claims come from the pick order only (`factory-tools pick`); "next" items in the state file are information, never an override of the pick order.
 - A stale claim's branch is continued, not restarted.
 - Check the owner file for ticked items: un-park the issues they unblock (`needs-owner` back to `ready`).
 - **Pending closes.** The state file lists merged issues still waiting for their deploy (step 6), each with the issue, the merge commit and what the smoke check must show. Judge each with `factory-tools deploy-status <merge commit> --repo <repo> --profile <that repository's clone>/.factory/factory.yaml` (the profile of that repository's own clone, so its workflow names apply; leave `--profile` out when it has none), which counts runs on that commit or a later one. A **pending close** is an issue the merge already closed (`Closes #n`) that is still labelled in-review:
@@ -65,7 +66,7 @@ Only when the project's planning is on (see "Planning" under "This project"; it 
 
 ## 3 - Pick and claim
 
-The highest priority ready issue whose dependencies are closed, in any repository of the list. An incident p0 comes first, then other p0, then p1, p2, p3, oldest first within a priority. Leave out claimed issues and those with an open dependency.
+New claims come from the pick order only: the first line of `factory-tools pick` (the highest priority ready issue whose dependencies are closed, in any repository of the list; an incident p0 first, then other p0, p1, p2, p3, oldest first within a priority; claimed issues and those with an open dependency left out). The state file's resume list holds in-flight work only, and "next" items there are information, never an override: claim something else only when the first issue of the pick order cannot be built, and record why.
 
 ```bash
 factory-tools claim <n> --repo <repo> --session <you> --branch f/<n>-<slug> --step 'reading the issue'
