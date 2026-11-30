@@ -15,6 +15,7 @@ from factory_tools import (
     progress,
     repos,
     runner,
+    setup,
     shipping,
     worktrees,
 )
@@ -54,6 +55,7 @@ def build_parser() -> argparse.ArgumentParser:
     repos.add_commands(groups)
     pick.add_commands(groups)
     runner.add_commands(groups)
+    setup.add_commands(groups)
 
     meth = groups.add_parser("methodology", help="the methodology plugin")
     meth_cmds = meth.add_subparsers(dest="command", required=True)

@@ -53,6 +53,12 @@ CLAUDE.md sections it reads: the project rules and what is off limits, the name 
 
 Runs one manager pass now, the same pass the scheduled runner (`factory-tools runner once`) starts: it loads the `factory` skill and follows it. It reads no profile key of its own.
 
+## setup (skill)
+
+Makes a user's repository factory-ready in one pull request: it runs `factory-tools setup`, which checks the prerequisites, writes the profile, the `CLAUDE.md` section, the decisions and owner files, the labels and the pinned CI workflows, and opens them as one pull request. It asks only what it cannot infer and is safe to run again; see [tools.md](tools.md).
+
+It writes `methodology`, `verify`, `exam` and `required_checks` into a new profile and reads none.
+
 ## exam-writer
 
 Writes the acceptance tests for one issue from the spec and the issue only, before any code exists. It checks observable behaviour, gives every acceptance criterion at least one test, and confirms the tests fail for the right reason before it commits. It lints each exam file and never weakens an existing exam.
