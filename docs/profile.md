@@ -94,6 +94,21 @@ smoke:
   workflow: smoke.yml
 ```
 
+## Shipping
+
+### `ship`
+
+Optional. A mapping naming the workflows that decide a commit has shipped (read by `factory-tools deploy-status`). Any other key is an error.
+
+- `ci`: the CI workflow's name, a non-empty string. Default `CI`.
+- `deploy`: the Deploy workflow's name, a non-empty string. Default: none, meaning the repository ships without a deploy and CI alone decides.
+
+```yaml
+ship:
+  ci: CI
+  deploy: Deploy
+```
+
 ## `research_hints`
 
 List of strings: places to look when a design question needs research. Default: `[]`.
@@ -158,6 +173,9 @@ models:
   implementer: sonnet
 smoke:
   workflow: smoke.yml
+ship:
+  ci: CI
+  deploy: Deploy
 research_hints: [KodeKloud, Killercoda, iximiuz Labs, Instruqt]
 areas:
   manager: ["labs/manager/**"]

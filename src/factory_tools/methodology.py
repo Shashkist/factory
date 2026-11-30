@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from factory_tools.profile import Profile, load_profile
+from factory_tools.profile import Profile, Ship, ShippingProfile, load_profile
 
 
 def _code(text: str) -> str:
@@ -58,6 +58,13 @@ def render_profile(p: Profile) -> str:
     out += ["", "### Research hints"]
     out += [f"- {h}" for h in p.research_hints] or ["- none configured"]
     out += ["", "### Ship", f"- smoke: {_smoke(p)}"]
+    ship = p.ship if isinstance(p, ShippingProfile) else Ship()
+    out.append(f"- ship ci workflow: `{ship.ci}`")
+    out.append(
+        f"- ship deploy workflow: `{ship.deploy}`"
+        if ship.deploy
+        else "- ship deploy workflow: none (CI alone decides)"
+    )
     if p.protected_paths:
         out.append("- protected paths: " + ", ".join(f"`{g}`" for g in p.protected_paths))
     if p.required_checks:

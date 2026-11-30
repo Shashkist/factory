@@ -48,6 +48,10 @@ The pass works over **every repository in the repositories list** (the list the 
 - If the state file names an issue and branch in progress, that is the work to resume, unless its claim is held by a live session.
 - A stale claim's branch is continued, not restarted.
 - Check the owner file for ticked items: un-park the issues they unblock (`needs-owner` back to `ready`).
+- **Pending closes.** The state file lists merged issues still waiting for their deploy (step 6), each with the issue, the merge commit and what the smoke check must show. Judge each with `factory-tools deploy-status <merge commit> --repo <repo>`, which counts runs on that commit or a later one:
+  - `green`: run the smoke check, then close the issue with evidence as in step 7 and drop it from the list.
+  - `red`: open an incident as in step 1.
+  - `pending` (still running): keep it in the list for later, the next pass checks it again.
 
 ## 1 - Fix the line
 
@@ -105,6 +109,8 @@ Merge only when the merge gate prints `MERGE`; on `HOLD`, act on each reason it 
 
 Shipped means what the project says: for a repository with a deploy, the deploy run and the smoke check from "This project"; for one without, green CI on its default branch after the merge. Then run the smoke check for what this issue changed. Name what you expect to see, then look for it.
 
+**Wait budget.** Waiting for CI or Deploy never runs past the pass's time budget (75 minutes of the run limit). Before each wait, run `factory-tools wait-budget --pass-start <ISO 8601 start of this pass> --expected-minutes <expected CI plus Deploy time>`: it prints `wait` or `stop`. It stops when 75 minutes are used or when the remaining time is shorter than the expected CI plus Deploy time. On `stop`, the pass does not start a new wait: record a **pending close** in the state file (the issue, the merge commit, and what the smoke check must show), leave the issue open, and end the pass cleanly. The next pass closes it in step 0.
+
 ## 7 - Close with evidence
 
 Evidence before you close. Comment first (a `Closes #n` PR already closed the issue at merge, and closing with a comment then posts nothing):
@@ -123,7 +129,7 @@ Prune after the release, run from the clone of the repository the issue belongs 
 
 ## 8 - Loop or stop
 
-Go to step 1 until **about 90 minutes of work or 3 merged PRs**. Then stop cleanly: no half-done branch without a claim note. The state file says exactly where the next session should continue.
+Go to step 1 until **about 90 minutes of work or 3 merged PRs**. Then stop cleanly: no half-done branch without a claim note. The wait budget of step 6 applies here too: a merged issue whose CI or Deploy is still running when the budget is spent is a pending close in the state file, and the pass ends clean. The state file says exactly where the next session should continue.
 
 ## Never
 
