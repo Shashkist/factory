@@ -43,7 +43,7 @@ def test_gh_run_sets_the_token_in_the_environment_only(monkeypatch: pytest.Monke
     snapshot.gh_run(["issue", "list"], "SECRET")
     assert "SECRET" not in seen["cmd"] and seen["env"]["GH_TOKEN"] == "SECRET"  # type: ignore[index,operator]
     snapshot.gh_run(["issue", "list"])
-    assert seen["env"] is None
+    assert "GH_TOKEN" not in seen["env"]  # type: ignore[operator]
 
 
 def test_add_writes_the_visibility() -> None:

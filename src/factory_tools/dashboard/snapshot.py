@@ -178,7 +178,9 @@ def private_token() -> str:
 
 def gh_run(args: list[str], token: str = "") -> str:
     """Run gh; a `token` becomes GH_TOKEN for this call only (never an argument)."""
-    env = {**os.environ, "GH_TOKEN": token} if token else None
+    env = {k: v for k, v in os.environ.items() if k != TOKEN_VAR}
+    if token:
+        env["GH_TOKEN"] = token
     try:
         proc = subprocess.run(
             ["gh", *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -211,14 +213,14 @@ class Source:
             return None
         try:
             issues = self.issues()
-        except RuntimeError as err:
+            opened = [i for i in issues if i["state"] == "OPEN"]
+            return {
+                "open": len(opened),
+                "in_progress": sum("in-progress" in label_values(i, "status:") for i in opened),
+            }
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
             print(f"warning: private repository not read: {type(err).__name__}", file=sys.stderr)
             return None
-        opened = [i for i in issues if i["state"] == "OPEN"]
-        return {
-            "open": len(opened),
-            "in_progress": sum("in-progress" in label_values(i, "status:") for i in opened),
-        }
 
     def _fixture(self, name: str) -> Any:
         assert self.fixtures is not None
@@ -284,11 +286,16 @@ def read_repos(path: Path) -> list[str]:
     return [repo for repo, _ in read_entries(path)]
 
 
+def is_private(visibility: object) -> bool:
+    """A missing key is public; any value other than `public` is private."""
+    return visibility is not None and str(visibility).strip().lower() != "public"
+
+
 def read_entries(path: Path) -> list[tuple[str, bool]]:
-    """(repo, is private) per entry; an entry without `visibility: private` is public."""
+    """(repo, is private) per entry; an entry without a visibility is public."""
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or []
     return [
-        (str(e["repo"]), str(e.get("visibility")).lower() == "private")
+        (str(e["repo"]), is_private(e.get("visibility")))
         for e in data
         if isinstance(e, dict) and e.get("repo")
     ]

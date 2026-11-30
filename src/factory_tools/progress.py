@@ -153,7 +153,8 @@ def _private_repos() -> frozenset[str]:
             for r in rows
             if isinstance(r, dict)
             and isinstance(r.get("repo"), str)
-            and str(r.get("visibility")).lower() == "private"
+            and r.get("visibility") is not None
+            and str(r["visibility"]).strip().lower() != "public"
         )
     except Exception:
         return frozenset()
@@ -161,7 +162,8 @@ def _private_repos() -> frozenset[str]:
 
 def redact_private(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Step events of a private repository lose the issue title, the detail and the agent name
-    (the agent becomes private-1, private-2, ... in order of appearance)."""
+    (the agent becomes private-1, private-2, ... in order of appearance) and the substep text
+    (only `finished` is kept)."""
     private = _private_repos()
     if not private:
         return events
@@ -172,6 +174,8 @@ def redact_private(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if repo and repo.lower() in private:
             agent = names.setdefault(str(e.get("agent")), f"private-{len(names) + 1}")
             e = {**e, "agent": agent, "title": "", "detail": ""}
+            if e.get("substep") != "finished":
+                e["substep"] = "private"
         out.append(e)
     return out
 
@@ -421,6 +425,11 @@ def render_workers(evs: list[dict[str, Any]], at: datetime) -> list[dict[str, An
 # ---- render: the public schema ------------------------------------------------------------------
 
 
+def _blank_crew(n: dict[str, Any]) -> dict[str, Any]:
+    kids = [_blank_crew(c) for c in n.get("children") or []]
+    return {**n, "title": "", "label": "", "children": kids}
+
+
 def render_crew(at: datetime) -> list[dict[str, Any]]:
     """Agents and subagents from the transcripts (factory_tools.crew). Off unless LF_CREW_DIR is set
     (the laptop runner sets it), so tests and other machines never read anyone's transcripts."""
@@ -431,7 +440,10 @@ def render_crew(at: datetime) -> list[dict[str, Any]]:
         from factory_tools import crew
 
         pf = os.environ.get("LF_PROGRESS_FILE")
-        return crew.build(Path(d), at, scrub, Path(pf + ".crew-cache.json") if pf else None)
+        nodes = crew.build(Path(d), at, scrub, Path(pf + ".crew-cache.json") if pf else None)
+        if _private_repos():  # crew titles and labels can name private work: blank them all
+            nodes = [_blank_crew(n) for n in nodes]
+        return nodes
     except Exception:  # noqa: BLE001 - the crew view must never break the publisher
         return []
 
