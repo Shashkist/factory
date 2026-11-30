@@ -35,11 +35,17 @@ The only `gh` commands setup may run (the fake `gh` supports exactly these)
   defaultBranchRef.name. `gh pr list` returns number, url, headRefName, baseRefName, state,
   title, body. Git work (branch, commit, push) is plain `git`.
 
-What one run writes: ONE branch `factory/setup` from the default branch, ONE commit, pushed to
-`origin`, and ONE pull request (`--base` the default branch, `--head factory/setup`). The
-user's checkout is left on the branch it was on, with a clean working tree. Nothing is pushed
-to the default branch. The commit changes exactly these files (a file that already exists as
-described below is not in the commit):
+What one run writes (amended by D58): ONE branch `factory/setup` built from `origin/<default>`
+(setup runs `git fetch origin <default>` first, before any label is created, so a stale or
+missing local default branch and unpushed local commits change nothing), pushed to `origin`,
+and ONE pull request (`--base` the default branch, `--head factory/setup`). The branch holds
+ONE commit with the kit files, or, on a fresh repository (no file under `tests/acceptance` and
+no `--test-command`), TWO commits: first one that changes only a starter acceptance test
+(`tests/acceptance/test_factory_ready.py`, or `tests/acceptance/factory-ready.test.mjs` when
+only a package.json exists), then the kit commit. The user's checkout is left on the branch it
+was on, with a clean working tree. Nothing is pushed to the default branch. The kit commit
+changes exactly these files (a file that already exists as described below is not in the
+commit):
   .factory/factory.yaml
       Inferred from the repository's files and valid for `factory-tools profile check`.
       `methodology` is a non-empty string. `verify`: pyproject.toml gives `uv run pytest`
@@ -65,8 +71,13 @@ described below is not in the commit):
       `exam-integrity` calls `Shashkist/factory/.github/workflows/exam-integrity.yml@<pin>`
       with `exam-paths` = the profile's exam globs (whitespace separated); job `acceptance`
       calls `junit-gate.yml@<pin>` with a non-empty `test-command` (for Python it runs pytest
-      with `--junitxml`) and has no `if:`. No job names `secrets`, no job but the incident
-      one has a write permission.
+      on tests/acceptance with `--junitxml=acceptance.xml`; for a package.json-only repository
+      `npm ci` first exactly when package-lock.json exists, then `node --test` with the junit
+      reporter writing acceptance.xml; `--test-command CMD` is written verbatim) and has no
+      `if:`. The job `exam-integrity` passes `ci-paths` that match the workflow file. No job
+      names `secrets`, no job but the incident one has a write permission. No `${{ }}`
+      expression and no `if:` holds a double-quoted string (Actions accepts single quotes only);
+      the incident job's `if:` compares `head_branch` with the default branch as `'<name>'`.
   .github/workflows/factory-incident.yml
       `on: workflow_run` of `["Factory"]` (completed); job `incident` calls
       `incident.yml@<pin>` with `permissions: contents: read, issues: write`.
@@ -100,9 +111,13 @@ be inferred and that running again is safe.
 
 import fnmatch
 import json
+import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -225,12 +240,92 @@ def prs(w: World) -> list[dict[str, Any]]:
     return out
 
 
+STARTER = {
+    "python": "tests/acceptance/test_factory_ready.py",
+    "node": "tests/acceptance/factory-ready.test.mjs",
+    "node-test-only": "tests/acceptance/factory-ready.test.mjs",
+}
+LOCK = json.dumps({"name": "widget", "lockfileVersion": 3, "requires": True, "packages": {}})
+MJS_TEST = "import test from 'node:test';\ntest('m', () => {});\n"
+MY_TEST = {
+    "python": ("tests/acceptance/test_mine.py", "def test_mine():\n    assert True\n"),
+    "node": ("tests/acceptance/mine.test.mjs", MJS_TEST),
+    "node-test-only": ("tests/acceptance/mine.test.mjs", MJS_TEST),
+}
+
+
+def commit_shas(w: World) -> list[str]:
+    """The commits of the setup branch, oldest first."""
+    out = git(w.remote, "rev-list", "--reverse", f"main..{HEAD}")
+    return out.split()
+
+
+def commit_files(w: World, sha: str) -> list[str]:
+    out = git(w.remote, "show", "--name-only", "--format=", sha)
+    return sorted(x for x in out.splitlines() if x)
+
+
+def gate_command(w: World) -> str:
+    return str(calls_of(workflow_of(w, "factory.yml"))["junit-gate.yml"][2]["test-command"])
+
+
+def run_ok(w: World, *extra: str) -> None:
+    r = w.run(*extra)
+    assert r.returncode == 0, f"setup failed: {r.stdout!r} {r.stderr!r}"
+
+
+def remote_refs(w: World) -> str:
+    return git(w.remote, "for-each-ref")
+
+
+def run_exam_command(tree: Path, cmd: str) -> subprocess.CompletedProcess[str] | None:
+    """Run the last step of a generated test-command in `tree`, as the gate would.
+
+    Python: `uv run --with pytest pytest ARGS` runs here as `python -m pytest ARGS` (the same
+    arguments; uv and the network are not needed, pytest is in the exam environment). Node: the
+    `node --test ...` step runs for real when Node 22 or newer is installed (the junit reporter
+    needs it); the shell glob is expanded here. Otherwise None: the caller then relies on the
+    command-shape assertions it made (this exam never skips).
+    """
+    tokens = shlex.split(cmd.split("&&")[-1])
+    e = {k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}
+    if "pytest" in tokens:
+        i = len(tokens) - 1 - tokens[::-1].index("pytest")
+        argv = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *tokens[i + 1 :]]
+    elif tokens and tokens[0] == "node" and shutil.which("node"):
+        version = subprocess.run(["node", "--version"], capture_output=True, text=True, timeout=30)
+        if int(re.sub(r"\D.*", "", version.stdout.strip().lstrip("v") or "0")) < 22:
+            return None
+        args: list[str] = []
+        for t in tokens[1:]:
+            hits = sorted(p.relative_to(tree).as_posix() for p in tree.glob(t)) if "*" in t else []
+            args += hits or [t]
+        argv = ["node", *args]
+    else:
+        return None
+    return subprocess.run(
+        argv, cwd=tree, env=e, capture_output=True, text=True, encoding="utf-8", timeout=180
+    )
+
+
+def passed_tests(report: Path) -> int:
+    root = ET.parse(report).getroot()
+    cases = list(root.iter("testcase"))
+    bad = [c for c in cases if any(c.find(k) is not None for k in ("failure", "error", "skipped"))]
+    return len(cases) - len(bad)
+
+
 # --- Criterion 1: the expected files and the expected PR body ---
 
 
-def test_first_run_opens_one_pr_with_exactly_the_kit_files(kit: World) -> None:
-    assert kit.pr_files(HEAD) == KIT_FILES
-    assert kit.pr_commits(HEAD) == 1
+def test_first_run_opens_one_pr_with_a_starter_commit_then_exactly_the_kit_files(
+    kit: World, kind: str
+) -> None:
+    shas = commit_shas(kit)
+    assert len(shas) == 2
+    assert commit_files(kit, shas[0]) == [STARTER[kind]]
+    assert commit_files(kit, shas[1]) == KIT_FILES
+    assert kit.pr_files(HEAD) == sorted([STARTER[kind], *KIT_FILES])
     assert len(prs(kit)) == 1
     pr = prs(kit)[0]
     assert (pr["baseRefName"], pr["headRefName"]) == ("main", HEAD)
@@ -411,6 +506,239 @@ def test_an_existing_profile_is_kept_and_its_exam_globs_reach_the_workflow(py: W
     assert ".factory/factory.yaml" not in py.pr_files(HEAD)
     wf = calls_of(workflow_of(py, "factory.yml"))
     assert str(wf["exam-integrity.yml"][2]["exam-paths"]).split() == ["qa/**"]
+
+
+# --- D58: starter test, default exam commands, safe expressions, ci-paths ---
+
+CUSTOM = "make exam \"ci\" && echo 'done'"
+PYTHONISH = {
+    "pyproject": PYTHON_FILES,
+    "pyproject-and-package-json": {**PYTHON_FILES, **node_files(NODE_SCRIPTS)},
+    "neither": {"README.md": "# widget\n"},
+}
+
+
+def test_an_existing_acceptance_test_means_one_commit_with_exactly_the_kit_files(
+    kind: str, tmp_path: Path
+) -> None:
+    name, text = MY_TEST[kind]
+    w = World(tmp_path, {**KINDS[kind], name: text})
+    run_ok(w)
+    assert len(commit_shas(w)) == 1
+    assert w.pr_files(HEAD) == KIT_FILES
+    assert gate_command(w).strip()
+
+
+def test_test_command_flag_is_written_verbatim_and_no_starter_test_is_added(
+    fresh: World,
+) -> None:
+    run_ok(fresh, "--test-command", CUSTOM)
+    assert gate_command(fresh) == CUSTOM
+    assert len(commit_shas(fresh)) == 1
+    assert fresh.pr_files(HEAD) == KIT_FILES
+    assert git(fresh.remote, "ls-tree", "-r", "--name-only", HEAD, "tests/acceptance").strip() == ""
+
+
+@pytest.mark.parametrize("files", list(PYTHONISH.values()), ids=list(PYTHONISH))
+def test_default_python_exam_command_runs_pytest_on_acceptance_and_writes_junit(
+    files: dict[str, str], tmp_path: Path
+) -> None:
+    w = World(tmp_path, files)
+    run_ok(w)
+    cmd = gate_command(w)
+    assert "pytest" in cmd and "tests/acceptance" in cmd
+    assert "--junitxml=acceptance.xml" in cmd
+    assert "npm" not in cmd and "node --test" not in cmd
+    shas = commit_shas(w)
+    assert len(shas) == 2
+    assert commit_files(w, shas[0]) == [STARTER["python"]]
+    assert commit_files(w, shas[1]) == KIT_FILES
+
+
+@pytest.mark.parametrize("lockfile", [False, True], ids=["no-lockfile", "lockfile"])
+def test_default_node_exam_command_writes_junit_and_runs_npm_ci_only_with_a_lockfile(
+    lockfile: bool, tmp_path: Path
+) -> None:
+    files = node_files(NODE_SCRIPTS)
+    if lockfile:
+        files["package-lock.json"] = LOCK
+    w = World(tmp_path, files)
+    run_ok(w)
+    cmd = gate_command(w)
+    assert "--test-reporter=junit" in cmd and "acceptance.xml" in cmd
+    assert "tests/acceptance" in cmd and "pytest" not in cmd
+    if lockfile:
+        assert re.search(r"\bnpm ci\b", cmd), cmd
+        assert cmd.index("npm ci") < cmd.index("node --test"), cmd
+    else:
+        assert "npm ci" not in cmd, cmd
+    assert commit_files(w, commit_shas(w)[0]) == [STARTER["node"]]
+
+
+def test_the_starter_test_passes_under_the_default_test_command_and_writes_junit(
+    kit: World, kind: str, tmp_path: Path
+) -> None:
+    """Runs the generated command's pytest/node step in a checkout of the setup branch.
+
+    Python always runs (as `python -m pytest`, same arguments: no uv, no network needed). Node
+    runs when Node 22+ is installed; otherwise only the command shape is asserted (never a skip).
+    """
+    tree = tmp_path / "tree"
+    git(tmp_path, "clone", "--quiet", "--branch", HEAD, str(kit.remote), str(tree))
+    cmd = gate_command(kit)
+    if kind == "python":
+        assert "pytest" in cmd and "--junitxml=acceptance.xml" in cmd
+    else:
+        assert "--test-reporter=junit" in cmd and "acceptance.xml" in cmd
+    r = run_exam_command(tree, cmd)
+    if r is None:
+        assert kind != "python"
+        return
+    assert r.returncode == 0, r.stdout + r.stderr
+    report = tree / "acceptance.xml"
+    assert report.is_file(), "the test-command wrote no acceptance.xml"
+    assert passed_tests(report) >= 1
+    gate = subprocess.run(
+        [sys.executable, "-m", "factory_tools.ci.junit_gate", str(report)],
+        env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert gate.returncode == 0, gate.stdout + gate.stderr
+    report.unlink()
+    (tree / ".factory" / "factory.yaml").unlink()
+    broken = run_exam_command(tree, cmd)
+    assert broken is not None and broken.returncode != 0, "the starter must check the profile"
+
+
+def expressions(text: str) -> list[str]:
+    return re.findall(r"\$\{\{(.*?)\}\}", text, re.S)
+
+
+def conditions(node: Any) -> list[Any]:
+    out: list[Any] = []
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if k == "if":
+                out.append(v)
+            out += conditions(v)
+    elif isinstance(node, list):
+        for v in node:
+            out += conditions(v)
+    return out
+
+
+@pytest.mark.parametrize("name", ["factory.yml", "factory-incident.yml"])
+def test_actions_expressions_and_conditions_hold_no_double_quoted_string(
+    kit: World, name: str
+) -> None:
+    text = kit.pr_text(HEAD, f".github/workflows/{name}")
+    for e in expressions(text):
+        assert '"' not in e, f"double quote in expression {e!r}"
+    for cond in conditions(workflow_of(kit, name)):
+        assert '"' not in str(cond), f"double quote in if: {cond!r}"
+
+
+def test_the_incident_condition_compares_head_branch_with_the_default_branch(kit: World) -> None:
+    cond = str(workflow_of(kit, "factory-incident.yml")["jobs"]["incident"]["if"])
+    assert re.search(r"head_branch\s*==\s*'main'|'main'\s*==\s*[\w.]*head_branch", cond), cond
+
+
+def test_exam_integrity_passes_ci_paths_that_match_the_workflow_file(kit: World) -> None:
+    inputs = calls_of(workflow_of(kit, "factory.yml"))["exam-integrity.yml"][2]
+    globs = str(inputs.get("ci-paths", "")).split()
+    assert globs, "no ci-paths input"
+    assert any(fnmatch.fnmatch(".github/workflows/factory.yml", g) for g in globs), globs
+
+
+# --- D58: the kit is built from the fetched default branch ---
+
+
+def merge_on_the_remote(w: World) -> None:
+    """The setup PR merges (fast-forward) and its branch is deleted; the local clone is stale."""
+    git(w.remote, "update-ref", "refs/heads/main", f"refs/heads/{HEAD}")
+    git(w.remote, "branch", "-D", HEAD)
+    s = w.state()
+    s["prs"][0]["state"] = "MERGED"
+    w.set_state(prs=s["prs"])
+
+
+def test_a_rerun_after_a_merge_with_a_stale_local_default_branch_changes_nothing(
+    kit: World,
+) -> None:
+    merge_on_the_remote(kit)
+    local_main = git(kit.repo, "rev-parse", "main").strip()
+    kit.clear_calls()
+    before = remote_refs(kit)
+    r = kit.run()
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert kit.write_calls() == []
+    assert remote_refs(kit) == before
+    assert len(prs(kit)) == 1
+    assert git(kit.repo, "rev-parse", "main").strip() == local_main
+    assert kit.status() == "" and kit.branch() == "main"
+
+
+def test_unpushed_local_commits_never_appear_in_the_setup_pr(py: World) -> None:
+    (py.repo / "local_only.txt").write_text("local\n", "utf-8")
+    with (py.repo / "CLAUDE.md").open("a", encoding="utf-8") as f:
+        f.write("LOCAL-ONLY-LINE\n")
+    git(py.repo, "add", "--", "local_only.txt", "CLAUDE.md")
+    git(py.repo, "commit", "-m", "local only work")
+    local = git(py.repo, "rev-parse", "main").strip()
+    before = py.remote_main()
+    run_ok(py)
+    assert py.pr_files(HEAD) == sorted([STARTER["python"], *KIT_FILES])
+    assert "LOCAL-ONLY-LINE" not in py.pr_text(HEAD, "CLAUDE.md")
+    assert local not in git(py.remote, "rev-list", HEAD).split()
+    assert "local only work" not in git(py.remote, "log", "--format=%B", f"main..{HEAD}")
+    assert py.remote_main() == before
+    assert git(py.repo, "rev-parse", "main").strip() == local
+    assert py.status() == "" and py.branch() == "main"
+
+
+def test_the_kit_is_built_on_the_default_branch_as_fetched_from_origin(
+    py: World, tmp_path: Path
+) -> None:
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "--quiet", str(py.remote), str(other))
+    git(other, "config", "user.name", "Other User")
+    git(other, "config", "user.email", "other@example.invalid")
+    (other / "later.txt").write_text("later\n", "utf-8")
+    git(other, "add", "--", "later.txt")
+    git(other, "commit", "-m", "later work")
+    git(other, "push", "origin", "main")
+    local = git(py.repo, "rev-parse", "main").strip()
+    run_ok(py)
+    assert git(py.remote, "cat-file", "-p", f"{HEAD}:later.txt").strip() == "later"
+    assert py.pr_files(HEAD) == sorted([STARTER["python"], *KIT_FILES])
+    assert git(py.repo, "rev-parse", "main").strip() == local
+    assert py.status() == "" and py.branch() == "main"
+
+
+def test_a_clone_with_no_local_default_branch_still_works(py: World, tmp_path: Path) -> None:
+    clone = tmp_path / "clone"
+    git(tmp_path, "clone", "--quiet", str(py.remote), str(clone))
+    git(clone, "checkout", "-b", "topic")
+    git(clone, "branch", "-D", "main")
+    r = py.run(target=clone)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert len(prs(py)) == 1 and prs(py)[0]["url"] in r.stdout
+    assert py.pr_files(HEAD) == sorted([STARTER["python"], *KIT_FILES])
+    assert git(clone, "rev-parse", "--abbrev-ref", "HEAD").strip() == "topic"
+    assert git(clone, "status", "--porcelain", "--untracked-files=all") == ""
+
+
+def test_a_failed_fetch_stops_before_any_label_or_pr_is_created(py: World, tmp_path: Path) -> None:
+    git(py.repo, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    refs = py.refs()
+    r = py.run()
+    assert r.returncode != 0
+    assert "Traceback" not in r.stdout + r.stderr
+    assert py.write_calls() == []
+    assert py.state()["labels"] == [] and prs(py) == []
+    assert py.refs() == refs and py.status() == ""
 
 
 # --- Nothing goes straight to main; no secret ---
