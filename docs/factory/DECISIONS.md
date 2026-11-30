@@ -511,3 +511,5 @@ Decides: #142 round 1
 **Why.** New exam cases come before the code they judge; no older case is loosened.
 **Alternatives.** Fix in code only and file the cases as a follow-up (finding 1 is an exam bypass: its case must ship with the fix).
 **Revert.** Close the `-2` PR and reopen #142.
+
+**D48 amendment 1 (review round 2 of #143, APPROVE at 5e0d3d7).** Decision (3) shipped narrower than written: commit statuses never count as legs, but legs (and the raw-name SKIPPED stand-in) are not yet tied to the ci.yml run. Accepted for the merge: existing legs are always judged, so no red leg can hide; only a leg the expansion predicts but GitHub never created could be covered by a same-named check run from another run. Tying legs to the run, YAML 1.2-only numbers and a single substitution pass are follow-up #144.
