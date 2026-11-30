@@ -513,3 +513,12 @@ Decides: #142 round 1
 **Revert.** Close the `-2` PR and reopen #142.
 
 **D48 amendment 1 (review round 2 of #143, APPROVE at 5e0d3d7).** Decision (3) shipped narrower than written: commit statuses never count as legs, but legs (and the raw-name SKIPPED stand-in) are not yet tied to the ci.yml run. Accepted for the merge: existing legs are always judged, so no red leg can hide; only a leg the expansion predicts but GitHub never created could be covered by a same-named check run from another run. Tying legs to the run, YAML 1.2-only numbers and a single substitution pass are follow-up #144.
+
+## D49 · #138: the exam's `green` helper drops the repository its case names; re-sequence to `f/138-wait-budget-2`
+in force · factory · 2026-11-30 · revertible
+
+**Context.** The implementation of #138 (192e4db on `f/138-wait-budget`) passes 65 of the 66 exam cases. The 66th, `test_only_the_named_repository_is_read`, calls `world.green(S1, "CI", "Deploy", repo=OTHER)`, but the exam's own helper `World.green(sha, *workflows)` takes no `repo`, so the case raises a TypeError in its setup before any product code runs. No implementation can pass it. Exam integrity refuses an exam commit after code.
+**Decision.** As D48: `f/138-wait-budget-2` = exam b541644 unchanged, ONE exam-only commit in which `green` takes a keyword-only `repo` (default the case's own repository) and passes it to `run_on`, no assertion changed, then the code commit 192e4db cherry-picked unchanged. The PR closes #138; `f/138-wait-budget` is never pushed.
+**Why.** The case's intent (runs in another repository leave this one pending) is clear from its name and assertion; only the helper's signature is wrong. No case is loosened.
+**Alternatives.** Drop the case (loses the cross-repository check); fix the helper in the code commit (refused by exam integrity).
+**Revert.** Revert the exam-only commit; the case then fails again in setup.
