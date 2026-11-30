@@ -49,7 +49,7 @@ def test_only_the_factorys_own_list_pr_counts_as_already_requested(
     req.say = lambda text, close: said.append(text)  # type: ignore[method-assign]
     prs = [
         {"url": "u/fork", "title": "chore(factory): connect acme/app", "isCrossRepository": True},
-        {"url": "u/other", "title": "chore(factory): connect other/app", "isCrossRepository": False},
+        {"url": "u/other", "title": "chore(factory): connect other/app"},
     ]
     monkeypatch.setattr(repos, "_gh", lambda *a: json.dumps(prs))
     assert not req.already_requested("f/connect-app") and not said
