@@ -44,7 +44,7 @@ The `worktrees prune` line runs once per pass, without `--issue`, from each repo
 
 The pass works over **every repository in the repositories list** (the list the project keeps beside its state file): run the `gh` and `factory-tools ... --repo <repo>` calls for each one. `factory-tools status` without `--repo` already shows every repository.
 
-- At orient, open issues labelled `connect-repo` or `disconnect-repo` are handled first, with `factory-tools repos connect <n> --repo <repository of the request issue>` or `factory-tools repos disconnect <n> --repo <...>`, run in the checkout that holds the repositories list (it checks the requester and the repository, opens the pull requests and closes the issue with the evidence).
+- At orient, open issues labelled `connect-repo` or `disconnect-repo` are handled first, with `factory-tools repos connect <n> --repo <repository of the request issue>` or `factory-tools repos disconnect <n> --repo <...>`, run in the checkout that holds the repositories list (it checks the requester and the repository, opens the pull requests and closes the issue with the evidence). The request repository must have both labels; without them the dashboard's requests arrive unlabelled and are never handled.
 - An open dependency-update PR is handled first, without an issue: CI green, check each new pin is the tag's commit and skim the release notes, squash-merge.
 - If the state file names an issue and branch in progress, that is the work to resume, unless its claim is held by a live session.
 - A stale claim's branch is continued, not restarted.
