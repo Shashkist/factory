@@ -93,6 +93,15 @@ jobs:
             | /usr/bin/python3 -I .factory-tools/src/factory_tools/ci/exam_marker.py)
           # The script prints only validated 40-hex ids, oldest first: joined by spaces here.
           echo "EXAM_COMMITS=$(echo "$markers" | tr '\n' ' ')" >> "$GITHUB_ENV"
+      - name: Decide from the base branch whether this pull request installs the Factory
+        env:
+          BASE_REF: ${{ inputs.base-ref || github.base_ref }}
+        run: |
+          # The base as fetched (never the PR head) decides: no profile there means the
+          # Factory is not installed yet, so this PR bootstraps it (#161).
+          if git rev-parse --verify -q "origin/$BASE_REF" > /dev/null && ! git cat-file -e "origin/$BASE_REF:.factory/factory.yaml" 2> /dev/null; then
+            echo "BASE_PROFILE_FLAG=--bootstrap" >> "$GITHUB_ENV"
+          fi
       - name: Exam integrity per commit
         env:
           BASE_REF: ${{ inputs.base-ref || github.base_ref }}
@@ -123,5 +132,8 @@ jobs:
           fi
           if [ -n "${CI_PATHS//[[:space:]]/}" ]; then
             args+=("--ci-paths=$CI_PATHS")
+          fi
+          if [ -n "$BASE_PROFILE_FLAG" ]; then
+            args+=("$BASE_PROFILE_FLAG")
           fi
           /usr/bin/python3 -I .factory-tools/src/factory_tools/ci/exam_integrity.py "origin/$BASE_REF" "$HEAD_SHA" "${args[@]}"
