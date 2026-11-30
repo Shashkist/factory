@@ -135,6 +135,47 @@ def _repo_list() -> _RepoList:
     return _repo_cache[key]
 
 
+def _private_repos() -> frozenset[str]:
+    """Lower-case names of the listed repositories marked `visibility: private`; empty when the
+    list is absent or unusable (the built-in pair is public)."""
+    path = os.environ.get("LF_REPOS_FILE")
+    if not path:
+        return frozenset()
+    try:
+        if os.stat(path).st_size > REPOS_FILE_MAX:
+            return frozenset()
+        import yaml
+
+        data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+        rows = data if isinstance(data, list) else []
+        return frozenset(
+            r["repo"].lower()
+            for r in rows
+            if isinstance(r, dict)
+            and isinstance(r.get("repo"), str)
+            and str(r.get("visibility")).lower() == "private"
+        )
+    except Exception:
+        return frozenset()
+
+
+def redact_private(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Step events of a private repository lose the issue title, the detail and the agent name
+    (the agent becomes private-1, private-2, ... in order of appearance)."""
+    private = _private_repos()
+    if not private:
+        return events
+    names: dict[str, str] = {}
+    out = []
+    for e in events:
+        repo = canon_repo(e.get("repo")) if e.get("kind") == "step" else None
+        if repo and repo.lower() in private:
+            agent = names.setdefault(str(e.get("agent")), f"private-{len(names) + 1}")
+            e = {**e, "agent": agent, "title": "", "detail": ""}
+        out.append(e)
+    return out
+
+
 def canon_repo(repo: object) -> str | None:
     """The full canonical name of a listed repository (the default's name when none is given),
     None for anything else (names are compared case-insensitively)."""
@@ -411,7 +452,7 @@ def render(events: list[dict[str, Any]]) -> dict[str, Any]:
     # names normalised
     evs = [
         {**e, "at": at, **({"repo": lane_repo(e.get("repo"))} if e.get("kind") == "step" else {})}
-        for e in current_pass(events)
+        for e in redact_private(current_pass(events))
         if (at := _event_time(e.get("at"))) is not None
         and (
             e.get("kind") != "step"

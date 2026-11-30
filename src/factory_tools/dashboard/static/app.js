@@ -122,11 +122,18 @@ function mine(items) {
   return arr(items).filter(function (i) { return canonRepo(S(i.repo)) === selRepo; });
 }
 
+// A private repository shows two counts and nothing else; no counts (no read token) reads n/a.
+function privateNote(r) {
+  var c = r.private_counts;
+  return "private repository, " + (c ? Number(c.open) + " open / " + Number(c.in_progress) + " in progress" : "n/a");
+}
+
 function renderTabs(s) {
   var nav = document.getElementById("repo-tabs");
   nav.textContent = "";
   Object.keys(s.repos || {}).forEach(function (repo) {
-    var a = el("a", shortRepo(repo) + " " + ((s.repos[repo].issues || {}).open || 0), repo === selRepo ? "tab sel" : "tab");
+    var r = s.repos[repo];
+    var a = el("a", shortRepo(repo) + " " + (r.visibility === "private" ? privateNote(r) : (r.issues || {}).open || 0), repo === selRepo ? "tab sel" : "tab");
     a.href = "#/" + encodeURIComponent(shortRepo(repo));
     if (repo === selRepo) a.setAttribute("aria-current", "page");
     nav.appendChild(a);
@@ -164,7 +171,7 @@ function render(s) {
 
   // queue
   var by = cur.issues.by_status || {};
-  document.getElementById("counts").textContent =
+  document.getElementById("counts").textContent = cur.visibility === "private" ? privateNote(cur) :
     cur.issues.open + " open, " + cur.issues.closed + " closed. Ready " + (by.ready || 0) +
     ", blocked " + (by.blocked || 0) + ", needs owner " + (by["needs-owner"] || 0) + ".";
   fill("queue", mine(s.queue), function (li, q) {
@@ -238,7 +245,9 @@ document.getElementById("connect-form").addEventListener("submit", function (ev)
   var ship = document.getElementById("connect-ship").value === "deploy-smoke" ? "deploy-smoke" : "main-ci";
   if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repo)) return;
   var q = "title=" + encodeURIComponent("Connect repository " + repo) +
-    "&body=" + encodeURIComponent("repo: " + repo + "\nship: " + ship + "\n") +
+    "&body=" + encodeURIComponent("repo: " + repo + "\nship: " + ship + "\n\n" +
+      "Private repositories are shown on the dashboard as counts only.\n" +
+      "CI minutes for private repositories are limited by GitHub's plan.\n") +
     "&labels=connect-repo";
   window.open("https://github.com/Shashkist/factory/issues/new?" + q, "_blank", "noopener");
 });
