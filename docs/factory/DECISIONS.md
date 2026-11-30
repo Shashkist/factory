@@ -501,3 +501,13 @@ Decides: #128 round 3
 **Why.** The PR is exam-only, so the fix keeps it exam-only and does not loosen anything; the judge already refuses both cases (checked by hand by the reviewer), so the new cases pass on main.
 **Alternatives.** Merge as is and move findings 1 to 3 to a follow-up (leaves "Closes #120" with the issue's own scope addition unexamined).
 **Revert.** Drop the added cases in an exam-only commit.
+
+## D48 · #139 review round 1: new exam cases re-sequence to `f/139-matrix-job-names-2`
+in force · factory · 2026-11-30 · revertible
+Decides: #142 round 1
+
+**Context.** Round 1 of PR #142 (CHANGES at 59ac79f) found that an expression-named job with `uses:` whose matrix value expands to a caller name can stand in for a skipped exam caller (MERGE without the exam), that a skipped matrix job (GitHub shows one SKIPPED check with the raw `${{ matrix.<key> }}` name, as Learning Factory's `docker` job on light PRs) still holds on `<leg> has not run`, that a leg can hide behind another check of the same name, that legs with the same expanded name collapse, and that `1 == True` in exclude matching drops the wrong leg. Exam integrity refuses an exam change after code, and these holes need exam cases.
+**Decision.** As D4 amendment 1 and LF D224: `f/139-matrix-job-names-2` = exam a8caf0d cherry-picked unchanged, ONE exam-only commit with cases for findings 1-5, then ONE code commit = 59ac79f + the fixes. Behaviour: (1) caller checks count raw and expanded shown names together; (2) a SKIPPED check run whose name equals the raw job name stands for all its legs (skipped as a whole, as GitHub reports it); (3) an expanded name equal to another job's shown or expanded name holds; only check runs of the workflow's own run count; (4) the number of check runs per expanded name must cover the number of legs with that name; (5) exclude matches compare type and value. Finding 6 (YAML 1.1 scalars such as `on`, `010`, `1_000`, and matrix jobs with `uses:`) keeps the expression hold: a value that is not a plain string or int, or a matrix job with `uses:`, is not expanded. New PR closes #142 in its favour; its review is round 2, the last.
+**Why.** New exam cases come before the code they judge; no older case is loosened.
+**Alternatives.** Fix in code only and file the cases as a follow-up (finding 1 is an exam bypass: its case must ship with the fix).
+**Revert.** Close the `-2` PR and reopen #142.
