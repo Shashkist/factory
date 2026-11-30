@@ -253,7 +253,7 @@ factory-tools worktrees prune --pass-start 2026-11-25T08:00:00Z --repo owner/nam
 
 ## `factory-tools deploy-status`
 
-Has a commit shipped. Prints `green`, `red` or `pending` on the first line (then one line per workflow). Read-only. The workflows come from the `ship` key of the profile: the CI workflow (default `CI`) and optionally a Deploy workflow (default none: CI alone decides). Runs are looked up per workflow on the default branch of the repository named by `--repo`, newest first, page by page. The newest completed run that is on the commit or a later commit of the default branch decides (cancelled and skipped runs prove nothing); a Deploy run of a later commit counts only if it was created at or after the completion of the CI run that made the commit green. Red if any workflow is red, green if all are green, else pending.
+Has a commit shipped. Prints `green`, `red` or `pending` on the first line (then one line per workflow). Read-only. The workflows come from the `ship` key of the profile: the CI workflow (default `CI`) and optionally a Deploy workflow (default none: CI alone decides). Runs are looked up per workflow on the default branch of the repository named by `--repo`, newest first, page by page, up to 10 pages of 100 (the scan stops after 10 pages of 100, and at the first run of an older commit). Only runs whose head repository is the asked repository count, so a fork's runs are ignored, and pull request runs are ignored. The newest completed run that is on the commit or a later commit of the default branch decides (cancelled and skipped runs prove nothing); a Deploy run of a later commit counts only if it was created at or after the completion of the CI run that made the commit green, and a `workflow_run` Deploy counts only if the newest CI run created before it is at the commit or a later one and had completed green by the Deploy's creation (a Deploy whose own deploy step was skipped proves nothing). The workflow list is read 100 to a page; a configured workflow that is not found answers exit 4 (`workflow <name> not found`). Red if any workflow is red, green if all are green, else pending.
 
 ```
 factory-tools deploy-status <sha> [--repo OWNER/NAME] [--profile PATH]
@@ -261,7 +261,7 @@ factory-tools deploy-status <sha> [--repo OWNER/NAME] [--profile PATH]
 
 Arguments: `sha` (the commit), `--repo` (owner/name, default this checkout's), `--profile` (default `.factory/factory.yaml`; with no `--profile` and no such file the defaults apply; an explicit profile that cannot be read is exit 4).
 
-Exit codes: 0 green, 1 red, 3 pending, 4 no verdict (the profile cannot be read, `gh` is missing or fails; nothing is printed that looks like a verdict), 2 usage error.
+Exit codes: 0 green, 1 red, 3 pending, 4 no verdict (the profile cannot be read, `gh` is missing or fails, a configured workflow is not found; nothing is printed that looks like a verdict), 2 usage error.
 
 ## `factory-tools wait-budget`
 

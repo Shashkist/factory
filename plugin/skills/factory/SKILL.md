@@ -52,7 +52,7 @@ The pass works over **every repository in the repositories list** (the list the 
 - Check the owner file for ticked items: un-park the issues they unblock (`needs-owner` back to `ready`).
 - **Pending closes.** The state file lists merged issues still waiting for their deploy (step 6), each with the issue, the merge commit and what the smoke check must show. Judge each with `factory-tools deploy-status <merge commit> --repo <repo> --profile <that repository's clone>/.factory/factory.yaml` (the profile of that repository's own clone, so its workflow names apply; leave `--profile` out when it has none), which counts runs on that commit or a later one. A **pending close** is an issue the merge already closed (`Closes #n`) that is still labelled in-review:
   - `green`: run the smoke check, then close the issue with evidence as in step 7 (the evidence comment and the done label; the merge already closed it) and drop it from the list.
-  - `red`: open an incident as in step 1.
+  - `red`: open an incident as in step 1, and keep the entry in the list with the incident number until the incident is closed.
   - `pending` (still running): keep it in the list for later, the next pass checks it again.
   - exit 4 (no verdict: `gh` or the profile failed): keep the entry in the list with a note saying why, and go on.
 
@@ -80,7 +80,7 @@ Update the state file (what is in flight, by repository) and commit it straight 
 - Each issue gets its own claim, branch and worktree. The limit counts all repositories together.
 - An issue of another repository is built in a worktree of that repository's clone. Its `gh` calls pass `-R <repo>`, its `factory-tools` calls pass `--repo <repo>`, and that repository's own `CLAUDE.md`, decisions file and owner file apply. Render that repository's own profile, `factory-tools methodology render --profile <that clone>/.factory/factory.yaml`, and use the documented defaults when it has none; its own verify commands and limits apply.
 - Pass `--issue <n>` on every progress step, so each task shows as its own lane.
-- Merges stay one at a time: rebase onto the new default branch, then wait for green CI again. Run `factory-tools wait-budget` first (step 6) and wait only on `wait`.
+- Merges stay one at a time: rebase onto the new default branch, then wait for green CI again. Poll, never `gh pr checks --watch`: before each check of `gh pr checks <pr>`, run `factory-tools wait-budget` first (step 6), check only on `wait`, and sleep a short while between checks.
 - Stop starting new issues once about 75 of the ~90 minutes are used; finish or park what is in flight.
 
 ## 4 - Decide, don't wait
@@ -94,7 +94,7 @@ For every open question: the spec says, then the decisions file says, then resea
 1. The exam comes before code. Dispatch the `exam-writer` agent with the issue and the spec sections. It commits acceptance tests under the exam globs of the repository the issue belongs to (the ones printed under "This project", or from that repository's own rendered profile).
 2. Dispatch the `implementer` agent (worktree) with the issue, the exam and the relevant rules. It makes everything pass locally.
 3. Push and open a PR: title `feat(area): ... (#n)`, body = what / why / how verified / `Closes #n`. Label the issue in-review.
-4. Wait for CI: run `factory-tools wait-budget` first (step 6) and watch only on `wait`, with `gh pr checks <pr> --watch`. Red goes back to the implementer with the exact failure. At most the limit `ci_rounds` rounds.
+4. Wait for CI: poll with `gh pr checks <pr>`, not `--watch`: run `factory-tools wait-budget` first (step 6) before each check, check only on `wait`, and sleep a short while between checks. Red goes back to the implementer with the exact failure. At most the limit `ci_rounds` rounds.
 5. Dispatch the `reviewer` agent (fresh context; give it the PR number and the spec path, not your opinion). Findings go to the implementer. The manager posts the reviewer's verdict as a PR comment whose first line is `Review round <k>: APPROVE|CHANGES at <head sha>`. At most the limit `review_rounds` review rounds; after that, you decide, record the D-entry, and split leftovers into follow-up issues. When you fix a last-round `CHANGES` yourself, a fresh `reviewer` verifies that fix; you post its verdict as `Review round <k>: APPROVE|CHANGES at <new head sha>`. Never post an APPROVE no reviewer gave.
 
 Heartbeat at every step: `factory-tools heartbeat <n> --repo <repo> --session <you> --step '<what>'`.
@@ -112,9 +112,9 @@ Merge only when the merge gate prints `MERGE`; on `HOLD`, act on each reason it 
 
 Shipped means what the project says: for a repository with a deploy, the deploy run and the smoke check from "This project"; for one without, green CI on its default branch after the merge. Then run the smoke check for what this issue changed. Name what you expect to see, then look for it.
 
-**Wait budget.** Waiting for CI or Deploy never runs past the pass's time budget (75 minutes of the run limit). Before each wait, run `factory-tools wait-budget --pass-start <ISO 8601 start of this pass> --expected-minutes <expected CI plus Deploy time>`: it prints `wait` or `stop`. It stops when 75 minutes are used or when the remaining time is shorter than the expected CI plus Deploy time. On `stop`, the pass does not start a new wait: record a **pending close** in the state file (the issue, the merge commit, and what the smoke check must show) and end the pass cleanly. The merge has already closed the issue (`Closes #n`), still labelled in-review; the next pass gives it its evidence comment and the done label in step 0.
+**Wait budget.** Waiting for CI or Deploy never runs past the pass's time budget (75 minutes of the run limit). Poll rather than block (no `gh pr checks --watch`, no `gh run watch`): before each check, run `factory-tools wait-budget --pass-start <ISO 8601 start of this pass> --expected-minutes <expected CI plus Deploy time>`: it prints `wait` or `stop`. It stops when 75 minutes are used or when the remaining time is shorter than the expected CI plus Deploy time. On `stop`, the pass does not start a new wait: record a **pending close** in the state file (the issue, the merge commit, and what the smoke check must show) and end the pass cleanly. The merge has already closed the issue (`Closes #n`), still labelled in-review; the next pass gives it its evidence comment and the done label in step 0.
 
-Wait with `factory-tools deploy-status <merge commit> --repo <repo> --profile <that repository's clone>/.factory/factory.yaml` (as in step 0; green, red or pending, exit 0, 1 or 3), not with `gh run watch`. The expected minutes are the durations of the last green CI run and the last green Deploy run, added.
+Wait with `factory-tools deploy-status <merge commit> --repo <repo> --profile <that repository's clone>/.factory/factory.yaml` (as in step 0; green, red or pending, exit 0, 1 or 3), once per poll and after a `wait-budget` of `wait`, not with `gh run watch`. The expected minutes are the durations of the last green CI run and the last green Deploy run, added.
 
 ## 7 - Close with evidence
 
