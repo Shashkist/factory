@@ -562,3 +562,22 @@ in force · factory · 2026-11-30 · revertible
 **Why.** Keeps the p1 queue moving; the two share no file.
 **Alternatives.** Build #130 first (p2 ahead of p1, and its criterion 3 needs a clean Claude Code config by hand).
 **Revert.** Mark #131 blocked on #130 again; nothing in #131's code depends on the order.
+
+## D54 · #150 rebased onto #149: the conflict resolution is verified by a fresh reviewer as round 4
+in force · factory · 2026-11-30 · revertible
+Decides: #150 round 4
+
+**Context.** #150 had round 3 APPROVE at bb09978, but #149 (f7fe715) merged first and both add a command to `cli.py` and a section to `docs/tools.md` (and a bullet each to `SKILL.md`, auto-merged). The PR became CONFLICTING.
+**Decision.** The manager rebased `f/129-connect-repo-2` onto f7fe715, keeping both sides (both imports and `add_commands` lines; the `deploy-status`/`wait-budget` sections followed by the `repos` sections), head e51f0f6. Local: ruff, mypy clean; unit 454 passed; acceptance `-k "129 or 138 or skill or methodology or tools or 28 or 29 or 14_ or 18"` 368 passed. A fresh reviewer verifies only the rebase (`git range-diff`) as round 4; the manager posts its verdict and merges on APPROVE with green CI.
+**Why.** The gate ties a verdict to a head; a rebase makes a new head, and the round-3 verdict cannot be carried over by the manager.
+**Alternatives.** Merge main into the branch (same new head, messier history); re-post round 3 at the new head (a verdict no reviewer gave for that head).
+**Revert.** Revert the squash commit of #150.
+
+## D55 · #131 exam contract choices
+in force · factory · 2026-11-30 · revertible
+
+**Context.** The #131 exam (137a14c, 92 cases) fixes choices the issue leaves open.
+**Decision.** (1) `factory-tools setup [PATH] [--pin SHA] [--pin-tag TAG]`, never prompts; the skill asks the user and passes flags. (2) No ship-mode key is inferred: the profile has none yet (the `ship` key of #149 is optional and defaults apply). (3) The CI kit is two workflows, `factory.yml` and `factory-incident.yml` (the incident one needs `workflow_run`). (4) One branch `factory/setup`; a rerun with that PR still open, or after it merged, writes nothing. (5) The default pin is a built-in release SHA with its tag in a comment, never `@main`. (6) An existing `.factory/factory.yaml` is never rewritten. (7) A missing prerequisite is exit 2 with one line naming the fix.
+**Why.** The simplest contract that meets the three criteria and keeps setup safe to rerun.
+**Alternatives.** Interactive prompts in the command (untestable, and the skill already talks to the user); one workflow file (the incident trigger cannot share it).
+**Revert.** An exam-only amendment of `test_issue_131_setup.py` and a code change.
