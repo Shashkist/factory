@@ -272,3 +272,33 @@ factory-tools wait-budget --pass-start 2026-11-29T08:00:00Z --expected-minutes 4
 Arguments: `--pass-start` (required, ISO 8601 with `Z` or an offset), `--expected-minutes` (required, expected CI plus Deploy time, finite), `--now` (ISO 8601, default the current time), `--budget-minutes` (default 75), `--run-limit-minutes` (default 110).
 
 Exit codes: 0 wait, 1 stop, 4 bad input (bad timestamp, a clock before the start, a non-finite number), 2 usage error.
+
+## `factory-tools repos`
+
+Connect or disconnect a repository from a request issue (the dashboard's Connect repository button opens one). Run it in the checkout that holds `docs/factory/repos.yaml`.
+
+```
+factory-tools repos connect 12 --repo Shashkist/factory
+```
+
+The list pull request goes to this checkout's own `origin`. Only an open issue with the label `connect-repo` or `disconnect-repo` is handled, and only when its author is the owner or listed in `docs/factory/members.yaml`. Every handled outcome exits 0. The repository the requests live in must have both labels (`gh label create connect-repo -R <repo>`, the same for `disconnect-repo`): GitHub drops an unknown label from the dashboard's new-issue link, and an unlabelled request is never handled.
+
+### `factory-tools repos connect`
+
+Options: `--repo` (the repository the request issue lives in, default `Shashkist/factory`), `--clone-root` (where clones go, default next to this checkout), `--owner` (the owner's login, default `Shashkist`).
+
+```
+factory-tools repos connect 12 --repo Shashkist/factory --clone-root ..
+```
+
+Reads `repo: owner/name` and `ship: main-ci|deploy-smoke` from the issue body, clones the repository next to the checkout (or reuses the clone), adds an entry to the list in a pull request cut from the fetched default branch (never forced), opens a starter-profile pull request on the new repository when its default branch has no `.factory/factory.yaml`, creates the factory labels and closes the issue. A private repository, a missing or read-only one, an existing branch of the same name, or a clone folder that belongs to another repository is refused with a comment and the issue stays open.
+
+### `factory-tools repos disconnect`
+
+Removes the entry (and its heading comment) in a pull request cut from the fetched default branch. The clone is left in place. The default repository is refused.
+
+Options: `--repo`, `--clone-root`, `--owner`, as for connect.
+
+```
+factory-tools repos disconnect 13 --repo Shashkist/factory
+```

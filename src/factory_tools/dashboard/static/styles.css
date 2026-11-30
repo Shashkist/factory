@@ -65,6 +65,9 @@ body {
   display: flex; justify-content: space-between; align-items: center; gap: 12px;
   padding: 20px clamp(12px, 4vw, 32px) 4px;
 }
+.actions { display: flex; gap: 8px; }
+.connect { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 8px clamp(12px, 4vw, 32px); }
+.connect[hidden] { display: none; }
 .tabs {
   display: flex; gap: 4px; overflow-x: auto; padding: 8px clamp(12px, 4vw, 32px) 0;
   border-bottom: 1px solid var(--border);
