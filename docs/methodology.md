@@ -49,6 +49,10 @@ Profile keys it reads:
 
 CLAUDE.md sections it reads: the project rules and what is off limits, the name of the state file, and the verification commands when `verify` is empty.
 
+## run (skill)
+
+Runs one manager pass now, the same pass the scheduled runner (`factory-tools runner once`) starts: it loads the `factory` skill and follows it. It reads no profile key of its own.
+
 ## exam-writer
 
 Writes the acceptance tests for one issue from the spec and the issue only, before any code exists. It checks observable behaviour, gives every acceptance criterion at least one test, and confirms the tests fail for the right reason before it commits. It lints each exam file and never weakens an existing exam.

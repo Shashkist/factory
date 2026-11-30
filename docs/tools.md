@@ -316,3 +316,45 @@ One line per issue: `owner/name#n<TAB>pK<TAB>title`, `pK` being `p0` to `p3` (an
 Options: `--repo` (repeatable; default every repository of `docs/factory/repos.yaml`), `--profile` (default `.factory/factory.yaml`; missing or without the key means `status:ready`), `--repos-file` (the list, default as `status`: `LF_REPOS_FILE`, else `docs/factory/repos.yaml`), `--limit` (only the first N lines, a positive integer). The priority and incident label names (`p0` to `p3`, `incident`) come from the `labels` map of the profile too, default `priority:p0` to `priority:p3` and `type:incident`.
 
 Exit codes: 0 every repository was read (also with nothing ready, then nothing is printed), 1 a repository could not be read (it is named on stderr; the others are still printed) or no repository is known (empty list and no `--repo`), 2 usage error.
+
+## `factory-tools runner`
+
+One headless manager pass, started by the operating system's scheduler.
+
+### `factory-tools runner once`
+
+```
+factory-tools runner once [--repo OWNER/NAME ...] [--repo-dir PATH] [--max-minutes N] [--lock PATH]
+```
+
+Runs `claude -p` (naming the `factory:factory` skill, working directory `--repo-dir`, default here) only when there is work: an unclaimed ready issue (as `pick` decides), an open pull request on an `f/` branch, an open `status:in-progress` issue whose claim is older than the stale limit, a closed issue still labelled `status:in-review`, or an open `connect-repo` or `disconnect-repo` request. The repositories are the `--repo` ones, else `docs/factory/repos.yaml` under `--repo-dir`; with none, it prints `no repository: pass --repo` and exits 1.
+
+One pass at a time: the lock is an OS lock held on an open handle for the whole pass (the pid in the file is information only); a second `once` prints `another pass is running` and exits 0, and the lock goes when the pass ends or the runner dies. `--max-minutes` (default 110) kills the pass and everything it started (a job object on Windows, the process group elsewhere, also when the runner is interrupted); the pass is asked to stop 20 minutes earlier.
+
+Every result line and the pass output are appended to `runner.log` beside the lock (default folder: `%LOCALAPPDATA%\factory-tools` on Windows, `$XDG_STATE_HOME/factory-tools` or `~/.local/state/factory-tools` elsewhere), because a scheduler discards what is printed.
+
+Exit codes: 0 pass done, no work, lock held, `gh` failed (the next tick retries) or a pass with no output (a warning line); 1 the pass failed or no repository; 3 signed out (`sign in again`, only when the pass failed); 124 time limit; 2 usage error.
+
+### `factory-tools runner install`
+
+```
+factory-tools runner install [--os windows|macos|linux] [--every MINUTES] [--repo-dir PATH] [--dry-run]
+```
+
+Adds a Task Scheduler task `FactoryRunner` (Windows), the launchd agent `dev.factory.runner` (macOS) or the systemd user timer `factory-runner.timer` with its service (Linux) for `--os` (default: this machine), every `--every` minutes (default 30), running the pass in `--repo-dir`. `--dry-run` prints the entry (`# file: <path>` before each file) and changes nothing. The launchd agent and the systemd service carry the installer's `PATH`, so `claude` and `gh` are found; the Windows task inherits the user's environment. The launchd agent also writes `runner.log`. A systemd user timer runs only while the user is logged in unless you run `loginctl enable-linger $USER` once. One machine has one entry (task name `FactoryRunner`); to work several repositories list them in `docs/factory/repos.yaml`.
+
+### `factory-tools runner uninstall`
+
+```
+factory-tools runner uninstall [--os windows|macos|linux] [--dry-run]
+```
+
+Removes that entry (`--os`, default this machine). `--dry-run` prints what it would remove.
+
+### `factory-tools runner status`
+
+```
+factory-tools runner status [--os windows|macos|linux]
+```
+
+Prints `installed` or `not installed` and exits 0; a second line `pass running (pid N)` follows when a pass holds the lock. The skill `run` runs one pass right now.
