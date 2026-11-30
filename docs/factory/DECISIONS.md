@@ -720,3 +720,25 @@ in force · factory · 2026-12-01 · revertible
 **Why.** One source (the plugin) and a `--check` drift test is criterion 1; explicit deny rules plus a written gap list is criterion 5, without pretending a glob list is a guard.
 **Alternatives.** The v2 `permissions` array (not yet the released format); a JavaScript guard plugin now (larger, unverified for subagent calls).
 **Revert.** Delete the export command and `plugin/opencode/`; the Claude Code plugin is untouched.
+
+## D68 · #181 round 1 (#166): how section 20 settles the eleven findings; re-sequenced to `f/166-retro-spec-2`
+in force · factory · 2026-12-01 · revertible
+
+**Context.** Round 1 of #181 was CHANGES at d06ab7d: six blocking findings (a profile key the validator refuses today, an undefined "last retro", no incident exception, privacy holes in a public repository, "watched" contradicting #167, a weak exam) and five non-blocking ones. Exam integrity refuses an exam commit after code, so the corrected exam needs a fresh branch (as D48).
+**Decision.** Section 20 and `docs/retro.md` say:
+1. The profile key `retro: {every_issues, every_days}` is added by #168; until then the defaults apply and the docs say the key is not accepted yet (no copy-paste example in `docs/retro.md`).
+2. "The last retro" is the newest report marked complete (`status: complete` in its header). A retro that runs out of its pass leaves its report marked `status: unfinished`; the next pass of that repository resumes it before any new claim. After a complete retro the rest of the pass works as usual.
+3. A retro is due per repository and replaces the next new claim of that repository. An open incident p0 is still claimed first; in-flight work finishes first.
+4. Privacy covers reports, ledger entries and issues: no secret, no personal data, no raw error text. Vulnerability details go only to a private security advisory (#173); the owner file and any issue say only that an advisory is waiting. A data-exposure action follows the same path. An action filed in a public repository (Shashkist/factory) for a private client holds no name, link or detail from that client.
+5. Action items past the cap of 7 go to a "Watched" list inside the report, not to the ledger; the next retro may promote them. #167's ledger statuses stay as #167 defines them.
+6. The exam is corrected in an exam-only commit on `f/166-retro-spec-2`: each point is checked inside its own subsection; the cap phrase (at most 7 action items), "in-flight work finishes first", the p0/p1/p2 rule, the privacy clauses inside the privacy subsection, and the numbers (15, 3, 7) agreeing between section 20 and `docs/retro.md`; the agenda order is searched only inside the agenda subsection; the decisions above are checked.
+7. The report folder sits beside the profile's decisions file: `<folder of the decisions file>/retros/<date>.md` (Learning Factory and this repository: `docs/factory/retros/`; a default client: `.factory/retros/`). A second report on one day gets `-2`, `-3`.
+8. Each action issue carries one line `Verify by: <metric> <op> <value>`, the metric named as in #169.
+9. The nine agenda items are `####` headings, so each has its own anchor.
+10. With no complete report, the clock starts at the first pass that runs a methodology holding section 20; that pass writes the start date into `<retros folder>/README.md`. `docs/retro.md` carries every rule of section 20.
+11. A `### Ledger` subsection for #167 to link: a lesson counts once it is enforced (a test, a check or a guard rule); a lesson that stays prose for two retros becomes an action item.
+#181 is closed in favour of the new PR, whose first review is round 2 (the last).
+**Why.** Each finding names a real failure for a later issue or for a public repository; the cheapest fix is to settle it in the design now.
+**Alternatives.** Keep "watched" in the ledger and amend #167 (two issues change instead of one); keep the report folder fixed at `docs/factory/retros/` (splits a default client's memory).
+**Revert.** Revert the docs commit of the new PR; D68's items then stand only as notes for #167-#173.
+Decides: #181 round 1
