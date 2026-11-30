@@ -607,3 +607,12 @@ in force · factory · 2026-11-30 · revertible
 **Why.** A setup PR must be green on the checks its own profile requires, or merging it files an incident. The exam-only first commit keeps the user's exam integrity intact (`ci-paths` refuses an exam and CI change in one commit). Every older #131 case stays as strict except the one-commit and exact-file-list cases, which become "one commit, or two with the starter first".
 **Alternatives.** Leave the gate red and say so in the PR body (merging files an incident); put the starter test outside the exam paths (the gate would judge a non-exam file); an `if:` that skips the gate with no tests (a gate that can be skipped is no gate).
 **Revert.** Revert the exam amendment and the code commit; the kit goes back to one commit.
+
+## D59 · #147: private repositories connect; the #129 refusal case is loosened
+in force · factory · 2026-11-30 · revertible
+
+**Context.** #147 criterion 3 says `repos connect` accepts a private repository. The #129 exam case `test_c2_a_private_repository_is_refused_with_a_comment_that_names_147` pins the refusal D51 item 8 put in place until #147 ships, so the two contradict each other.
+**Decision.** The issue requires it, so that ONE older case is loosened: it becomes "a private repository is connected like a public one, its entry records `visibility: private`" (the #129 module docstring line about the refusal changes with it). Every other #129 case stays as strict. The change is exam-only, committed together with the new #147 exam before any code (no code is committed on `f/147-private-repos`, so no re-sequence). Choices for the #147 contract: the read token's env var is `FACTORY_PRIVATE_READ_TOKEN`; `visibility` is written lowercase (`public`/`private`) in `repos.yaml`; the placeholder reads "private repository, N open / N in progress"; without the token the counts show "n/a" and the build succeeds. The "issue form" of the issue is the connect request body the dashboard link pre-fills (there is no `.github/ISSUE_TEMPLATE`): that text says private repositories are shown as counts only and that their CI minutes are limited by GitHub's plan.
+**Why.** D51 item 8 was a stop-gap naming #147; the owner's criteria replace it.
+**Alternatives.** Leave the #129 case and pin #147 without criterion 3 (the issue would ship without its main criterion).
+**Revert.** Revert the exam and code commits of #147; the refusal comes back with the #129 case.
