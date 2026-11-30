@@ -590,3 +590,11 @@ in force · factory · 2026-11-30 · revertible
 **Why.** The gate stays strict; the code was already approved three times, so a full fresh review is the cheapest honest verdict for the new head.
 **Alternatives.** Merge on a manual reading of the gate (never: merge only on MERGE); delete the round-3 or round-4 comment (rewrites the review record).
 **Revert.** Close the new PR and reopen #150.
+
+## D57 · #131 exam: two impossible cases fixed exam-only before the code commit
+in force · factory · 2026-11-30 · revertible
+
+**Context.** The #131 implementer stopped before committing: (1) `test_pr_body_lists_the_files_the_pin_and_the_labels` requires the PR body to list `CLAUDE.md` and also refuses any `claude` (case-insensitive) in the body; (2) `test_a_missing_prerequisite_exits_2` holds literal backspace bytes where `\b` was meant (the writer's string escaping), so no line can match.
+**Decision.** The exam-writer fixes only those: the attribution check ignores the listed kit paths (still refuses `Claude`, `Co-Authored`, `Generated with`, `AI` elsewhere, case-insensitive), and the backspace bytes become `\b`; every other case stays as strict. Exam-only commit on `f/131-setup` before the code commit (the code is not committed yet, so no re-sequence).
+**Why.** Both are writing defects, not contract changes.
+**Revert.** Revert the exam-only commit.
