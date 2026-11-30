@@ -248,3 +248,27 @@ Options: `--dry-run` (print the same lines, change nothing), `--issue` (only the
 ```
 factory-tools worktrees prune --pass-start 2026-11-25T08:00:00Z --repo owner/name --dry-run
 ```
+
+## `factory-tools deploy-status`
+
+Has a commit shipped. Prints `green`, `red` or `pending` on the first line (then one line per workflow). Read-only. The workflows come from the `ship` key of the profile: the CI workflow (default `CI`) and optionally a Deploy workflow (default none: CI alone decides). Runs are looked up per workflow on the default branch of the repository named by `--repo`, newest first, page by page. The newest completed run that is on the commit or a later commit of the default branch decides (cancelled and skipped runs prove nothing); a Deploy run of a later commit counts only if it was created at or after the completion of the CI run that made the commit green. Red if any workflow is red, green if all are green, else pending.
+
+```
+factory-tools deploy-status <sha> [--repo OWNER/NAME] [--profile PATH]
+```
+
+Arguments: `sha` (the commit), `--repo` (owner/name, default this checkout's), `--profile` (default `.factory/factory.yaml`; with no `--profile` and no such file the defaults apply; an explicit profile that cannot be read is exit 4).
+
+Exit codes: 0 green, 1 red, 3 pending, 4 no verdict (the profile cannot be read, `gh` is missing or fails; nothing is printed that looks like a verdict), 2 usage error.
+
+## `factory-tools wait-budget`
+
+May the pass keep waiting for CI or Deploy. Prints `wait` or `stop` on the first line. Stops when the elapsed time reaches the budget, or when the time left (run limit minus elapsed) is shorter than the expected minutes.
+
+```
+factory-tools wait-budget --pass-start 2026-11-29T08:00:00Z --expected-minutes 40
+```
+
+Arguments: `--pass-start` (required, ISO 8601 with `Z` or an offset), `--expected-minutes` (required, expected CI plus Deploy time, finite), `--now` (ISO 8601, default the current time), `--budget-minutes` (default 75), `--run-limit-minutes` (default 110).
+
+Exit codes: 0 wait, 1 stop, 4 bad input (bad timestamp, a clock before the start, a non-finite number), 2 usage error.

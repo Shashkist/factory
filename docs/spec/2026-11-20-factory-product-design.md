@@ -79,7 +79,7 @@ A separate repository, versioned and released. Contains:
 ### 5.2 Project profile (in the client repository)
 Everything specific to the project, read by the runner at job start and layered on top of the methodology:
 - `CLAUDE.md` (or `AGENTS.md`): the project's rules, as today.
-- `.factory/factory.yaml`: methodology version; verify commands per area (e.g. `uv run pytest -q`); exam paths (`**/tests/acceptance/**`); protected paths the agent must not touch; required CI checks for the merge gate; labels mapping; review rounds and CI rounds limits; models per role; optional smoke command; optional research hints (LF: "KodeKloud, Killercoda…").
+- `.factory/factory.yaml`: methodology version; verify commands per area (e.g. `uv run pytest -q`); exam paths (`**/tests/acceptance/**`); protected paths the agent must not touch; required CI checks for the merge gate; labels mapping; review rounds and CI rounds limits; models per role; optional smoke command; optional ship workflows (`ship: {ci, deploy}`, the CI and Deploy workflow names `deploy-status` judges); optional research hints (LF: "KodeKloud, Killercoda…").
 - Optional `.factory/skills/` and `.factory/agents/` that add to or override methodology parts for this project (LF's server-safety rules, for example).
 - `.factory/DECISIONS.md`, `.factory/OWNER.md`: the project's memory, as LF's `docs/factory/*` today. `STATE.md` disappears: the Hub holds live state; the page replaces it.
 
