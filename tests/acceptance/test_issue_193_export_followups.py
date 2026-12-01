@@ -221,14 +221,16 @@ def test_without_the_flag_no_absolute_path_is_written(tmp_path: Path) -> None:
     r = export("--out", str(out), cwd=checkout(tmp_path))
     assert r.returncode == 0, said(r)
     cfg = json.loads(read(out / "opencode.json"))
-    assert cfg["permission"]["external_directory"] == {"*": "deny", "../*": "allow"}
+    # D81: the relative `../*` allow is dropped, the default is deny-all
+    assert cfg["permission"]["external_directory"] == {"*": "deny"}
     assert effective(out, "implementer", "external_directory", f"{parent}/lf-7/x/*") == "deny"
 
 
 def test_committed_copy_holds_no_machine_path() -> None:
     text = read(ROOT / "plugin" / "opencode" / "opencode.json")
     cfg = json.loads(text)
-    assert cfg["permission"]["external_directory"] == {"*": "deny", "../*": "allow"}
+    # D81: the relative `../*` allow is dropped, the committed copy is deny-all
+    assert cfg["permission"]["external_directory"] == {"*": "deny"}
     for here in (ROOT.as_posix(), ROOT.parent.as_posix()):
         assert here not in text.replace("\\\\", "/")
 

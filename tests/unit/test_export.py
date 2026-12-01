@@ -238,3 +238,125 @@ def test_check_reports_extra_files_and_write_removes_them(tmp_path: Path) -> Non
     export.write(files, out)
     assert not extra.parent.exists()
     assert export.check(files, out) == []
+
+
+def test_default_config_has_no_relative_allow() -> None:
+    assert export._config()["permission"]["external_directory"] == {"*": "deny"}
+
+
+@pytest.mark.parametrize(
+    "text", ["/home", "/HOME/", "/Users", "/home/ilia", "C:/Users", "c:/users", "//?/C:/Users/bob"]
+)
+def test_folder_of_homes_text_is_recognised(
+    text: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "users" / "me")
+    assert export._reaches_home(Path(text)) is True
+
+
+def test_parent_beside_the_runners_home_is_refused_without_existing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "users" / "me"
+    home.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    assert export._reaches_home(tmp_path / "users" / "other") is True
+    assert export._reaches_home(tmp_path / "projects") is False
+
+
+def test_a_home_that_cannot_be_determined_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom() -> Path:
+        raise RuntimeError("no home")
+
+    monkeypatch.setattr(Path, "home", boom)
+    with pytest.raises(ValueError, match="--siblings"):
+        export._reaches_home(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("//localhost/C$/Users/Public", "c:/users/public"),
+        ("//?/UNC/127.0.0.1/c$/Users/bob", "c:/users/bob"),
+        ("//?/C:/Users/", "c:/users"),
+        ("//server/share/x", "//server/share/x"),
+    ],
+)
+def test_text_normalises_unc_and_admin_shares(text: str, want: str) -> None:
+    assert export._text(Path(text)) == want
+
+
+def test_a_home_parent_that_is_a_root_is_not_a_folder_of_homes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = Path(tmp_path.anchor)
+    monkeypatch.setattr(Path, "home", lambda: root / "me")
+    assert export._reaches_home(tmp_path / "projects") is False
+
+
+@pytest.mark.parametrize("bad", ["", "relative/me", "ROOT"])
+def test_a_root_or_relative_home_is_undeterminable(
+    bad: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        Path, "home", lambda: Path(tmp_path.anchor) if bad == "ROOT" else Path(bad)
+    )
+    with pytest.raises(ValueError, match="home folder"):
+        export._reaches_home(tmp_path / "projects")
+
+
+def test_an_unlistable_parent_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "real" / "me"
+    home.mkdir(parents=True)
+    up = tmp_path / "work"
+    up.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+
+    def boom(self: Path) -> list[Path]:
+        raise PermissionError("no")
+
+    monkeypatch.setattr(Path, "iterdir", boom)
+    assert export._reaches_home(up) is True
+
+
+def test_siblings_refused_when_the_parent_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "users" / "me"
+    home.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    up = tmp_path / "work"
+    real_exists = Path.exists
+
+    def exists(self: Path, *a: object, **k: object) -> bool:
+        if self == up:
+            raise PermissionError("denied")
+        return real_exists(self)
+
+    monkeypatch.setattr(Path, "exists", exists)
+    assert export._reaches_home(up) is True
+
+
+def test_siblings_refused_when_a_link_in_the_parent_points_at_a_folder_of_homes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    homes = tmp_path / "users"
+    home = homes / "me"
+    home.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    up = tmp_path / "work"
+    up.mkdir()
+    link = up / "h"
+    try:
+        link.symlink_to(homes, target_is_directory=True)
+    except OSError:
+        import subprocess
+
+        made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(homes)], check=False)
+        if made.returncode != 0:
+            pytest.skip("cannot create a link here")
+    assert export._reaches_home(up) is True

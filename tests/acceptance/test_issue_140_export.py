@@ -511,10 +511,39 @@ def test_edit_rights_follow_the_plugin_tool_lists_for_the_implementer(tmp_path: 
     assert effective(dest, "implementer", "edit", "src/x.py") == "deny"
 
 
+@pytest.fixture(scope="module")
+def sibling_out(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, str]:
+    """An export with --siblings into <tmp>/work/project, run with a home that is not near it."""
+    root = tmp_path_factory.mktemp("siblings").resolve()
+    home = root / "users" / "me"
+    home.mkdir(parents=True)
+    d = root / "work" / "project"
+    d.mkdir(parents=True)
+    e = env({"HOME": str(home), "USERPROFILE": str(home)})
+    r = subprocess.run(
+        [sys.executable, "-m", "factory_tools", "export", "--agent", "opencode"]
+        + ["--siblings", "--out", str(d)],
+        cwd=ROOT,
+        env=e,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    return d, d.parent.as_posix()
+
+
 @pytest.mark.parametrize("agent", AGENTS)
-def test_external_directory_allows_sibling_worktrees_only(out: Path, agent: str) -> None:
-    for ok in ("../factory-140-2/x", "../lf-7/labs/manager/app.py"):
-        assert effective(out, agent, "external_directory", ok) == "allow", ok
+def test_external_directory_allows_sibling_worktrees_only(
+    out: Path, sibling_out: tuple[Path, str], agent: str
+) -> None:
+    sib, parent = sibling_out
+    # D81: sibling worktrees are allowed by the absolute parent allow of --siblings, not by `../*`
+    for ok in (f"{parent}/factory-140-2/x", f"{parent}/lf-7/labs/manager/app.py"):
+        assert effective(sib, agent, "external_directory", ok) == "allow", ok
+    # D81: the default export no longer opens the relative sibling paths
+    for rel in ("../factory-140-2/x", "../lf-7/labs/manager/app.py"):
+        assert effective(out, agent, "external_directory", rel) == "deny", rel
     for bad in ("/etc/passwd", "~", "~/.ssh/id_rsa", "/home/someone", "C:/Users/someone/x"):
         assert effective(out, agent, "external_directory", bad) == "deny", bad
 
