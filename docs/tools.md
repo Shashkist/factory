@@ -32,7 +32,7 @@ factory-tools methodology render --profile .factory/factory.yaml
 
 Take an issue, or fail if someone live holds it. Takes the issue number and `--session NAME`.
 
-Options: `--session` (this session's name), `--repo` (owner/name, when not this repository), `--branch` (required), `--worktree`, `--step`, `--steal` (take a held claim; needs `--reason`), `--reason`, `--stale-after` (minutes before a claim counts as quiet).
+Options: `--session` (this session's name), `--repo` (owner/name, when not this repository), `--branch` (required), `--worktree`, `--step`, `--steal` (take a held claim; needs `--reason`), `--reason`, `--stale-after` (minutes before a claim counts as quiet), `--agent` and `--host` (the runner identity written into the claim as `runner`; else the environment variables `FACTORY_RUNNER_AGENT` and `FACTORY_RUNNER_HOST`; defaults `claude` and `host-` plus the first 8 hex characters of the SHA-256 of the machine name, so the raw name is never written). The comment, `status` and `stale` show it as `<agent>@<host>` (`unknown` for a claim without `runner`); `heartbeat` keeps it. After its write, `claim` reads the claims back: if its own live claim was overwritten by a racer it exits 1 with `Stood down` and writes nothing more.
 
 ```
 factory-tools claim 12 --session lf-a1b2 --branch f/12-claims --step build
