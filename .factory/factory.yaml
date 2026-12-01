@@ -1,0 +1,28 @@
+methodology: "0.1"
+verify:
+  factory:
+    cwd: .
+    run:
+      - uv run ruff check .
+      - uv run mypy src
+      - uv run pytest tests/unit -q
+      - uv run pytest -c pytest.ini tests/acceptance -q -o addopts="" --confcutdir=tests --junitxml=acceptance.xml
+      - uv run python -m factory_tools.ci.junit_gate acceptance.xml
+exam:
+  - "tests/acceptance/**"
+  - "tests/fixtures/**"
+  - "pytest.ini"
+  - "conftest.py"
+limits:
+  ci_rounds: 5
+  review_rounds: 2
+  parallel_issues: 3
+ship:
+  ci: CI
+required_checks:
+  - "Lint, types, unit tests"
+  - "exam-integrity / exam-integrity"
+  - "acceptance / gate"
+owner_files:
+  decisions: docs/factory/DECISIONS.md
+  owner: docs/factory/OWNER.md

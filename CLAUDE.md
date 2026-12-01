@@ -31,12 +31,12 @@ Read first:
 
 ## Verification commands
 
-From the repository root (uv, Python 3.12):
+From the repository root (uv, Python 3.12; the project profile `.factory/factory.yaml` lists the same commands):
 
 - `uv run ruff check .`
 - `uv run mypy src`
-- `uv run pytest -q` (unit tests and the acceptance exam; pytest is configured only in the root `pytest.ini`, which is part of the exam)
-- The acceptance run with its gate, as CI does it: `uv run pytest tests/acceptance -q --junitxml=acceptance.xml`, then `uv run python -m factory_tools.ci.junit_gate acceptance.xml` (fails on an empty, skipped, failed or errored exam).
+- `uv run pytest tests/unit -q` (unit tests)
+- The acceptance run with its gate, as CI does it: `uv run pytest -c pytest.ini tests/acceptance -q -o addopts="" --confcutdir=tests --junitxml=acceptance.xml`, then `uv run python -m factory_tools.ci.junit_gate acceptance.xml` (fails on an empty, skipped, failed or errored exam). `pytest.ini` is part of the exam.
 - Exam integrity before a PR: `PYTHONPATH=src python -m factory_tools.ci.exam_integrity origin/main HEAD` (add `--bootstrap` only for the PR that introduces the check).
 
 Unit tests live in `tests/unit/`; `tests/acceptance/` is the exam and is never edited together with code.
