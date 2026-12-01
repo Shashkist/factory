@@ -238,3 +238,38 @@ def test_check_reports_extra_files_and_write_removes_them(tmp_path: Path) -> Non
     export.write(files, out)
     assert not extra.parent.exists()
     assert export.check(files, out) == []
+
+
+def test_default_config_has_no_relative_allow() -> None:
+    assert export._config()["permission"]["external_directory"] == {"*": "deny"}
+
+
+@pytest.mark.parametrize(
+    "text", ["/home", "/HOME/", "/Users", "/home/ilia", "C:/Users", "c:/users", "//?/C:/Users/bob"]
+)
+def test_folder_of_homes_text_is_recognised(
+    text: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "users" / "me")
+    assert export._reaches_home(Path(text)) is True
+
+
+def test_parent_beside_the_runners_home_is_refused_without_existing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "users" / "me"
+    home.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    assert export._reaches_home(tmp_path / "users" / "other") is True
+    assert export._reaches_home(tmp_path / "projects") is False
+
+
+def test_a_home_that_cannot_be_determined_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom() -> Path:
+        raise RuntimeError("no home")
+
+    monkeypatch.setattr(Path, "home", boom)
+    with pytest.raises(ValueError, match="--siblings"):
+        export._reaches_home(tmp_path)

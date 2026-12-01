@@ -36,8 +36,7 @@
     },
     "edit": "allow",
     "external_directory": {
-      "*": "deny",
-      "../*": "allow"
+      "*": "deny"
     },
     "doom_loop": "deny",
     "question": "deny"

@@ -201,7 +201,7 @@ def _role_permission(
 
 
 def _config(siblings: str | None = None) -> dict[str, Any]:
-    external = {"*": "deny", "../*": "allow"}
+    external = {"*": "deny"}
     if siblings:
         external[siblings] = "allow"
         # last match wins: no sibling worktree is a dot entry (.ssh, .aws, .claude, ...)
@@ -221,26 +221,51 @@ def _config(siblings: str | None = None) -> dict[str, Any]:
     }
 
 
+HOME_FOLDERS = ("/home", "/users", "c:/users")
+
+
+def _text(path: Path) -> str:
+    """Path text for comparison: forward slashes, no extended-length prefix, lower case."""
+    return path.as_posix().removeprefix("//?/").rstrip("/").lower()
+
+
+def _same(a: Path, b: Path) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def _reaches_home(up: Path) -> bool:
-    """True for a root, or a folder that is or contains the home folder, in any spelling.
+    """True when ``up`` is a root, or is, holds or sits directly in a folder of homes.
 
     The home folder is checked both as written (agents use `$HOME` and `~` as they find them, and
     OpenCode matches path text without resolving links) and resolved, so a home that is itself a
-    junction or symlink does not leave the folder holding it unchecked.
+    junction or symlink does not leave the folder holding it unchecked. A folder of homes is
+    `/home`, `/Users`, `C:/Users` (any spelling) or the parent of the runner's home. The checks on
+    path text need nothing to exist. A link to the home inside ``up`` counts as the home.
     """
-    raw = Path.home()
+    try:
+        raw = Path.home()
+    except RuntimeError:
+        raise ValueError(
+            "--siblings is refused: the runner's home folder cannot be determined"
+        ) from None
     homes = {raw.absolute(), raw.resolve()}
     if up == up.parent or any(h.is_relative_to(up) for h in homes):
         return True
+    folders = set(HOME_FOLDERS) | {_text(h.parent) for h in homes if h != h.parent}
+    here = _text(up)
+    if any(here == f or f.startswith(here + "/") or here.rpartition("/")[0] == f for f in folders):
+        return True
     if not up.exists():
         return False
-    for a in {a for h in homes for a in (h, *h.parents)}:
-        try:
-            if os.path.samefile(up, a):
-                return True
-        except OSError:
-            continue
-    return False
+    if any(_same(up, a) for a in {a for h in homes for a in (h, *h.parents)}):
+        return True
+    try:
+        return any(_same(child, h) for child in up.iterdir() for h in homes)
+    except OSError:
+        return False
 
 
 def build(plugin: Path, target: Path | None = None, siblings: bool = False) -> dict[str, str]:
@@ -256,8 +281,8 @@ def build(plugin: Path, target: Path | None = None, siblings: bool = False) -> d
         up = target.resolve().parent
         if _reaches_home(up):
             raise ValueError(
-                f"--siblings is refused: {up.as_posix()} contains the home folder or is a root, "
-                "so the sibling allow would reach the home folder"
+                f"--siblings is refused: {up.as_posix()} is a root, a folder of homes, or holds "
+                "or sits directly in one, so the sibling allow would reach a home folder"
             )
         parent = f"{up.as_posix().rstrip('/')}/*"
     for src in sorted((plugin / "agents").glob("*.md")):
