@@ -941,7 +941,13 @@ function renderFeeds(names) {
     lane.appendChild(el("h3", laneHead(d) || "unknown runner", "live-lane-head"));
     lane.appendChild(el("div", runnerText(d.runner || {}) + liveAgeText(d), "live-runner"));
     arr(d.issues).filter(function (i) { return i && Number(i.issue) > 0; }).forEach(function (i) {
-      lane.appendChild(el("div", laneLabel(S(i.repo), i.issue) + " " + S(i.title) + (S(i.station) ? " (" + S(i.station) + ")" : ""), "live-issue"));
+      var other = S(i.repo) && canonRepo(S(i.repo)) !== selRepo;   // an issue of another repository keeps its short name
+      lane.appendChild(el("div", (other ? shortRepo(i.repo) + "#" + i.issue : laneLabel(S(i.repo), i.issue)) + " " + S(i.title) + (S(i.station) ? " (" + S(i.station) + ")" : ""), "live-issue"));
+    });
+    arr(d.agents).forEach(function (a) {
+      if (!a || typeof a !== "object") return;
+      var subs = arr(a.substeps), last = subs[subs.length - 1] || {};
+      lane.appendChild(el("div", S(a.role) + (S(last.substep) ? " · " + S(last.substep) : "") + (S(a.state) ? " (" + S(a.state) + ")" : ""), "live-agent"));
     });
     box.appendChild(lane);
   });
@@ -951,7 +957,10 @@ function pollFeeds() {
   if (feedPending || document.hidden) return;
   feedPending = true;
   getJson("feeds.json")
-    .then(feedNames)
+    .then(function (list) {
+      if (list === undefined) return Object.keys(feedLast);   // a failed fetch keeps the last good names
+      return feedNames(list);
+    })
     .then(function (names) {
       return Promise.all(names.map(function (n) {
         return getJson(n).then(function (d) {
