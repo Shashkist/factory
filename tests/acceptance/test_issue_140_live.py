@@ -33,6 +33,7 @@ import shutil
 import socket
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -420,8 +421,19 @@ def evil_page(tmp_path: Path) -> dict:
 def test_c4_html_in_a_feed_injects_no_element(tmp_path):
     s = evil_page(tmp_path)
     assert "TITLEMARK" in page_text(s), "premise: the feed was rendered"
-    tags = {n["t"] for n in walk(s["page"])}
-    assert not tags & {"img", "script", "iframe", "object", "embed", "svg"}, tags
+    # the page always holds its own <script> and the sparkline <svg>, so compare with a plain feed in the same place
+    plain_dir = tmp_path / "plain"
+    plain_dir.mkdir()
+    plain = one_step(plain_dir, LAPTOP, {"feeds.json": ["live-vps.json"], "live-vps.json": feed("opencode", "vps-1", "TITLEMARK", 7)})
+    assert "TITLEMARK" in page_text(plain), "premise: the plain feed was rendered"
+    risky = {"img", "script", "iframe", "object", "embed", "svg"}
+
+    def counts(state):
+        return Counter(n["t"] for n in walk(state["page"]) if n["t"] in risky)
+
+    evil_counts, plain_counts = counts(s), counts(plain)
+    assert set(evil_counts) <= set(plain_counts), f"an element came from a feed: {dict(evil_counts)} vs plain {dict(plain_counts)}"
+    assert all(evil_counts[t] <= plain_counts[t] for t in evil_counts), f"more elements than with a plain feed: {dict(evil_counts)} vs {dict(plain_counts)}"
     assert not [n for n in walk(s["page"]) if any(k.lower().startswith("on") for k in n["a"])], "an on* attribute came from a feed"
     assert s["innerHTML"] == [], f"innerHTML-style insertion used: {s['innerHTML']}"
     assert s["pwned"] is None
