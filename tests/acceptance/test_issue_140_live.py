@@ -479,3 +479,76 @@ def test_c4_the_owner_step_is_written_down_without_a_secret():
     owner = (ROOT / "docs" / "factory" / "OWNER.md").read_text(encoding="utf-8")
     assert "feeds.json" in owner and re.search(r"live-<?[\w-]*>?\.json", owner), (
         "OWNER.md names no step for the second runner's key and feeds.json (D79 items 2 and 5)")
+
+
+# ---------------------------------------------------------------------------------------------------------
+# review round 1 of PR #211: a feed's lane shows its agents; the second key is as safe as the first
+# ---------------------------------------------------------------------------------------------------------
+
+AGENT_ROLE = "rolemark-reviewer"
+AGENT_STEP = "stepmark-latest"
+AGENT_EARLY = "stepmark-early"
+
+
+def agent_feed(role: str = AGENT_ROLE, early: str = AGENT_EARLY, latest: str = AGENT_STEP, issue: int = 7) -> dict:
+    d = feed("opencode", "vps-1", "VPSMARK one", issue)
+    d["agents"] = [{
+        "id": "agentid-9", "role": role, "issue": issue, "repo": "", "station": "build", "state": "busy",
+        "started": "2026-11-24T11:50:00+00:00", "last": "2026-11-24T11:59:20+00:00",
+        "substeps": [
+            {"station": "build", "substep": early, "status": "done", "issue": issue, "repo": "",
+             "started": "2026-11-24T11:50:00+00:00", "at": "2026-11-24T11:55:00+00:00", "detail": ""},
+            {"station": "build", "substep": latest, "status": "start", "issue": issue, "repo": "",
+             "started": "2026-11-24T11:58:00+00:00", "at": "2026-11-24T11:59:20+00:00", "detail": ""},
+        ],
+    }]
+    return d
+
+
+def test_c4_a_feed_lane_shows_its_agent_and_its_latest_sub_step(tmp_path):
+    files = {"feeds.json": ["live-vps.json"], "live-vps.json": agent_feed()}
+    s = one_step(tmp_path, LAPTOP, files)
+    t = page_text(s)
+    assert AGENT_ROLE in t and AGENT_STEP in t, "the feed's agent and its latest sub-step are not on the page"
+    for mark in (AGENT_ROLE, AGENT_STEP):
+        assert lane_holding(s, "opencode @ vps-1", "VPSMARK", ("LAPTOPMARK",)) and any(
+            "opencode @ vps-1" in text(n) and "VPSMARK" in text(n) and mark in text(n) and "LAPTOPMARK" not in text(n)
+            for n in walk(s["page"])), f"{mark} is not inside the feed's own lane"
+
+
+def test_c4_a_feed_agent_does_not_leak_into_the_laptop_lane(tmp_path):
+    files = {"feeds.json": ["live-vps.json"], "live-vps.json": agent_feed()}
+    s = one_step(tmp_path, LAPTOP, files)
+    lanes = [n for n in walk(s["page"]) if "claude @ laptop-1" in text(n) and "LAPTOPMARK" in text(n) and "opencode @ vps-1" not in text(n)]
+    assert lanes, "the laptop's lane was not found on its own (without the feed's head)"
+    assert not any(AGENT_ROLE in text(n) or AGENT_STEP in text(n) for n in lanes), "the feed's agent shows in the laptop's lane"
+
+
+def test_c4_html_in_a_feed_agent_shows_as_text(tmp_path):
+    role, step = '<img src=x onerror="pwned=4">', "<b onclick=pwned=5>STEPEVIL</b>"
+    files = {"feeds.json": ["live-vps.json"], "live-vps.json": agent_feed(role=role, latest=step)}
+    s = one_step(tmp_path, LAPTOP, files)
+    t = page_text(s)
+    assert role in t and step in t, "the agent's role and sub-step are shown as their literal text"
+    assert not [n for n in walk(s["page"]) if n["t"] == "img" or any(k.lower().startswith("on") for k in n["a"])]
+    assert s["innerHTML"] == [] and s["pwned"] is None
+
+
+def owner_o3() -> str:
+    owner = (ROOT / "docs" / "factory" / "OWNER.md").read_text(encoding="utf-8")
+    m = re.search(r"\*\*O3\b.*?(?=^- \[[ x]\] \*\*O\d|^## |\Z)", owner, re.S | re.M)
+    assert m, "OWNER.md has no O3 item"
+    return m.group(0)
+
+
+def test_c4_the_o3_key_command_caps_the_bytes_and_renames_onto_the_feed_file():
+    o3 = owner_o3()
+    cmds = [ln for ln in o3.splitlines() if "command=" in ln]
+    assert cmds, "O3 gives no forced command line"
+    cmd = cmds[0]
+    assert "restrict" in cmd, "the key line is not restricted"
+    assert "head -c 262144" in cmd, f"the forced command does not cap the bytes: {cmd}"
+    assert re.search(r"\.tmp\b", cmd), f"the forced command does not write to a .tmp first: {cmd}"
+    assert "mv -f" in cmd, f"the forced command does not rename the .tmp into place: {cmd}"
+    assert re.search(r"mv -f\s+\S*\.tmp\S*\s+\S*live-<name>\.json", cmd), f"the rename does not end on live-<name>.json: {cmd}"
+    assert not re.search(r"cat\s*>\s*\S*live-<name>\.json", cmd), f"the command writes the feed file directly: {cmd}"
