@@ -333,6 +333,16 @@ Options: `--pin` (the full 40-character commit SHA of the reusable workflows; de
 factory-tools setup ../my-repo --pin 29a613e65389cbee2dc646cec25e71863d00064c --pin-tag v0.2.0
 ```
 
+## `factory-tools export`
+
+Write the methodology in another agent's formats, from the plugin only (`plugin/` under the current directory), so the two cannot drift.
+
+```
+factory-tools export --agent opencode --out DIR [--check]
+```
+
+`--agent opencode` (the only value) writes under `DIR` (required, so nothing lands in the repository root by default): `AGENTS.md`, `opencode.json` (instructions and permissions), `.opencode/skills/<name>/SKILL.md`, `.opencode/agents/<role>.md` (the plugin roles as subagents, plus the primary `manager`), `.opencode/commands/factory-run.md` and `factory-setup.md`, and `.opencode/FACTORY-GUARD.md`, which lists the guard rules OpenCode cannot enforce and the plugin fields it does not carry over. The exam globs come from the profile key `exam` (else the defaults); edit rights follow each role's `tools` and `disallowedTools`. Output is deterministic. `--check` writes nothing and exits 1 naming each stale, missing or extra file (under the generated trees) by its path under `DIR`; a write removes the extra files. The committed copy is `plugin/opencode/`; regenerate it with `factory-tools export --agent opencode --out plugin/opencode` after a change in `plugin/`.
+
 ## `factory-tools pick`
 
 What to claim next. Prints the ready issues of every repository, best first. Read-only (`gh issue list` and `gh issue view`, each with `-R`). A new claim is the first line; the state file's "next" items never override it.
