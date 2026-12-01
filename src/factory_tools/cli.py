@@ -128,6 +128,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="the decision log whose D-entries decide review rounds past the limit, D36 "
         "(default: %(default)s; a missing file has no entries)",
     )
+    mg.add_argument(
+        "--profile",
+        metavar="PATH",
+        help="the project profile whose heavy_check and changes_check keys hold a workflow "
+        f"change without its heavy check (default: {merge_gate.PROFILE} in the working "
+        "directory; a missing default file means no rule)",
+    )
     mg.set_defaults(func=merge_gate.run_command)
     return parser
 

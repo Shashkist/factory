@@ -8,11 +8,13 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Hashable
+from pathlib import Path
 from typing import Any
 
 import yaml
 
 from factory_tools import claims
+from factory_tools import profile as profile_mod
 from factory_tools.ci.exam_integrity import _globs, _is_ci_surface, _is_code, _is_exam
 
 MAX_REVIEW_ROUNDS = 2
@@ -27,6 +29,8 @@ VERDICT = re.compile(r"^Review round (\d+): (APPROVE|CHANGES) at ([0-9a-fA-F]{7,
 DECIDES = re.compile(r"^Decides: #(\d+) round (\d+)(?:[ .].*)?$")
 D_HEADING = re.compile(r"^## D(\d+)\b")
 DECISIONS = "docs/factory/DECISIONS.md"
+PROFILE = ".factory/factory.yaml"
+WORKFLOWS_DIR = ".github/workflows/"
 CLOSES = re.compile(r"^\s*closes\s+#(\d+)\s*$", re.IGNORECASE | re.MULTILINE)
 
 
@@ -53,6 +57,45 @@ def _check_reasons(checks: list[dict[str, Any]], exam_gate: str = EXAM_GATE) -> 
     if not any((c.get("name") or c.get("context")) == exam_gate for c in checks):
         reasons.append(f"{exam_gate} has not run")
     return reasons
+
+
+def _check_state(c: dict[str, Any]) -> str:
+    return (c.get("conclusion") or c.get("state") or "").upper()
+
+
+def _heavy_reasons(
+    checks: list[dict[str, Any]], names: list[str], heavy: str, changes: str | None
+) -> list[str]:
+    """The heavy check must have run on a workflow change (every leg SUCCESS); a SKIPPED one is
+    believed without a workflow change only when the path-filter check concluded SUCCESS."""
+    legs = [
+        c for c in checks
+        if (n := c.get("name") or c.get("context") or "") == heavy or n.startswith(heavy + " (")
+    ]
+    if any(n.startswith(WORKFLOWS_DIR) for n in names):
+        if not legs or any(_check_state(c) != "SUCCESS" for c in legs):
+            return [f"a workflow changed and the {heavy} check did not conclude success"]
+        return []
+    if any(_check_state(c) == "SKIPPED" for c in legs) and not any(
+        (c.get("name") or c.get("context")) == changes and _check_state(c) == "SUCCESS"
+        for c in checks
+    ):
+        return [f"{heavy} was skipped and {changes or 'no path-filter check'} did not succeed"]
+    return []
+
+
+def _profile_keys(path: str | None) -> tuple[str | None, str | None, list[str]]:
+    """The heavy_check and changes_check keys, and a HOLD reason when the profile is broken.
+
+    No `--profile` and no default file means no rule.
+    """
+    if path is None and not Path(PROFILE).is_file():
+        return None, None, []
+    prof, problems = profile_mod.load_profile(path or PROFILE)
+    if prof is None:
+        why = problems[0].message if problems else "invalid"
+        return None, None, [f"the profile cannot be used: {why}"]
+    return prof.heavy_check, prof.changes_check, []
 
 
 class _NotPlain:
@@ -475,6 +518,7 @@ def _commit_reasons(
     repo: str | None,
     exam_paths: list[str] | None = None,
     ci_paths: list[str] | None = None,
+    seen: list[str] | None = None,
 ) -> list[str]:
     """Exam-with-code mixing per commit, CI rounds, and (with globs given) exam with CI surface."""
     reasons = []
@@ -492,6 +536,8 @@ def _commit_reasons(
             reasons.append(f"commit {oid[:7]} changes tests/acceptance together with code")
         if not (names and all(_is_exam(n, exam_paths) for n in names)):
             ci_rounds += 1
+    if seen is not None:
+        seen += all_names
     if ci_rounds > MAX_CI_ROUNDS:
         reasons.append(f"ci round {ci_rounds} is over the limit of {MAX_CI_ROUNDS}")
     if (
@@ -534,6 +580,7 @@ def decide(
     ci_paths: list[str] | None = None,
     decisions: str = DECISIONS,
     notes: list[str] | None = None,
+    profile: str | None = None,
 ) -> list[str]:
     """The HOLD reasons for a pull request; empty means MERGE.
 
@@ -599,7 +646,12 @@ def decide(
                 for n, ks in sorted(by_entry.items())
             ]
 
-    reasons += _commit_reasons(pr, run, repo, exam_paths, ci_paths)
+    names: list[str] = []
+    reasons += _commit_reasons(pr, run, repo, exam_paths, ci_paths, names)
+    heavy, changes, broken = _profile_keys(profile)
+    reasons += broken
+    if heavy:
+        reasons += _heavy_reasons(checks, names, heavy, changes)
     return reasons + _claim_reasons(pr, session, gh)
 
 
@@ -612,6 +664,7 @@ def run_command(args: Any) -> int:
         ci_paths=_globs(args.ci_paths),
         decisions=args.decisions,
         notes=notes,
+        profile=args.profile,
     )
     for r in reasons:
         print("HOLD: " + r)
