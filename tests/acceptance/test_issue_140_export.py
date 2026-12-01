@@ -7,7 +7,7 @@ Contract chosen for the tests (run as `python -m factory_tools export ...`):
             holds exactly what an export would write, else non-zero with every stale or missing
             file named (its path relative to DIR) on stdout or stderr.
   files     AGENTS.md, opencode.json, .opencode/skills/<name>/SKILL.md (one per plugin skill),
-            .opencode/agents/<role>.md (four plugin roles plus `manager`),
+            .opencode/agents/<role>.md (five plugin roles plus `manager`; #170 added retro),
             .opencode/commands/factory-run.md and factory-setup.md, .opencode/FACTORY-GUARD.md.
   bodies    a generated skill or agent file contains the plugin file's body (the text after its
             frontmatter) verbatim; an agent keeps the plugin description.
@@ -45,7 +45,7 @@ import yaml
 from helpers import ROOT, env
 
 PLUGIN = ROOT / "plugin"
-ROLES = ["exam-writer", "implementer", "researcher", "reviewer"]
+ROLES = ["exam-writer", "implementer", "researcher", "retro", "reviewer"]
 AGENTS = [*ROLES, "manager"]
 SKILLS = sorted(p.parent.name for p in (PLUGIN / "skills").glob("*/SKILL.md"))
 

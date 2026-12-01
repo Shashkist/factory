@@ -148,8 +148,8 @@ def test_skill_frontmatter_has_name_factory_and_a_description() -> None:
     assert isinstance(fm.get("description"), str) and fm["description"].strip()
 
 
-@pytest.mark.parametrize("name", ["exam-writer", "implementer", "reviewer", "researcher"])
-def test_the_four_agents_still_validate(name: str) -> None:
+@pytest.mark.parametrize("name", ["exam-writer", "implementer", "reviewer", "researcher", "retro"])
+def test_the_five_agents_still_validate(name: str) -> None:
     assert SKILL.is_file()
     assert frontmatter(name).get("name") == name
 
