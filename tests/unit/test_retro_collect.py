@@ -1,0 +1,92 @@
+import json
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from factory_tools import profile, retro
+from factory_tools import retro_collect as rc
+
+
+def test_scrub_hides_tokens_and_emails_but_not_plain_words() -> None:
+    text = "risk-assessment ghp_" + "a1B2c3D4e5F6 sk-" + "abcdef123456 a.b@example.com"
+    assert rc.scrub(text) == "risk-assessment [redacted] [redacted] [redacted]"
+
+
+def test_window_is_whole_days_in_utc() -> None:
+    w = rc.Window(date(2026, 11, 20), date(2026, 11, 21))
+    assert w.has("2026-11-20T00:00:00Z") and w.has("2026-11-21T23:59:59+00:00")
+    assert not w.has("2026-11-19T23:59:59Z") and not w.has("2026-11-22T00:00:00Z")
+    assert not w.has("2026-11-20T01:00:00+02:00") and not w.has(None)
+
+
+def test_stats_of_nothing_are_null() -> None:
+    assert rc._stats([]) == {"count": 0, "median": None, "worst": None}
+    assert rc._stats([1, 2, 3, 10])["median"] == 2.5
+
+
+def test_flakes_need_a_green_run_after_a_red_one_of_the_same_workflow_and_sha() -> None:
+    def r(wf: str, sha: str, c: str, at: str) -> dict[str, str]:
+        return {"workflowName": wf, "headSha": sha, "conclusion": c, "createdAt": at}
+
+    runs = [
+        r("CI", "a", "failure", "2026-11-25T10:00:00Z"),
+        r("CI", "a", "success", "2026-11-25T11:00:00Z"),
+        r("CI", "b", "success", "2026-11-25T10:00:00Z"),
+        r("CI", "b", "failure", "2026-11-25T11:00:00Z"),
+        r("CI", "c", "failure", "2026-11-25T10:00:00Z"),
+        r("Deploy", "c", "success", "2026-11-25T11:00:00Z"),
+    ]
+    assert rc._flakes(runs) == 1
+
+
+def test_decisions_and_owner_diffs() -> None:
+    then = "## D1 x\n**D1 amendment 1.** a\n- [ ] **O1 a\n"
+    now = then + "## D2 y\n**D1 amendment 2.** b\nReverts: D1\n- [x] **O2 b\n"
+    now = now.replace("- [ ] **O1", "- [x] **O1")
+    assert rc._decisions(now, then) == {"new_entries": 1, "amendments": 1, "reverts": 1}
+    assert rc._owner(now, then) == {"added": 1, "ticked": 2}
+
+
+def test_lookup_and_flatten_use_dotted_numbers_only() -> None:
+    facts = {"a": {"b": 3, "c": True, "d": None}, "e": "x"}
+    assert rc._lookup(facts, "a.b") == 3
+    assert rc._lookup(facts, "a.c") is None and rc._lookup(facts, "a.z.q") is None
+    assert rc._flatten(facts) == [("a.b", 3)]
+
+
+def test_gh_joins_pages_and_fails_as_no_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Done:
+        def __init__(self, code: int, out: str) -> None:
+            self.returncode, self.stdout, self.stderr = code, out, "boom"
+
+    monkeypatch.setattr(rc.subprocess, "run", lambda *a, **k: Done(0, "[1,2]\n[3]"))
+    assert rc._gh("api", "x") == [1, 2, 3]
+    monkeypatch.setattr(rc.subprocess, "run", lambda *a, **k: Done(1, ""))
+    with pytest.raises(retro.NoVerdict):
+        rc._gh("api", "x")
+
+
+def test_since_last_reads_the_newest_complete_report(tmp_path: Path) -> None:
+    folder = tmp_path / "docs" / "factory" / "retros"
+    folder.mkdir(parents=True)
+    (folder / "2026-11-10.md").write_text("status: complete\n", encoding="utf-8")
+    (folder / "2026-11-20.md").write_text("status: complete\n", encoding="utf-8")
+    (folder / "2026-11-30.md").write_text("status: unfinished\n", encoding="utf-8")
+    prof = profile.ShippingProfile(
+        methodology="0.1", owner_files=profile.OwnerFiles(decisions="docs/factory/DECISIONS.md")
+    )
+    assert rc.since_last(tmp_path, prof) == date(2026, 11, 20)
+    for f in folder.glob("*.md"):
+        f.unlink()
+    with pytest.raises(retro.NoVerdict):
+        rc.since_last(tmp_path, prof)
+
+
+def test_render_is_stable_and_scrubbed() -> None:
+    facts: dict[str, Any] = {"repo": "o/r", "n": 2, "x": {"v": 1.5, "name": "a@b.co"}}
+    text, md = rc.render(facts)
+    assert text == rc.render(facts)[0] and text.endswith("}\n")
+    assert json.loads(text)["x"]["name"] == "[redacted]"
+    assert "| n | 2 |" in md and "| x.v | 1.5 |" in md
