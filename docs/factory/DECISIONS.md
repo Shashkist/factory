@@ -878,3 +878,14 @@ in force · factory · 2026-12-01 · revertible
 **Alternatives.** Regenerate the OpenCode copy with the profile's globs in #186 (the permission cases still expect the judge's defaults, so it would loosen #140's exam); deepen the CI checkout (a test environment detail, and a client's CI would still be shallow).
 **Revert.** Drop the dependency; #186 then merges with a regenerated export once the #140 exam is amended.
 **Amendment 1 (2026-12-01, #196 round 1).** Item 2's rule must fail closed: an unknown pin with no tag comment counted as not holding #161. The `-2` exam lists the known pre-#161 release SHAs (v0.1.0 `95753bb`, v0.2.0 `29a613e`) as not holding; any other pin holds unless its `# vX.Y.Z` comment is older than v0.3.0; no git lookups. The code commit also takes the round 1 non-blocking items: verify runs `uv run pytest tests/unit -q` and CI's acceptance command once (CLAUDE.md line to match), and the exam globs skip `tests/unit/` (no `**/conftest.py`). `ci.yml` passes no `exam-paths`, so the judge in CI keeps its defaults; the profile's globs feed `--bootstrap`, the export, `methodology render` and connect-repo only.
+
+## D75 · Until #188, a `Part of #n` PR merges when the gate's only reason is the missing `Closes #n` line
+in force · factory · 2026-12-01 · revertible
+
+**Context.** D66 and D73 ship #140 and #167 as several `Part of #n` PRs. `factory-tools merge-gate` holds any PR without `Closes #n` (gap #188). D69 amendment 1 and D71 judged such PRs with Learning Factory's `scripts/merge_gate.py`, which Learning Factory #804 (its #739) deleted.
+**Decision.** Until #188 ships, a `Part of #n` PR merges when `factory-tools merge-gate <pr> --repo Shashkist/factory --session <you>` prints exactly one reason, `PR body has no \`Closes #n\` for the issue it ships`. The gate collects every reason (checks, exam integrity, rounds, verdicts at the head, `Decides:` entries), so the others are judged as usual. The one check the missing line skips, that the session holds the claim on #n, is done by hand with `factory-tools status --repo Shashkist/factory` and named in the merge comment. Applies first to #195 (#167 PR 1) and #197 (#140 step 3).
+**Why.** The replacement gate already judges everything else, and keeping the old script alive only for this would bring back retired code.
+**Alternatives.** Restore the old script from history for each merge; write `Closes` and reopen the issue after every step merge (noisy, and it closes the issue between steps).
+**Revert.** Delete this entry once #188 merges; the gate then accepts a line-anchored `Part of #n`.
+Decides: #195 merge
+Decides: #197 merge
