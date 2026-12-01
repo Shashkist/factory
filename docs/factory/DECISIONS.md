@@ -1013,6 +1013,6 @@ in force · factory · 2026-12-01 · revertible
 **Decision.**
 1. `render_source()` adds `repo` only when `FACTORY_RUNNER_REPO` is set to a valid `owner/name` (the same character rule as the other source values, one `/`); otherwise `source` stays `{agent, host}`, so every older exam keeps its exact shape. The schema stays 1; no new top-level key; issue and event `repo` values stay as they are.
 2. The page labels a feed issue with `repo: ""` by the feed's `source.repo` when it is a valid `owner/name`, else as before (the page's first repository). Junk values change nothing.
-3. A runner that publishes a second lane sets `FACTORY_RUNNER_REPO` next to `FACTORY_RUNNER_AGENT` and `FACTORY_RUNNER_HOST` (the runner install for OpenCode writes it where it writes the other two; `docs/tools.md` says so).
+3. A runner that publishes a second lane sets `FACTORY_RUNNER_REPO` next to `FACTORY_RUNNER_AGENT` and `FACTORY_RUNNER_HOST` in its environment (`docs/tools.md` says so). No kit code writes the other two today, so the owner sets all three for trial (a); the runner install writing them is left to #140.
 **Alternatives.** Fill each default-repository issue's `repo` in the renderer (contradicts the #13 exam's `repo: ""`); a new top-level key (contradicts the ported key whitelist); derive the repository from `git remote` at render time (a hidden input that changes the view of every older test world).
 **Revert.** Drop `repo` from `render_source()` and the `source.repo` read in `app.js`; the exam's criterion 2 red case goes back to red.
