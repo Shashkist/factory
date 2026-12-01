@@ -923,6 +923,9 @@ in force · factory · 2026-12-01 · revertible
 **Revert.** Drop `--siblings` and the profile lookup; move the #140 case's profile back.
 Decides: #193 exam
 
+**Amendment 1 (2026-12-01, #202 review round 1).** Item 1 gains two guards: right after the sibling allow, the export writes `"<parent>/.*": "deny"` (no sibling worktree is a dot entry, and the home folder's `.ssh`, `.aws`, `.config`, `.claude` live there), and `--siblings` is refused with exit 2, nothing written, when the resolved parent is the user's home folder or a filesystem root. Also in this PR: with a profile, the judge's start hooks and pytest config rules stay in force (as `exam_integrity.py` applies them), a profile whose top level is not a mapping is an `export:` error with exit 2, and profile globs are normalised the way the judge does (`specs/` means `specs/**`, `./` dropped). Nested `*/tests/unit/` pytest config, LF's character-class profile and the dead `project(exam=...)` helper go to a follow-up issue (they need an exam change or an LF profile change).
+Decides: #202 round 1
+
 ## D78 · #187: three older exam cases follow the new base-ref and setup-note rules; one PR, exam first
 in force · factory · 2026-12-01 · revertible
 
@@ -936,5 +939,3 @@ in force · factory · 2026-12-01 · revertible
 **Alternatives.** Validate with `git check-ref-format "refs/heads/$BASE_REF"` to keep #5 untouched (accepts `HEAD`, and the #187 exam and criterion name `--branch`); two PRs code-first (red on the older exams).
 **Revert.** Revert the exam correction commit together with the #187 code.
 Decides: #187 sequencing
-
-**Amendment 1 (2026-12-01, #202 review round 1).** Item 1 gains two guards: right after the sibling allow, the export writes `"<parent>/.*": "deny"` (no sibling worktree is a dot entry, and the home folder's `.ssh`, `.aws`, `.config`, `.claude` live there), and `--siblings` is refused with exit 2, nothing written, when the resolved parent is the user's home folder or a filesystem root. Also in this PR: with a profile, the judge's start hooks and pytest config rules stay in force (as `exam_integrity.py` applies them), a profile whose top level is not a mapping is an `export:` error with exit 2, and profile globs are normalised the way the judge does (`specs/` means `specs/**`, `./` dropped). Nested `*/tests/unit/` pytest config, LF's character-class profile and the dead `project(exam=...)` helper go to a follow-up issue (they need an exam change or an LF profile change).
