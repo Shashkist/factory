@@ -16,11 +16,31 @@ strings naming a check:
 
 `heavy_check` absent (or no profile file at all) means no rule: the gate behaves as before.
 
-The gate reads the profile from `--profile PATH` (default `.factory/factory.yaml` in the working
-directory), the same flag `factory-tools profile render` has. A missing default file is "no
-rule". A profile that cannot be read as valid YAML, or whose key is not a non-empty string,
-holds the PR with a HOLD line that mentions the profile (fail closed: a broken rule must not
-turn into no rule). `factory-tools profile check` accepts both keys and rejects a non-string.
+Where the gate reads the profile (decision D83)
+-----------------------------------------------
+Without `--profile`, `factory-tools merge-gate <pr> --repo <owner/name>` reads the profile of the
+repository named by `--repo` at the PR's BASE branch, never the working directory's
+`.factory/factory.yaml` and never the PR's head. The base branch is the PR's `baseRefName`
+(`gh pr view --json baseRefName`); the call is exactly
+
+    gh api repos/<owner/name>/contents/.factory/factory.yaml?ref=<baseRefName>
+
+and answers GitHub's contents JSON: {"type": "file", "encoding": "base64", "content": "<base64,
+may contain newlines>"}. (Without `--repo` the repository is the one the gate already reads the
+PR from.)
+  * Not found (gh exits non-zero with `HTTP 404` / `Not Found` on stderr) means no profile, so no
+    rule: the gate behaves as before.
+  * Any other failure holds the PR with a HOLD line that mentions the profile (fail closed): another
+    non-zero gh exit, JSON that is not a file, content that is not decodable base64 (or not
+    text), YAML that is broken, a profile that is invalid, a key that is not a non-empty string.
+  * `--profile PATH` still wins: that file is read and the contents call is not needed. A
+    `--profile` naming a missing or broken file holds (mentions the profile). `factory-tools
+    profile render` has the same flag.
+  * The working directory's profile is ignored without `--profile`.
+  * The PR cannot drop its own rule: only the base ref is asked, never the head ref.
+  * Per repository (ported from 645): `--repo OTHER` reads OTHER's profile, not the default
+    repository's.
+`factory-tools profile check` accepts both keys and rejects a non-string.
 
 With `heavy_check` set:
   * a PR that changes any file under `.github/workflows/` (either side of a rename, in any
@@ -49,6 +69,7 @@ from merge_gate_world import (
     CODE_FILE,
     EXAM_FILE,
     HEAD,
+    HERE,
     OTHER,
     Gate,
     check,
@@ -75,12 +96,22 @@ def make(tmp_path):
         gh = Gate(tmp_path, statusCheckRollup=[check("unit"), check("exam-integrity"), *extra],
                   **over)
         if profile is not None:
-            target = tmp_path / "work" / PROFILE_REL
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text("methodology: '0.1'\n" + profile, encoding="utf-8")
+            gh.serve_profile("methodology: '0.1'\n" + profile)
         return gh
 
     return build
+
+
+def in_workdir(tmp_path, text):
+    """A profile file in the gate's working directory (which the gate must ignore)."""
+    target = tmp_path / "work" / PROFILE_REL
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("methodology: '0.1'\n" + text, encoding="utf-8")
+
+
+def profile_calls(gh):
+    """The gh arguments of every contents call for the profile, in order."""
+    return [a for call in gh.calls() for a in call if "/contents/.factory/factory.yaml" in a]
 
 
 def named(lines, word):
@@ -103,7 +134,7 @@ def test_workflow_change_without_the_key_merges_without_a_heavy_check(make):
     assert gh.run() == (0, ["MERGE"])
 
 
-def test_workflow_change_without_any_profile_file_merges(make):
+def test_workflow_change_without_any_remote_profile_merges(make):
     gh = make(profile=None)
     commits(gh, [EXAM_FILE], [CODE_FILE, CI_YML])
     assert gh.run() == (0, ["MERGE"])
@@ -133,12 +164,231 @@ def test_key_set_in_the_given_profile_holds_for_the_other_repository(make, tmp_p
     assert code == 1 and named(lines, "docker"), lines
 
 
-def test_profile_flag_wins_over_the_default_file(make, tmp_path):
+def test_profile_flag_wins_over_the_remote_profile(make, tmp_path):
     gh = make(profile=KEYS)
     commits(gh, [CI_YML])
     plain = tmp_path / "plain.yaml"
     plain.write_text("methodology: '0.1'\n", encoding="utf-8")
     assert gh.run("--profile", str(plain)) == (0, ["MERGE"])
+
+
+# ---- D83: where the profile comes from ------------------------------------------------------
+
+BASE = "release-1.2"
+HEAD_REF = "f/5-x"
+LONG_KEYS = "# " + "a long comment line to make the base64 wrap\n" * 6 + KEYS
+
+
+def test_the_profile_is_read_by_one_contents_call_at_the_base_branch_of_repo(make):
+    gh = make(baseRefName=BASE, headRefName=HEAD_REF)
+    commits(gh, [CI_YML])
+    code, lines = gh.run("--repo", HERE)
+    assert code == 1 and named(lines, "docker"), lines
+    want = "repos/" + HERE + "/contents/.factory/factory.yaml?ref=" + BASE
+    assert want in profile_calls(gh), gh.calls()
+
+
+def test_a_long_remote_profile_with_wrapped_base64_is_read(make):
+    gh = make(profile=LONG_KEYS)
+    commits(gh, [CI_YML])
+    code, lines = gh.run("--repo", HERE)
+    assert code == 1 and named(lines, "docker"), lines
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"__error__": "gh: Not Found (HTTP 404)"},
+        {"__error__": "HTTP 404: Not Found (https://api.github.com/repos/o/r/contents/x)"},
+    ],
+)
+def test_a_profile_that_is_not_found_means_no_rule(make, answer):
+    gh = make(profile=None)
+    gh.serve_profile(answer)
+    commits(gh, [CI_YML])
+    assert gh.run("--repo", HERE) == (0, ["MERGE"])
+
+
+NOT_FILE = {"type": "file", "encoding": "base64"}
+BAD_ANSWERS = {
+    "server_error": {"__error__": "gh: HTTP 500: Server Error"},
+    "forbidden": {"__error__": "gh: HTTP 403: Resource not accessible", "__code__": 4},
+    "directory_listing": {"__json__": [{"type": "file", "name": "factory.yaml"}]},
+    "type_dir": {"__json__": {"type": "dir", "path": ".factory/factory.yaml"}},
+    "type_submodule": {"__json__": {"type": "submodule"}},
+    "base64_not_decodable": {"__json__": {**NOT_FILE, "content": "abcde"}},
+    "content_missing": {"__json__": NOT_FILE},
+    "content_not_text": {"__json__": {**NOT_FILE, "content": "//79"}},
+    "answer_is_not_json_object": {"__json__": "hello"},
+    "yaml_broken": "methodology: '0.1'\na: [b\n",
+    "not_a_mapping": "- a\n- b\n",
+    "key_a_list": "methodology: '0.1'\nheavy_check: [a, b]\n",
+    "key_empty": "methodology: '0.1'\nheavy_check: ''\n",
+    "key_a_number": "methodology: '0.1'\nheavy_check: 5\n",
+    "changes_key_a_list": "methodology: '0.1'\nheavy_check: docker\nchanges_check: [a]\n",
+}
+
+
+@pytest.mark.parametrize("bad", BAD_ANSWERS)
+def test_a_remote_profile_that_cannot_be_used_holds_mentioning_the_profile(make, bad):
+    gh = make(profile=None)
+    gh.serve_profile(BAD_ANSWERS[bad])
+    commits(gh, [CI_YML])
+    code, lines = gh.run("--repo", HERE)
+    assert code == 1 and "MERGE" not in lines, lines
+    assert [ln for ln in holds(lines) if "profile" in ln.lower()], lines
+
+
+def test_a_failing_profile_call_holds_even_without_a_workflow_change(make):
+    gh = make(profile=None)
+    gh.serve_profile({"__error__": "gh: HTTP 500: Server Error"})
+    code, lines = gh.run("--repo", HERE)
+    assert code == 1 and "MERGE" not in lines, lines
+    assert [ln for ln in holds(lines) if "profile" in ln.lower()], lines
+
+
+def test_a_profile_flag_naming_a_missing_file_holds_mentioning_the_profile(make, tmp_path):
+    gh = make(profile=None)
+    commits(gh, [CI_YML])
+    code, lines = gh.run("--profile", str(tmp_path / "nope.yaml"))
+    assert code == 1 and "MERGE" not in lines, lines
+    assert [ln for ln in holds(lines) if "profile" in ln.lower()], lines
+
+
+def test_a_profile_flag_naming_a_broken_file_holds_mentioning_the_profile(make, tmp_path):
+    gh = make(profile=KEYS)
+    commits(gh, [CI_YML])
+    broken = tmp_path / "broken.yaml"
+    broken.write_text("a: [b\n", encoding="utf-8")
+    code, lines = gh.run("--profile", str(broken))
+    assert code == 1 and "MERGE" not in lines, lines
+    assert [ln for ln in holds(lines) if "profile" in ln.lower()], lines
+
+
+def test_a_profile_flag_needs_no_remote_profile(make, tmp_path):
+    gh = make(profile=None)
+    commits(gh, [CI_YML])
+    keyed = tmp_path / "keyed.yaml"
+    keyed.write_text("methodology: '0.1'\n" + KEYS, encoding="utf-8")
+    code, lines = gh.run("--profile", str(keyed))
+    assert code == 1 and named(lines, "docker"), lines
+
+
+def test_a_profile_flag_wins_over_a_failing_remote_profile(make, tmp_path):
+    gh = make(profile=None)
+    gh.serve_profile({"__error__": "gh: HTTP 500: Server Error"})
+    commits(gh, [CI_YML])
+    plain = tmp_path / "plain.yaml"
+    plain.write_text("methodology: '0.1'\n", encoding="utf-8")
+    assert gh.run("--profile", str(plain)) == (0, ["MERGE"])
+
+
+def test_profile_flag_wins_over_the_working_directory_file(make, tmp_path):
+    gh = make(profile=None)
+    in_workdir(tmp_path, KEYS)
+    commits(gh, [CI_YML])
+    plain = tmp_path / "plain.yaml"
+    plain.write_text("methodology: '0.1'\n", encoding="utf-8")
+    assert gh.run("--profile", str(plain)) == (0, ["MERGE"])
+
+
+# the working directory's profile is ignored without --profile
+
+
+def test_a_keyed_working_directory_profile_is_ignored_without_the_flag(make, tmp_path):
+    gh = make(profile=None)
+    in_workdir(tmp_path, KEYS)
+    commits(gh, [CI_YML])
+    assert gh.run("--repo", HERE) == (0, ["MERGE"])
+
+
+def test_a_broken_working_directory_profile_is_ignored_without_the_flag(make, tmp_path):
+    gh = make(profile=None)
+    in_workdir(tmp_path, "a: [b\n")
+    commits(gh, [CI_YML])
+    assert gh.run("--repo", HERE) == (0, ["MERGE"])
+
+
+def test_an_unkeyed_working_directory_profile_does_not_drop_the_remote_rule(make, tmp_path):
+    gh = make(profile=KEYS)
+    in_workdir(tmp_path, "")
+    commits(gh, [CI_YML])
+    code, lines = gh.run("--repo", HERE)
+    assert code == 1 and named(lines, "docker"), lines
+
+
+def test_no_working_directory_profile_does_not_drop_the_remote_rule(make):
+    gh = make(profile=KEYS)
+    commits(gh, [CI_YML])
+    code, lines = gh.run("--repo", HERE)
+    assert code == 1 and named(lines, "docker"), lines
+
+
+# the PR's own head cannot drop the rule: the rule comes from the base ref only
+
+
+def test_a_pr_cannot_drop_the_rule_by_unkeying_the_profile_on_its_head(make):
+    gh = make(profile=None, baseRefName=BASE, headRefName=HEAD_REF)
+    gh.serve_profile("methodology: '0.1'\n" + KEYS, ref=BASE)
+    gh.serve_profile("methodology: '0.1'\n", ref=HEAD_REF)
+    commits(gh, [CI_YML])
+    code, lines = gh.run("--repo", HERE)
+    assert code == 1 and named(lines, "docker"), lines
+    asked = profile_calls(gh)
+    assert asked and all(a.endswith("?ref=" + BASE) for a in asked), asked
+    assert not [a for a in asked if HEAD_REF in a or "%2F" in a or HEAD in a], asked
+
+
+def test_a_pr_cannot_add_a_rule_on_its_head_either(make):
+    gh = make(profile=None, baseRefName=BASE, headRefName=HEAD_REF)
+    gh.serve_profile("methodology: '0.1'\n", ref=BASE)
+    gh.serve_profile("methodology: '0.1'\n" + KEYS, ref=HEAD_REF)
+    commits(gh, [CI_YML])
+    assert gh.run("--repo", HERE) == (0, ["MERGE"])
+
+
+def test_the_base_branch_comes_from_the_pr_not_from_main(make):
+    gh = make(profile=None, baseRefName=BASE)
+    gh.serve_profile("methodology: '0.1'\n" + KEYS, ref="main")
+    commits(gh, [CI_YML])
+    assert gh.run("--repo", HERE) == (0, ["MERGE"])
+    assert any(a.endswith("?ref=" + BASE) for a in profile_calls(gh)), gh.calls()
+
+
+# per repository (ported from 645): --repo OTHER reads OTHER's profile
+
+
+def test_repo_other_reads_the_profile_of_other_not_of_the_default_repository(make):
+    gh = make(profile=None)
+    gh.serve_profile("methodology: '0.1'\n" + KEYS, repo=OTHER)
+    gh.serve_profile("methodology: '0.1'\n", repo=HERE)
+    commits(gh, [CI_YML])
+    code, lines = gh.run("--repo", OTHER)
+    assert code == 1 and named(lines, "docker"), lines
+    assert "repos/" + OTHER + "/contents/.factory/factory.yaml?ref=main" in profile_calls(gh)
+
+
+def test_a_keyed_profile_of_repo_a_does_not_hold_a_pr_of_repo_b(make):
+    gh = make(profile=None)
+    gh.serve_profile("methodology: '0.1'\n" + KEYS, repo=HERE)
+    gh.serve_profile("methodology: '0.1'\n", repo=OTHER)
+    commits(gh, [CI_YML])
+    assert gh.run("--repo", OTHER) == (0, ["MERGE"])
+
+
+def test_a_keyed_profile_of_repo_a_does_not_hold_a_pr_of_repo_b_without_a_profile(make):
+    gh = make(profile=None)
+    gh.serve_profile("methodology: '0.1'\n" + KEYS, repo=HERE)
+    commits(gh, [CI_YML])
+    assert gh.run("--repo", OTHER) == (0, ["MERGE"])
+
+
+def test_repo_here_keeps_its_own_rule_when_the_other_has_none(make):
+    gh = make(profile=None)
+    gh.serve_profile("methodology: '0.1'\n" + KEYS, repo=HERE)
+    commits(gh, [CI_YML])
+    code, lines = gh.run("--repo", HERE)
+    assert code == 1 and named(lines, "docker"), lines
 
 
 def test_profile_check_accepts_the_two_keys(tmp_path):
