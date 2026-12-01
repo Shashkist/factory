@@ -854,3 +854,15 @@ in force · factory · 2026-12-01 · revertible
 **Why.** A slug is a deterministic recurrence key; comparing free-text root causes is not. Placing the file beside the decisions file follows D68's choice for retro reports, so one profile key moves both.
 **Alternatives.** YAML or JSON ledger (harder to read in a pull request diff); matching recurrence by root-cause text similarity (non-deterministic); one PR across both repositories (not possible).
 **Revert.** Remove the `lessons` command and the skill line; the ledger files stay as plain documents.
+
+## D74 · #186 waits for #193 item 3, and its exam must not need git history
+in force · factory · 2026-12-01 · revertible
+
+**Context.** PR #196 (#186, the repository's own `.factory/factory.yaml`) went red in CI run 46572890621 for two reasons. (a) `export.py` `_exam_globs()` reads `.factory/factory.yaml` from the working directory, which is #193 item 3. Once this repository has a profile, the committed OpenCode copy goes stale (`stale or missing: .opencode/agents/exam-writer.md`), and the #140 export exam's permission cases (`test_issue_140_export.py:460`, `:466`) see the profile's globs instead of the judge's defaults. (b) The #186 exam asserts that the #161 merge commit 81c1e44 is in the clone, but CI checks out with depth 1.
+**Decision.**
+1. #186 depends on #193. Item 3 of #193 (read the profile from `--out`, and translate or refuse character classes) lands first; #186 is rebased on it, and the export copy is regenerated if it still differs.
+2. The #186 exam is corrected in an exam-only commit on a fresh branch `f/186-own-profile-2` (D48), before the code commit 15cf502 is cherry-picked. The criterion 2 cases that need ancestry build their own small repository in a temporary folder. On the real repository, a pinned SHA unknown to the clone falls back to the tag-comment rule (`# vX.Y.Z` at v0.3.0 or later holds #161). No case may require a commit to be present in a shallow checkout.
+3. PR #196 stays open as a draft until the `-2` branch replaces it. Its round 1 review counts as round 1 of the issue.
+**Why.** Keeping the profile's exam globs equal to the export defaults would only hide #193's bug. Ordering by the bug fix keeps both exams as strict as they are.
+**Alternatives.** Regenerate the OpenCode copy with the profile's globs in #186 (the permission cases still expect the judge's defaults, so it would loosen #140's exam); deepen the CI checkout (a test environment detail, and a client's CI would still be shallow).
+**Revert.** Drop the dependency; #186 then merges with a regenerated export once the #140 exam is amended.
