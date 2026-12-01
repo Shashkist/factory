@@ -1016,6 +1016,7 @@ in force · factory · 2026-12-01 · revertible
 3. The exam's fake `gh` is made safe for concurrent calls (a lock around its state file) in an exam-only commit before the code; its answers do not change. No GraphQL: the call shapes stay those the fake serves.
 **Alternatives.** One GraphQL query per page for runs, check runs and timelines (about 25 calls; the fake would need a GraphQL server, a larger exam change for one criterion); jobs for runs on the default branch only (drops the slow PR jobs a retro wants to see); fetch every run's jobs and accept the rate limit (fails on a second run within the hour).
 **Revert.** Read jobs for every run again (drop the 50 bound and `slowest_jobs_runs`) and call `gh` sequentially; the lock in the fake can stay.
+
 ## D83 · #190: the heavy-check rule reads the profile of `--repo` at the PR's base branch
 in force · factory · 2026-12-01 · revertible
 
