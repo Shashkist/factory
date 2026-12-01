@@ -20,6 +20,9 @@ PROSE = "prose only"
 DEFAULT_CAP = 15
 _HEADING = re.compile(r"^## L(\d+)\b")
 _KEY = re.compile(r"^([a-z][a-z ]*?):[ \t]*(.*)$")
+_ANY_HEADING = re.compile(r"^## ")
+_SLUG = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+_COUNT = re.compile(r"^[1-9]\d*$")
 _LINK = re.compile(r"^(#\d+|[\w.-]+/[\w.-]+#\d+|D\d+|https://\S+)$")
 
 
@@ -52,28 +55,33 @@ class Entry:
 
     @property
     def count(self) -> int:
-        try:
-            return int(self.get("count") or "")
-        except ValueError:
-            return 0
+        value = self.get("count") or ""
+        return int(value) if _COUNT.match(value) else 0
 
 
-def parse(text: str) -> tuple[list[str], list[Entry]]:
-    """(preamble lines, entries). Text after an entry's last field belongs to that entry."""
+def parse(text: str) -> tuple[list[str], list[Entry], list[str]]:
+    """(preamble lines, entries, trailer lines).
+
+    An entry ends at the next ``## `` heading; a heading that is not ``## L<n>`` starts the
+    trailer, which is kept as it is and stays after the entries.
+    """
     preamble: list[str] = []
     entries: list[Entry] = []
+    trailer: list[str] = []
     for line in text.splitlines():
         m = _HEADING.match(line)
-        if m:
+        if m and not trailer:
             entries.append(Entry(int(m.group(1)), [line]))
+        elif trailer or _ANY_HEADING.match(line):
+            trailer.append(line)
         elif entries:
             entries[-1].lines.append(line)
         else:
             preamble.append(line)
-    return preamble, entries
+    return preamble, entries, trailer
 
 
-def render(preamble: list[str], entries: list[Entry]) -> str:
+def render(preamble: list[str], entries: list[Entry], trailer: list[str] | None = None) -> str:
     out = list(preamble)
     for e in entries:
         while out and not out[-1].strip():
@@ -81,6 +89,10 @@ def render(preamble: list[str], entries: list[Entry]) -> str:
         if out:
             out.append("")
         out.extend(e.lines)
+    if trailer:
+        while out and not out[-1].strip():
+            out.pop()
+        out.extend(["", *trailer])
     while out and not out[-1].strip():
         out.pop()
     return "\n".join(out) + "\n"
@@ -107,27 +119,43 @@ def problems(entries: list[Entry]) -> list[str]:
             found.append(f"L{n}: unknown status {e.status!r}")
         if e.count < 1:
             found.append(f"L{n}: count must be a positive integer")
-        cause = e.get("cause")
-        if cause:
-            if cause in causes and causes[cause] != n:
-                found.append(f"L{n}: duplicate cause {cause!r} (also L{causes[cause]})")
+        cause = e.get("cause") or ""
+        if not _SLUG.match(cause):
+            found.append(f"L{n}: cause must be a kebab-case slug")
+        elif cause in causes and causes[cause] != n:
+            found.append(f"L{n}: duplicate cause {cause!r} (also L{causes[cause]})")
+        else:
             causes.setdefault(cause, n)
     return found
+
+
+class LedgerError(Exception):
+    """The ledger cannot be located (a profile that exists but does not load)."""
 
 
 def ledger_path(explicit: str | None) -> Path:
     if explicit:
         return Path(explicit)
-    prof, _ = profile.load_profile(profile.DEFAULT_PATH)
-    if prof is not None:
-        return Path(prof.owner_files.decisions).parent / "LESSONS.md"
-    return Path(".factory/LESSONS.md")
+    if not Path(profile.DEFAULT_PATH).is_file():
+        return Path(".factory/LESSONS.md")
+    prof, problems = profile.load_profile(profile.DEFAULT_PATH)
+    if prof is None:
+        raise LedgerError("profile " + "; ".join(f"{p.path}: {p.message}" for p in problems))
+    return Path(prof.owner_files.decisions).parent / "LESSONS.md"
 
 
-def _load(path: Path) -> tuple[list[str], list[Entry]]:
+def _load(path: Path) -> tuple[list[str], list[Entry], list[str]]:
     if not path.is_file():
-        return ["# Lessons"], []
-    return parse(path.read_text(encoding="utf-8"))
+        return ["# Lessons"], [], []
+    return parse(path.read_text(encoding="utf-8-sig"))
+
+
+def _locate(args: argparse.Namespace) -> Path | None:
+    try:
+        return ledger_path(args.file)
+    except LedgerError as exc:
+        print(f"lessons: {exc}")
+        return None
 
 
 def line_of(e: Entry) -> str:
@@ -138,7 +166,9 @@ def line_of(e: Entry) -> str:
 
 
 def _check(args: argparse.Namespace) -> int:
-    path = ledger_path(args.file)
+    path = _locate(args)
+    if path is None:
+        return 2
     if not path.is_file():
         print(f"no ledger at {path}: no lessons yet")
         return 0
@@ -149,7 +179,10 @@ def _check(args: argparse.Namespace) -> int:
 
 
 def _list(args: argparse.Namespace) -> int:
-    entries = _load(ledger_path(args.file))[1]
+    path = _locate(args)
+    if path is None:
+        return 2
+    entries = _load(path)[1]
     if not args.orient:
         for e in entries:
             print(line_of(e))
@@ -164,13 +197,21 @@ def _list(args: argparse.Namespace) -> int:
 
 
 def _add(args: argparse.Namespace) -> int:
-    path = ledger_path(args.file)
-    preamble, entries = _load(path)
-    known = next((e for e in entries if e.get("cause") == args.cause), None)
+    path = _locate(args)
+    if path is None:
+        return 2
+    cause = args.cause.strip().lower()
+    if not _SLUG.match(cause):
+        print(f"lessons: --cause must be a kebab-case slug (a-z, 0-9, hyphens), got {args.cause!r}")
+        return 2
+    preamble, entries, trailer = _load(path)
+    known = next((e for e in entries if (e.get("cause") or "").strip().lower() == cause), None)
     if known is not None:
         known.set("count", str(known.count + 1))
-        old = known.get("links") or ""
-        known.set("links", ", ".join([x for x in (old, *args.link) if x]))
+        old = [x.strip() for x in (known.get("links") or "").split(",") if x.strip()]
+        new = [x for x in dict.fromkeys(args.link) if x not in old]
+        known.set("cause", cause)
+        known.set("links", ", ".join(old + new))
         if known.status in ("verified", "retired"):
             known.set("status", "open")
         message = f"L{known.number} recurred (count {known.count})"
@@ -179,7 +220,7 @@ def _add(args: argparse.Namespace) -> int:
         status = "open" if args.enforced_by == PROSE else "enforced"
         fields = [
             ("date", args.date or datetime.date.today().isoformat()),
-            ("cause", args.cause),
+            ("cause", cause),
             ("root cause", args.root_cause),
             ("what happened", args.what),
             ("links", ", ".join(args.link)),
@@ -191,7 +232,7 @@ def _add(args: argparse.Namespace) -> int:
         entries.append(Entry(n, [f"## L{n} · {args.title}", *(f"{k}: {v}" for k, v in fields)]))
         message = f"L{n} added ({status})"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render(preamble, entries), encoding="utf-8")
+    path.write_text(render(preamble, entries, trailer), encoding="utf-8")
     print(message)
     return 0
 
