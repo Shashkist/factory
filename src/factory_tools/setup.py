@@ -246,11 +246,11 @@ def create_labels(root: Path, slug: str) -> list[str]:
 
 STARTER_NOTE = (
     'Expected once: `exam-integrity` fails on this pull request with "PR changes the exam '
-    'together with the CI surface". The default branch has no Factory yet, so this one PR '
-    "adds the starter test `{starter}` (its own exam-only first commit) and the workflows "
-    "together; the per-commit rules still pass. The reusable workflow at this pin cannot "
-    "tell a first setup apart (Shashkist/factory#161, D62): check the starter commit, "
-    "then merge this PR by hand."
+    'together with the CI surface". The default branch already has a profile '
+    "(`.factory/factory.yaml`), "
+    "so the whole-PR rule applies, and this one PR adds the starter test `{starter}` (its own "
+    "exam-only first commit) and the workflows together; the per-commit rules still pass "
+    "(Shashkist/factory#161, D62): check the starter commit, then merge this PR by hand."
 )
 
 
@@ -263,7 +263,11 @@ def put(wt: Path, rel: str, data: str) -> None:
 def body(files: list[str], pin: str, tag: str, labels: list[str], starter: str = "") -> str:
     lines = ["Makes this repository ready for the Factory.", "", "Files:"]
     lines += [f"- `{f}`" for f in files]
-    if starter and any(f.startswith(".github/workflows/") for f in files):
+    if (
+        starter
+        and ".factory/factory.yaml" not in files
+        and any(f.startswith(".github/workflows/") for f in files)
+    ):
         lines += ["", STARTER_NOTE.format(starter=starter)]
     lines += ["", f"CI pin: `{pin}` ({tag}). Move it in a pull request to take a newer release."]
     lines += ["", "Labels created: " + (", ".join(f"`{x}`" for x in labels) or "none")]
