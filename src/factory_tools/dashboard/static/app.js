@@ -779,12 +779,18 @@ function inView(d) {   // live.json narrowed to the selected repository (the run
   return view;
 }
 
+function laneHead(d) {   // "<agent> @ <host>" from a feed's source; every value is text
+  var src = d && d.source && typeof d.source === "object" ? d.source : null;
+  return src ? S(src.agent) + " @ " + S(src.host) : "";
+}
+
 function renderLive(full) {
   showRunner(full);
   var d = inView(full);
   if (passEnded(d)) d.crew = arr(d.crew).map(settleCrew);
   var titles = Object.create(null);
   var box = el("div", null, "live-box");
+  if (laneHead(full)) box.appendChild(el("h3", laneHead(full), "live-lane-head"));
   var runner = el("div", runnerText(d.runner || {}), "live-runner");
   var age = el("span", liveAgeText(d), "muted");
   age.id = "live-age";
@@ -873,25 +879,99 @@ function pollLive() {
   var ctl = typeof AbortController === "function" ? new AbortController() : null;
   var timer = ctl ? setTimeout(function () { ctl.abort(); }, 10000) : null;
   fetch("live.json?t=" + Date.now(), ctl ? { cache: "no-store", signal: ctl.signal } : { cache: "no-store" })
-    .then(function (r) {
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      return r.text();
-    })
+    .then(function (r) { return r.ok ? r.text() : null; }, function () { return null; })
     .then(function (raw) {
-      if (raw === lastRaw) return;
-      var d = JSON.parse(raw);
-      if (!d || typeof d !== "object" || d.schema !== 1) throw new Error("not live.json");
+      if (raw === null || raw === lastRaw) return;   // empty, half-written or unreachable: keep the last good state
+      var d = parseJson(raw);
+      if (!d || typeof d !== "object" || d.schema !== 1) return;
       renderLive(d);
       lastLive = d;
       lastRaw = raw;
     })
-    .catch(function () { /* empty, half-written or unreachable: keep the last good state */ })
-    .then(function () {
-      if (timer !== null) clearTimeout(timer);
-      livePending = false;
-      showOffline();
-      showAge();
+    .then(finish, finish);
+  function finish() {
+    if (timer !== null) clearTimeout(timer);
+    livePending = false;
+    showOffline();
+    showAge();
+  }
+}
+
+// ---- Extra feeds: feeds.json lists live-<name>.json files of other runners; each is its own lane. ----
+var FEED_NAME = /^live-[a-z0-9-]{1,24}\.json$/;
+var FEED_MAX = 4;
+var feedPending = false;
+var feedLast = Object.create(null);   // name -> last good feed
+
+function getJson(url) {   // resolves to the parsed value, or undefined on any failure; never rejects
+  var ctl = typeof AbortController === "function" ? new AbortController() : null;
+  var timer = ctl ? setTimeout(function () { ctl.abort(); }, 10000) : null;
+  function done(v) { if (timer !== null) clearTimeout(timer); return v; }
+  return fetch(url + "?t=" + Date.now(), ctl ? { cache: "no-store", signal: ctl.signal } : { cache: "no-store" })
+    .then(function (r) { return r.ok ? r.text().then(function (raw) { return done(parseJson(raw)); }, done) : done(undefined); },
+      done);
+}
+
+function parseJson(raw) {
+  try { return JSON.parse(raw); } catch (e) { return undefined; }
+}
+
+function feedNames(list) {
+  var ok = [];
+  if (!Array.isArray(list)) return ok;
+  list.forEach(function (n) {
+    if (typeof n === "string" && FEED_NAME.test(n) && ok.indexOf(n) < 0 && ok.length < FEED_MAX) ok.push(n);
+  });
+  return ok;
+}
+
+function renderFeeds(names) {
+  var box = document.getElementById("live-feeds");
+  if (!box) {
+    box = el("div");
+    box.id = "live-feeds";
+    var body = document.getElementById("live-body");
+    body.parentNode.insertBefore(box, body.nextSibling);
+  }
+  box.textContent = "";
+  names.forEach(function (n) {
+    var d = feedLast[n];
+    if (!d) return;
+    var lane = el("div", null, "live-box live-feed");
+    lane.appendChild(el("h3", laneHead(d) || "unknown runner", "live-lane-head"));
+    lane.appendChild(el("div", runnerText(d.runner || {}) + liveAgeText(d), "live-runner"));
+    arr(d.issues).filter(function (i) { return i && Number(i.issue) > 0; }).forEach(function (i) {
+      var other = S(i.repo) && canonRepo(S(i.repo)) !== selRepo;   // an issue of another repository keeps its short name
+      lane.appendChild(el("div", (other ? shortRepo(i.repo) + "#" + i.issue : laneLabel(S(i.repo), i.issue)) + " " + S(i.title) + (S(i.station) ? " (" + S(i.station) + ")" : ""), "live-issue"));
     });
+    arr(d.agents).forEach(function (a) {
+      if (!a || typeof a !== "object") return;
+      var subs = arr(a.substeps), last = subs[subs.length - 1] || {};
+      lane.appendChild(el("div", S(a.role) + (S(last.substep) ? " · " + S(last.substep) : "") + (S(a.state) ? " (" + S(a.state) + ")" : ""), "live-agent"));
+    });
+    box.appendChild(lane);
+  });
+}
+
+function pollFeeds() {
+  if (feedPending || document.hidden) return;
+  feedPending = true;
+  getJson("feeds.json")
+    .then(function (list) {
+      if (list === undefined) return Object.keys(feedLast);   // a failed fetch keeps the last good names
+      return feedNames(list);
+    })
+    .then(function (names) {
+      return Promise.all(names.map(function (n) {
+        return getJson(n).then(function (d) {
+          if (d && typeof d === "object" && !Array.isArray(d) && d.schema === 1) feedLast[n] = d;   // else: keep its last good state, if any
+        });
+      })).then(function () {
+        Object.keys(feedLast).forEach(function (k) { if (names.indexOf(k) < 0) delete feedLast[k]; });
+        renderFeeds(names);
+      });
+    })
+    .then(function () { feedPending = false; }, function () { feedPending = false; });
 }
 
 window.addEventListener("hashchange", function () {
@@ -902,7 +982,9 @@ window.addEventListener("hashchange", function () {
 
 load();
 pollLive();
+pollFeeds();
 setInterval(pollLive, 3000);
-document.addEventListener("visibilitychange", function () { if (!document.hidden) pollLive(); });
+setInterval(pollFeeds, 3000);
+document.addEventListener("visibilitychange", function () { if (!document.hidden) { pollLive(); pollFeeds(); } });
 setInterval(load, 5 * 60 * 1000);
 setInterval(showAge, 5 * 1000);

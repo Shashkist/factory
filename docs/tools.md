@@ -138,6 +138,8 @@ factory-tools progress render --out live.json
 
 When `$LF_REPOS_FILE` marks a repository private (any `visibility` other than `public`; no key is public), the issue titles, step details and agent names of its events are left out of the output (agents show as `private-1`, `private-2`), and their substep text becomes `private` (only `finished` is kept). Crew nodes carry no repository, so their titles and labels are blanked for every node unless the repositories list (`$LF_REPOS_FILE`, else `docs/factory/repos.yaml` in the working directory) was read and marks nothing private: no list at all, or a named but missing, oversized or unparsable one, blanks them too (a publisher started outside the checkout cannot see the list the claims read, so set `$LF_REPOS_FILE` there). An empty `visibility:` is not public. Type, state, tool and times stay.
 
+The view also carries a public `source` object, `{"agent", "host"}`, the runner identity of the claims: `FACTORY_RUNNER_AGENT` else `claude`, `FACTORY_RUNNER_HOST` else the hashed `host-<8 hex>` label (empty means unset). A value outside `[A-Za-z0-9._-]{1,32}` becomes `unknown`. The schema number stays 1.
+
 ### `factory-tools progress publish`
 
 Push the rendered live view with a key that can write only that file. Options: `--key` (required, the key file), `--host` (required), `--force`, `--min-age` (seconds since the last push).
@@ -145,6 +147,8 @@ Push the rendered live view with a key that can write only that file. Options: `
 ```
 factory-tools progress publish --key KEYFILE --host root@HOST --min-age 30
 ```
+
+The page reads `live.json` as the first lane, headed from its `source`. It also reads an optional `feeds.json` beside it: a plain JSON list of file names that match `^live-[a-z0-9-]{1,24}\.json$` (duplicates and anything else ignored, at most 4). Each valid feed is polled like `live.json` and shown as its own lane headed `<agent> @ <host>`; a missing or failing feed hides nothing else. All feed values are shown as text. The owner's steps for a second runner are item O3 in `docs/factory/OWNER.md`.
 
 ## `factory-tools ci-paths`
 

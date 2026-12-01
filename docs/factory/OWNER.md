@@ -18,6 +18,20 @@ Items only the owner can do (secrets, DNS, money, account and repository setting
   3. One token reads only one owner's repositories. A private repository of another owner keeps showing "n/a" unless the token's owner covers it.
   Check: after the next dashboard build, the private repository's tab shows numbers instead of "n/a".
 
+- [ ] **O3 (#140, D79): a second runner's live lane. Do this only when a second runner exists.** Until then the page shows `live.json` alone, and nothing else breaks (no `feeds.json` is a supported state).
+  1. Make a new key pair on the second runner, used for nothing else. Never reuse the first runner's key.
+  2. On the server, add the public half to the account that serves the page, as one line of its authorized keys file, restricted to one forced command that writes at most 256 KiB of standard input to a temporary file and renames it onto one file, the same shape as the first runner's key (same account):
+     ```
+     restrict,command="head -c 262144 > <web-root>/live-<name>.json.tmp && mv -f <web-root>/live-<name>.json.tmp <web-root>/live-<name>.json" <key-type> <public-key> <comment>
+     ```
+     `<name>` is lower case letters, digits and `-`, at most 24 characters (for example `vps`); `<web-root>` is the folder that already holds `live.json`. The first runner's line stays as it is.
+  3. Beside `live.json`, write `feeds.json`, a plain list of the feed file names, at most 4:
+     ```
+     ["live-vps.json"]
+     ```
+  4. On the second runner, set `FACTORY_RUNNER_AGENT` and `FACTORY_RUNNER_HOST` (letters, digits, `.`, `_`, `-`, up to 32 characters; the lane is headed `<agent> @ <host>`), then run `factory-tools progress publish --host <account>@<server>` with that key (the account of step 2 and the server that serves the page). For a private repository, also set `LF_REPOS_FILE` on that machine to the file that lists the repositories, so private titles are redacted before they leave it.
+  Check: the page shows a second lane headed with the agent and host, under the first lane.
+
 ## Questions
 
 (none yet)

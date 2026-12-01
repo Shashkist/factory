@@ -942,3 +942,36 @@ in force · factory · 2026-12-01 · revertible
 **Alternatives.** Validate with `git check-ref-format "refs/heads/$BASE_REF"` to keep #5 untouched (accepts `HEAD`, and the #187 exam and criterion name `--branch`); two PRs code-first (red on the older exams).
 **Revert.** Revert the exam correction commit together with the #187 code.
 Decides: #187 sequencing
+
+## D79 · #140 step 4: a second runner publishes its own feed file, and the page shows it as its own lane
+in force · factory · 2026-12-01 · revertible
+
+**Context.** D66 step 4 (criterion 4): a second runner (OpenCode on a VPS) must show on the live page as its own lane, labelled with its agent and host, without the laptop's publish key. Today `progress publish --key K --host H` pushes the rendered live view on stdin; the server side of that key has a forced command that writes stdin to `live.json` and nothing else. So the key, not the publisher, decides which file is written. The page polls `live.json` only, and the rendered view does not say which runner produced it.
+**Decision.**
+1. `progress render` (and so `publish`) adds a public `source` object to the view: `{"agent": ..., "host": ...}`, from the same identity as claims (D72 item 1: `FACTORY_RUNNER_AGENT`, else `claude`; `FACTORY_RUNNER_HOST`, else the hashed `host-<8 hex>` label). Both values are scrubbed and limited to `[A-Za-z0-9._-]{1,32}`, anything else becomes `unknown`. The raw machine name never appears. The schema number stays 1 (an added field; older pages ignore it).
+2. The second runner gets its own key, installed by the owner, whose forced command writes stdin to `live-<name>.json` (`<name>` matches `[a-z0-9-]{1,24}`). `publish` itself does not change: no new flag, no path chosen by the client. The owner step goes to OWNER.md with the exact line form; with no second key the page shows only the laptop, a supported state.
+3. The page reads an optional `feeds.json` beside `live.json`: a JSON list of extra feed file names, each matching `^live-[a-z0-9-]{1,24}\.json$`; any other entry is ignored, a missing or broken `feeds.json` means no extra feeds. At most 4 extra feeds are read. Each feed is polled like `live.json` and validated the same way (`schema == 1`); one failing feed does not hide the others.
+4. Each extra feed is rendered as its own lane (its own runner line, agents and issues), headed `<agent> @ <host>` from its `source`; the laptop's `live.json` stays the first lane, labelled from its own `source` when present. Every value from a feed is untrusted text, rendered with `textContent` like `live.json` today.
+5. `feeds.json` is written by the owner on the server (one line in the same OWNER.md item); nothing in the kit writes it.
+6. The exam scans the rendered view, the page sources and the docs touched for secret-like strings and the raw machine name (criterion 4).
+**Why.** The key already decides the file, so a second key with its own forced command gives the second runner its own channel with no shared secret and no client-side path (nothing a compromised VPS could aim at `live.json`). An optional list keeps the page static.
+**Alternatives.** One shared `live.json` merged on the server (needs a server-side merge program and lets one runner overwrite the other); a `--feed` flag on `publish` (the client would pick the path; the forced command makes it moot); a directory listing (static hosting cannot list).
+**Revert.** Drop `source` from render and the feeds code from the page; `live.json` alone keeps working.
+Decides: #140 step 4
+
+**Amendment 1 (2026-12-01, #140 step 4 build).** The exam case `test_c4_html_in_a_feed_injects_no_element` asserts that no `img`, `script`, `iframe`, `object`, `embed` or `svg` element exists anywhere on the page, but the page always holds the `<script src="app.js">` tag and the run-history sparkline `svg`, without any feed. It fails for every implementation. The exam-writer corrects only this case, exam-only, before the code: the elements of that set found on the page with the HTML-looking feed must be no more than on the same page with a plain feed (or none inside the feed's lane). Every other injection check (no `on*` attribute, no `innerHTML`, `pwned` unset, literal text shown) is unchanged, so the rule is as strict as D79 item 4 asks; no older exam changes. The branch restarts as `f/140-live-lanes-2` (D79, exam, correction, then the code cherry-picked).
+Decides: #140 step 4 exam correction
+
+**Amendment 2 (2026-12-01, PR #211 CI run 46665399119: 4 failed, 3320 passed).** Two older cases pin exactly what D79 changes, and one new case has a matching bug. Corrected exam-only, before the code, each as strict as before:
+1. `tests/acceptance/ported/test_factory_progress.py::test_live_json_has_schema_and_no_unknown_fields` pins the exact top-level key set of the view. D79 item 1 adds `source`: the pinned set gains exactly `source`, still compared with `==`. A respelling of the whitelist, not a loosening.
+2. `tests/acceptance/test_issue_129_connect_repo.py::test_c1_submitting_opens_the_prefilled_github_issue_and_nothing_else` lets the page fetch only `snapshot.json` or `live.json`. D79 item 3 adds `feeds.json` and the listed `live-<name>.json` feeds: the allowed names gain exactly `feeds.json` and `live-[a-z0-9-]{1,24}.json`, still relative (no `://`), anchored to the file name. A narrow extension of the whitelist, named here.
+3. `tests/acceptance/test_issue_140_live.py::test_c4_publish_pushes_the_view_with_its_source_and_names_no_file` (skipped on Windows, so it first ran in CI) refuses any argument containing the substring `live`, which `ServerAliveInterval` and `ServerAliveCountMax` contain. It now refuses an argument naming a feed file (`live.json`, `live-*.json`, `feeds.json`) or any path ending in `.json`, which is what D79 item 2 means by "no path chosen by the client".
+The branch is rebuilt in the order exam, exam corrections, D79 and amendments, code.
+Decides: #211 CI round 1
+
+**Amendment 3 (2026-12-01, PR #211 review round 1).**
+1. O3 key shape: the second runner's forced command is the first key's shape, `restrict,command="head -c 262144 > <web-root>/live-<name>.json.tmp && mv -f <web-root>/live-<name>.json.tmp <web-root>/live-<name>.json"`, same account. A byte cap and a rename into place, so a compromised machine cannot fill the disk and a poll never reads half a file. Step 4 also names `--host <account>@<server>` and, for a private repository, `LF_REPOS_FILE` on that machine so private titles are redacted.
+2. A feed lane shows its agents (role, latest sub-step, state) as text only, inside that feed's own lane, as D79 item 4 says.
+3. Non-blocking items done: feed issues of a repository other than the selected tab's keep their short repository name in the label; a failed `feeds.json` fetch keeps the last good name list (only a well-formed non-list means no feeds). Not done: `pollLive` keeps its own fetch (it compares raw text and must keep the last good state; reusing `getJson` is not worth the risk).
+4. Noted, not changed: the default host label is an unsalted short hash, already public in claim comments since D72.
+Decides: #211 round 1
