@@ -14,7 +14,8 @@ import statistics
 import subprocess
 import sys
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,8 @@ MD_NAME = "retro-facts.md"
 CLAIM_MARKER = "pulsesign-issue-claim"
 NEEDS_OWNER = "status:needs-owner"
 LIMIT = "1000"
+POOL = 8
+JOB_RUNS = 50
 _SCRUB = re.compile(
     r"(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{6,}|github_pat_[A-Za-z0-9_]{6,}"
     r"|(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{6,}|AKIA[0-9A-Z]{8,}|xox[a-z]-[A-Za-z0-9-]{6,}"
@@ -69,6 +72,12 @@ def _gh(*args: str) -> Any:
     except ValueError as exc:
         raise retro.NoVerdict(f"gh {what}: unreadable output") from exc
     return out
+
+
+def _side_by_side(fn: Callable[[Any], Any], items: Iterable[Any]) -> list[Any]:
+    """Map independent gh calls over a pool of POOL threads; results in input order."""
+    with ThreadPoolExecutor(max_workers=POOL) as pool:
+        return list(pool.map(fn, items))
 
 
 def _ts(value: Any) -> datetime | None:
@@ -131,14 +140,17 @@ def _prs(repo: str, win: Window, decisions: str) -> dict[str, Any]:
     listed = _gh("pr", "list", "-R", repo, "--state", "merged", "--limit", LIMIT,
                  "--json", "number,headRefName,mergedAt,comments")  # fmt: skip
     merged = sorted((p for p in listed if win.has(p.get("mergedAt"))), key=lambda p: p["number"])
-    red: dict[str, int] = {}
+
+    def reds(branch: str) -> int:
+        runs = _gh("run", "list", "-R", repo, "--branch", branch, "--limit", LIMIT,
+                   "--json", "databaseId,conclusion")  # fmt: skip
+        return sum(1 for r in runs if r.get("conclusion") == "failure")
+
+    branches = list(dict.fromkeys(p.get("headRefName") or "" for p in merged))
+    red = dict(zip(branches, _side_by_side(reds, branches), strict=True))
     items = []
     for p in merged:
         branch = p.get("headRefName") or ""
-        if branch not in red:
-            runs = _gh("run", "list", "-R", repo, "--branch", branch, "--limit", LIMIT,
-                       "--json", "databaseId,conclusion")  # fmt: skip
-            red[branch] = sum(1 for r in runs if r.get("conclusion") == "failure")
         rounds = sum(
             1
             for c in p.get("comments") or []
@@ -177,9 +189,14 @@ def _ci(repo: str, win: Window) -> dict[str, Any]:
     listed = _gh("run", "list", "-R", repo, "--limit", LIMIT, "--json",
                  "databaseId,workflowName,headSha,headBranch,conclusion,createdAt")  # fmt: skip
     runs = [r for r in listed if win.has(r.get("createdAt"))]
+    newest = sorted(
+        runs, key=lambda r: (_ts(r.get("createdAt")), r["databaseId"]), reverse=True
+    )[:JOB_RUNS]
+    views = _side_by_side(
+        lambda r: _gh("run", "view", str(r["databaseId"]), "-R", repo, "--json", "jobs"), newest
+    )
     longest: dict[str, int] = {}
-    for r in sorted(runs, key=lambda r: r["databaseId"]):
-        data = _gh("run", "view", str(r["databaseId"]), "-R", repo, "--json", "jobs")
+    for data in views:
         for j in data.get("jobs", []) if isinstance(data, dict) else []:
             a, b = _ts(j.get("startedAt")), _ts(j.get("completedAt"))
             if a and b:
@@ -193,6 +210,7 @@ def _ci(repo: str, win: Window) -> dict[str, Any]:
         ),
         "flake_candidates": _flakes(runs),
         "slowest_jobs": [{"name": n, "seconds": s} for n, s in top],
+        "slowest_jobs_runs": len(newest),
     }
 
 
@@ -292,12 +310,17 @@ def _owner(now: str, then: str) -> dict[str, int]:
 
 
 def _needs_owner(repo: str, win: Window, issues: list[dict[str, Any]]) -> float:
-    total = 0.0
-    for i in issues:
+    def overlaps(i: dict[str, Any]) -> bool:
         made, shut = _ts(i.get("createdAt")), _ts(i.get("closedAt"))
-        if (shut and shut < win.start) or (made and made >= win.end):
-            continue
-        events = _gh("api", f"repos/{repo}/issues/{i['number']}/events", "--paginate")
+        return not ((shut and shut < win.start) or (made and made >= win.end))
+
+    todo = [i for i in issues if overlaps(i)]
+    all_events = _side_by_side(
+        lambda i: _gh("api", f"repos/{repo}/issues/{i['number']}/events", "--paginate"), todo
+    )
+    total = 0.0
+    for i, events in zip(todo, all_events, strict=True):
+        shut = _ts(i.get("closedAt"))
         end = min(win.end, shut) if shut else win.end
         on: datetime | None = None
         spans: list[tuple[datetime, datetime]] = []
