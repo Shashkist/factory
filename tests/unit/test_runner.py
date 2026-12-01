@@ -257,3 +257,76 @@ def test_opencode_install_refuses_root_and_other_systems(
     monkeypatch.setattr(runner, "is_root", lambda: False)
     assert runner.install(_opencode_args(tmp_path, os="macos")) == 1
     assert "linux" in capsys.readouterr().out
+
+
+def test_cron_line_escapes_percent() -> None:
+    line = runner.cron_line(5, ["py", "--repo-dir", "/home/f/work%2Frepo"])
+    assert "work\\%2Frepo" in line and "work%2Frepo" not in line
+
+
+@pytest.mark.parametrize("bad", ["a\nb", "a\rb"])
+def test_a_line_break_in_an_argument_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], bad: str
+) -> None:
+    monkeypatch.setattr(runner, "is_root", lambda: False)
+    monkeypatch.setattr(runner, "systemd_user_works", lambda: False)
+    assert runner.install(_opencode_args(tmp_path, repo_dir=str(tmp_path / bad))) == 1
+    assert "line break" in capsys.readouterr().out
+    for os_name in ("windows", "macos", "linux"):
+        with pytest.raises(ValueError):
+            runner.entry(os_name, 5, tmp_path / bad)
+
+
+def test_cron_refuses_sixty_minutes_or_more(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert runner.install_cron(_opencode_args(tmp_path, every=90), None) == 1
+    assert "59" in capsys.readouterr().out
+
+
+def _cron_run(monkeypatch: pytest.MonkeyPatch, listing: Any) -> list[list[str]]:
+    calls: list[list[str]] = []
+
+    def fake(argv: list[str], **kw: Any) -> Any:
+        calls.append(argv)
+        if argv == ["crontab", "-l"]:
+            if isinstance(listing, Exception):
+                raise listing
+            return listing
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(subprocess, "run", fake)
+    return calls
+
+
+def test_missing_crontab_binary_exits_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _cron_run(monkeypatch, FileNotFoundError("crontab"))
+    assert runner.install_cron(_opencode_args(tmp_path, dry_run=False), None) == 1
+    assert "cron" in capsys.readouterr().out
+
+
+def test_failing_crontab_list_is_not_an_empty_crontab(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broken = subprocess.CompletedProcess(["crontab", "-l"], 1, "", "permission denied")
+    calls = _cron_run(monkeypatch, broken)
+    assert runner.install_cron(_opencode_args(tmp_path, dry_run=False), None) == 1
+    assert ["crontab", "-"] not in calls
+    empty = subprocess.CompletedProcess(["crontab", "-l"], 1, "", "no crontab for me")
+    calls = _cron_run(monkeypatch, empty)
+    assert runner.install_cron(_opencode_args(tmp_path, dry_run=False), None) == 0
+    assert ["crontab", "-"] in calls
+
+
+def test_linger_note_only_when_linger_is_off(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("USER", "tester")
+    monkeypatch.setattr(runner.shutil, "which", lambda n: "/bin/loginctl")
+    for out, rc, shown in (("Linger=no\n", 0, True), ("Linger=yes\n", 0, False), ("", 1, False)):
+        done = subprocess.CompletedProcess([], rc, out, "")
+        monkeypatch.setattr(subprocess, "run", lambda argv, _d=done, **kw: _d)
+        runner.linger_note()
+        assert ("enable-linger tester" in capsys.readouterr().out) is shown

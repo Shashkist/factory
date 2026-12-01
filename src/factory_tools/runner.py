@@ -443,6 +443,13 @@ def unit_quote(text: str) -> str:
     return text.replace("%", "%%").replace("$", "$$")
 
 
+def line_break_in(cmd: list[str]) -> str | None:
+    """A message when an argument holds a line break (it would end a cron or unit line)."""
+    if any("\n" in c or "\r" in c for c in cmd):
+        return "refusing: a path or argument contains a line break"
+    return None
+
+
 def entry(
     os_name: str, every: int, repo_dir: Path, agent: str = "claude",
     max_minutes: float | None = None,
@@ -450,6 +457,9 @@ def entry(
     """(commands to run after writing the files, files by path). The task of Windows inherits
     the user's environment; launchd and systemd get the installer's PATH (`claude`, `gh`)."""
     cmd = command(repo_dir, agent, max_minutes)
+    bad = line_break_in(cmd)
+    if bad:
+        raise ValueError(bad)
     path_env = os.environ.get("PATH", "")
     if os_name == "windows":
         create = [
@@ -522,7 +532,8 @@ def systemd_user_works() -> bool:
 
 
 def cron_line(every: int, cmd: list[str]) -> str:
-    return f"*/{every} * * * * {shlex.join(cmd)}"
+    """crontab(5) turns an unescaped `%` into a newline, so it is written as `\\%`."""
+    return f"*/{every} * * * * " + shlex.join(cmd).replace("%", "\\%")
 
 
 def merge_crontab(current: str, line: str) -> str:
@@ -532,21 +543,57 @@ def merge_crontab(current: str, line: str) -> str:
 
 
 def install_cron(a: argparse.Namespace, max_minutes: float | None) -> int:
-    line = cron_line(a.every, command(Path(a.repo_dir).resolve(), "opencode", max_minutes))
+    if a.every >= 60:
+        print("refusing: cron can run every 1 to 59 minutes only (use systemd for longer)")
+        return 1
+    cmd = command(Path(a.repo_dir).resolve(), "opencode", max_minutes)
+    bad = line_break_in(cmd)
+    if bad:
+        print(bad)
+        return 1
+    line = cron_line(a.every, cmd)
     if a.dry_run:
         print("# cron line (crontab)")
         print(line)
         return 0
-    listed = subprocess.run(["crontab", "-l"], capture_output=True, text=True, check=False)
-    current = listed.stdout if listed.returncode == 0 else ""  # no crontab yet is fine
-    written = subprocess.run(
-        ["crontab", "-"], input=merge_crontab(current, line), text=True, check=False
-    )
+    try:
+        listed = subprocess.run(["crontab", "-l"], capture_output=True, text=True, check=False)
+        current = listed.stdout
+        if listed.returncode != 0:
+            if "no crontab" not in (listed.stderr or "").lower():
+                print("failed: crontab -l (the crontab was not changed)")
+                return 1
+            current = ""  # no crontab yet is fine
+        written = subprocess.run(
+            ["crontab", "-"], input=merge_crontab(current, line), text=True, check=False
+        )
+    except OSError:
+        print("failed: cron is not available (no crontab command)")
+        return 1
     if written.returncode != 0:
         print("failed: crontab -")
         return 1
     print("installed")
     return 0
+
+
+def linger_note() -> None:
+    """Say so when the user timer stops at logout; never fails the install."""
+    try:
+        who = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
+        if not who or not shutil.which("loginctl"):
+            return
+        done = subprocess.run(
+            ["loginctl", "show-user", who, "--property=Linger"],
+            capture_output=True, text=True, check=False,
+        )
+        if done.returncode == 0 and "Linger=no" in done.stdout:
+            print(
+                "note: the timer only runs while you are logged in; "
+                f"run `loginctl enable-linger {who}` to keep it running"
+            )
+    except OSError:
+        return
 
 
 def install(a: argparse.Namespace) -> int:
@@ -561,7 +608,11 @@ def install(a: argparse.Namespace) -> int:
             return 1
         if not systemd_user_works():
             return install_cron(a, max_minutes)
-    cmds, files = entry(a.os, a.every, Path(a.repo_dir).resolve(), agent, max_minutes)
+    try:
+        cmds, files = entry(a.os, a.every, Path(a.repo_dir).resolve(), agent, max_minutes)
+    except ValueError as err:
+        print(err)
+        return 1
     if a.dry_run:
         say_commands(cmds)
         for path, text in files.items():
@@ -578,6 +629,8 @@ def install(a: argparse.Namespace) -> int:
             print("failed: " + subprocess.list2cmdline(c))
             return 1
     print("installed")
+    if agent == "opencode":
+        linger_note()
     return 0
 
 
