@@ -59,43 +59,54 @@ class Entry:
         return int(value) if _COUNT.match(value) else 0
 
 
-def parse(text: str) -> tuple[list[str], list[Entry], list[str]]:
-    """(preamble lines, entries, trailer lines).
+Block = Entry | list[str]  # an entry, or a free block (preamble, ``## Summary``, ...)
 
-    An entry ends at the next ``## `` heading; a heading that is not ``## L<n>`` starts the
-    trailer, which is kept as it is and stays after the entries.
+
+def parse(text: str) -> list[Block]:
+    """The document as ordered blocks.
+
+    A ``## L<n>`` heading always starts an entry. Any other ``## `` heading starts a free block
+    that lasts until the next ``## `` heading. Text before the first heading is a free block.
     """
-    preamble: list[str] = []
-    entries: list[Entry] = []
-    trailer: list[str] = []
+    blocks: list[Block] = []
     for line in text.splitlines():
         m = _HEADING.match(line)
-        if m and not trailer:
-            entries.append(Entry(int(m.group(1)), [line]))
-        elif trailer or _ANY_HEADING.match(line):
-            trailer.append(line)
-        elif entries:
-            entries[-1].lines.append(line)
+        if m:
+            blocks.append(Entry(int(m.group(1)), [line]))
+        elif _ANY_HEADING.match(line) or not blocks:
+            blocks.append([line])
+        elif isinstance(blocks[-1], Entry):
+            blocks[-1].lines.append(line)
         else:
-            preamble.append(line)
-    return preamble, entries, trailer
+            blocks[-1].append(line)
+    return blocks
 
 
-def render(preamble: list[str], entries: list[Entry], trailer: list[str] | None = None) -> str:
-    out = list(preamble)
-    for e in entries:
-        while out and not out[-1].strip():
-            out.pop()
-        if out:
-            out.append("")
-        out.extend(e.lines)
-    if trailer:
-        while out and not out[-1].strip():
-            out.pop()
-        out.extend(["", *trailer])
-    while out and not out[-1].strip():
-        out.pop()
+def entries_of(blocks: list[Block]) -> list[Entry]:
+    return [b for b in blocks if isinstance(b, Entry)]
+
+
+def render(blocks: list[Block]) -> str:
+    out: list[str] = []
+    for b in blocks:
+        out.extend(b.lines if isinstance(b, Entry) else b)
     return "\n".join(out) + "\n"
+
+
+def insert_entry(blocks: list[Block], entry: Entry) -> None:
+    """Right after the last entry (before any free block that follows it)."""
+    at = max((i for i, b in enumerate(blocks) if isinstance(b, Entry)), default=-1) + 1
+    if at == 0:
+        if not blocks:
+            blocks.append(["# Lessons"])
+        at = len(blocks)
+    prev = blocks[at - 1]
+    lines = prev.lines if isinstance(prev, Entry) else prev
+    if lines and lines[-1].strip():
+        lines.append("")
+    if at < len(blocks):
+        entry.lines.append("")
+    blocks.insert(at, entry)
 
 
 def problems(entries: list[Entry]) -> list[str]:
@@ -140,13 +151,18 @@ def ledger_path(explicit: str | None) -> Path:
         return Path(".factory/LESSONS.md")
     prof, problems = profile.load_profile(profile.DEFAULT_PATH)
     if prof is None:
-        raise LedgerError("profile " + "; ".join(f"{p.path}: {p.message}" for p in problems))
+        raise LedgerError(
+            "; ".join(
+                f"{profile.DEFAULT_PATH}: {p.path + ': ' if p.path else ''}{p.message}"
+                for p in problems
+            )
+        )
     return Path(prof.owner_files.decisions).parent / "LESSONS.md"
 
 
-def _load(path: Path) -> tuple[list[str], list[Entry], list[str]]:
+def _load(path: Path) -> list[Block]:
     if not path.is_file():
-        return ["# Lessons"], [], []
+        return [["# Lessons"]]
     return parse(path.read_text(encoding="utf-8-sig"))
 
 
@@ -172,7 +188,7 @@ def _check(args: argparse.Namespace) -> int:
     if not path.is_file():
         print(f"no ledger at {path}: no lessons yet")
         return 0
-    found = problems(_load(path)[1])
+    found = problems(entries_of(_load(path)))
     for line in found:
         print(line)
     return 1 if found else 0
@@ -182,7 +198,7 @@ def _list(args: argparse.Namespace) -> int:
     path = _locate(args)
     if path is None:
         return 2
-    entries = _load(path)[1]
+    entries = entries_of(_load(path))
     if not args.orient:
         for e in entries:
             print(line_of(e))
@@ -204,7 +220,12 @@ def _add(args: argparse.Namespace) -> int:
     if not _SLUG.match(cause):
         print(f"lessons: --cause must be a kebab-case slug (a-z, 0-9, hyphens), got {args.cause!r}")
         return 2
-    preamble, entries, trailer = _load(path)
+    bad = [x for x in args.link if not _LINK.match(x.strip())]
+    if bad:
+        print(f"lessons: --link must be #<n>, <owner>/<repo>#<n>, D<n> or https://, got {bad[0]!r}")
+        return 2
+    blocks = _load(path)
+    entries = entries_of(blocks)
     known = next((e for e in entries if (e.get("cause") or "").strip().lower() == cause), None)
     if known is not None:
         known.set("count", str(known.count + 1))
@@ -229,10 +250,11 @@ def _add(args: argparse.Namespace) -> int:
             ("status", status),
             ("count", "1"),
         ]
-        entries.append(Entry(n, [f"## L{n} · {args.title}", *(f"{k}: {v}" for k, v in fields)]))
+        head = f"## L{n} · {args.title}"
+        insert_entry(blocks, Entry(n, [head, *(f"{k}: {v}" for k, v in fields)]))
         message = f"L{n} added ({status})"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render(preamble, entries, trailer), encoding="utf-8")
+    path.write_text(render(blocks), encoding="utf-8")
     print(message)
     return 0
 

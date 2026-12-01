@@ -29,15 +29,16 @@ count: 0
 
 
 def test_parse_keeps_preamble_and_unknown_keys() -> None:
-    pre, entries, trailer = lessons.parse(TEXT)
+    blocks = lessons.parse(TEXT)
+    pre, entries = blocks[0], lessons.entries_of(blocks)
     assert pre[0] == "# Lessons" and "intro" in pre
     assert [e.number for e in entries] == [1, 2]
     assert entries[0].get("extra") == "kept"
-    assert lessons.render(pre, entries, trailer) == TEXT
+    assert lessons.render(blocks) == TEXT
 
 
 def test_problems_name_each_fault() -> None:
-    found = lessons.problems(lessons.parse(TEXT)[1])
+    found = lessons.problems(lessons.entries_of(lessons.parse(TEXT)))
     assert all(f.startswith("L2:") for f in found)
     assert len(found) == 5  # links, rule, status, count, duplicate cause
 
@@ -50,7 +51,7 @@ def test_recurrence_reopens_and_counts(tmp_path: Path) -> None:
         enforced_by="", date="",
     )
     assert lessons._add(args) == 0
-    e = lessons.parse(f.read_text(encoding="utf-8"))[1][0]
+    e = lessons.entries_of(lessons.parse(f.read_text(encoding="utf-8")))[0]
     assert (e.count, e.status, e.get("links")) == (3, "open", "#1, #9")
 
 
@@ -69,7 +70,7 @@ def test_cause_is_normalised_and_validated(
     f = tmp_path / "L.md"
     f.write_text(TEXT, encoding="utf-8")
     assert lessons._add(_args(f, cause=" A ")) == 0
-    assert lessons.parse(f.read_text(encoding="utf-8"))[1][0].count == 3
+    assert lessons.entries_of(lessons.parse(f.read_text(encoding="utf-8")))[0].count == 3
     before = f.read_text(encoding="utf-8")
     assert lessons._add(_args(f, cause="resume bypass")) == 2
     assert "kebab-case" in capsys.readouterr().out
@@ -85,14 +86,14 @@ def test_invalid_profile_is_an_error(
     ns = argparse.Namespace(file=None, orient=False, cap=15)
     assert lessons._check(ns) == 2
     assert lessons._list(ns) == 2
-    assert "profile" in capsys.readouterr().out
+    assert "lessons: .factory/factory.yaml: " in capsys.readouterr().out
     assert not (tmp_path / ".factory" / "LESSONS.md").exists()
 
 
 def test_bom_is_ignored(tmp_path: Path) -> None:
     f = tmp_path / "L.md"
     f.write_bytes(b"\xef\xbb\xbf" + TEXT[TEXT.index("## L1"):].encode("utf-8"))
-    assert [e.number for e in lessons._load(f)[1]] == [1, 2]
+    assert [e.number for e in lessons.entries_of(lessons._load(f))] == [1, 2]
 
 
 def test_trailer_stays_last_and_is_not_fields(tmp_path: Path) -> None:
@@ -101,14 +102,15 @@ def test_trailer_stays_last_and_is_not_fields(tmp_path: Path) -> None:
     assert lessons._add(_args(f, cause="b")) == 0
     out = f.read_text(encoding="utf-8")
     assert out.index("## L2") < out.index("## Summary")
-    entries = lessons.parse(out)[1]
+    entries = lessons.entries_of(lessons.parse(out))
     assert [e.number for e in entries] == [1, 2]
     assert entries[0].get("rule") == "r"
 
 
 def test_check_flags_bad_cause() -> None:
     body = "links: #1\nrule: r\nenforced by: x\nstatus: open\ncount: 1\n"
-    entries = lessons.parse(f"## L1 · A\n{body}## L2 · B\ncause: Bad Slug\n{body}")[1]
+    text = f"## L1 · A\n{body}## L2 · B\ncause: Bad Slug\n{body}"
+    entries = lessons.entries_of(lessons.parse(text))
     found = lessons.problems(entries)
     assert sum("cause" in f for f in found) == 2
 
@@ -117,7 +119,58 @@ def test_recurrence_skips_known_links_and_odd_counts(tmp_path: Path) -> None:
     f = tmp_path / "L.md"
     f.write_text(TEXT, encoding="utf-8")
     assert lessons._add(_args(f, link=["#1", "#9", "#9"])) == 0
-    assert lessons.parse(f.read_text(encoding="utf-8"))[1][0].get("links") == "#1, #9"
+    got = lessons.entries_of(lessons.parse(f.read_text(encoding="utf-8")))[0]
+    assert got.get("links") == "#1, #9"
     for odd in ("+2", "1_0", "01"):
-        e = lessons.parse(f"## L1 · A\ncount: {odd}\n")[1][0]
+        e = lessons.entries_of(lessons.parse(f"## L1 · A\ncount: {odd}\n"))[0]
         assert e.count == 0
+
+
+OK = "links: #1\nrule: r\nenforced by: x\nstatus: open\ncount: 1\n"
+BAD = "links: bad\nrule: r\nenforced by: x\nstatus: open\ncount: 1\n"
+CHECK = argparse.Namespace
+
+
+def test_free_block_before_entries(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    f = tmp_path / "L.md"
+    text = (
+        f"# Lessons\n\n## How to add\ntext\n\n## L1 · A\ncause: c-one\n{OK}\n"
+        f"## L2 · B\ncause: c-two\n{BAD}"
+    )
+    f.write_text(text, encoding="utf-8")
+    assert lessons.render(lessons.parse(text)) == text
+    assert lessons._check(CHECK(file=str(f))) == 1
+    assert "L2:" in capsys.readouterr().out
+    assert lessons._add(_args(f, cause="c-one")) == 0
+    es = lessons.entries_of(lessons.parse(f.read_text(encoding="utf-8")))
+    assert [e.number for e in es] == [1, 2] and es[0].count == 2
+
+
+def test_free_block_between_entries(tmp_path: Path) -> None:
+    f = tmp_path / "L.md"
+    text = (
+        f"## L1 · A\ncause: c-one\n{OK}\n## Summary\nrule: not a field\n\n"
+        f"## L2 · B\ncause: c-two\n{BAD}"
+    )
+    f.write_text(text, encoding="utf-8")
+    assert lessons._check(CHECK(file=str(f))) == 1
+    assert lessons._add(_args(f, cause="new-one")) == 0
+    out = f.read_text(encoding="utf-8")
+    assert out.index("## L1") < out.index("## Summary") < out.index("## L2") < out.index("## L3")
+
+
+def test_new_entry_goes_before_a_closing_block(tmp_path: Path) -> None:
+    f = tmp_path / "L.md"
+    f.write_text(f"## L1 · A\ncause: c-one\n{OK}\n## Summary\nend\n", encoding="utf-8")
+    assert lessons._add(_args(f, cause="new-one")) == 0
+    out = f.read_text(encoding="utf-8")
+    assert out.index("## L2") < out.index("## Summary")
+    assert lessons.render(lessons.parse(out)) == out
+
+
+def test_bad_link_refused(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    f = tmp_path / "L.md"
+    f.write_text(TEXT, encoding="utf-8")
+    assert lessons._add(_args(f, cause="new-one", link=["nope"])) == 2
+    assert "--link" in capsys.readouterr().out
+    assert f.read_text(encoding="utf-8") == TEXT
