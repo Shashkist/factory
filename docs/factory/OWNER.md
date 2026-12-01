@@ -29,7 +29,7 @@ Items only the owner can do (secrets, DNS, money, account and repository setting
      ```
      ["live-vps.json"]
      ```
-  4. On the second runner, set `FACTORY_RUNNER_AGENT` and `FACTORY_RUNNER_HOST` (letters, digits, `.`, `_`, `-`, up to 32 characters; the lane is headed `<agent> @ <host>`), then run `factory-tools progress publish --host <account>@<server>` with that key (the account of step 2 and the server that serves the page). For a private repository, also set `LF_REPOS_FILE` on that machine to the file that lists the repositories, so private titles are redacted before they leave it.
+  4. On the second runner, set `FACTORY_RUNNER_AGENT` and `FACTORY_RUNNER_HOST` (letters, digits, `.`, `_`, `-`, up to 32 characters; the lane is headed `<agent> @ <host>`), then run `factory-tools progress publish --host <account>@<server>` with that key (to label the lane's default-repository issues, put `FACTORY_RUNNER_REPO=<owner>/<name>` in front of that one command, not in the whole environment) (the account of step 2 and the server that serves the page). For a private repository, also set `LF_REPOS_FILE` on that machine to the file that lists the repositories, so private titles are redacted before they leave it.
   Check: the page shows a second lane headed with the agent and host, under the first lane.
 
 ## Questions

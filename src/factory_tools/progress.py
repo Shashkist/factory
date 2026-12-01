@@ -484,13 +484,20 @@ def _source_value(value: str) -> str:
     return value if _SOURCE_RE.fullmatch(value) else "unknown"
 
 
+_SOURCE_REPO_RE = re.compile(r"[A-Za-z0-9._-]{1,39}/[A-Za-z0-9._-]{1,100}")
+
+
 def render_source() -> dict[str, str]:
     """Who publishes this view: the claims identity, each value of a safe shape or `unknown`."""
     from factory_tools import claims
 
     agent = os.environ.get("FACTORY_RUNNER_AGENT") or "claude"
     host = os.environ.get("FACTORY_RUNNER_HOST") or claims.default_host()
-    return {"agent": _source_value(agent), "host": _source_value(host)}
+    out = {"agent": _source_value(agent), "host": _source_value(host)}
+    repo = os.environ.get("FACTORY_RUNNER_REPO") or ""
+    if _SOURCE_REPO_RE.fullmatch(repo):
+        out["repo"] = repo
+    return out
 
 
 def render(events: list[dict[str, Any]]) -> dict[str, Any]:

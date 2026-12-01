@@ -902,14 +902,15 @@ var FEED_NAME = /^live-[a-z0-9-]{1,24}\.json$/;
 var FEED_MAX = 4;
 var feedPending = false;
 var feedLast = Object.create(null);   // name -> last good feed
+var feedNamesLast = [];   // the last good feed name list, in lane order
 
 function getJson(url) {   // resolves to the parsed value, or undefined on any failure; never rejects
   var ctl = typeof AbortController === "function" ? new AbortController() : null;
   var timer = ctl ? setTimeout(function () { ctl.abort(); }, 10000) : null;
   function done(v) { if (timer !== null) clearTimeout(timer); return v; }
   return fetch(url + "?t=" + Date.now(), ctl ? { cache: "no-store", signal: ctl.signal } : { cache: "no-store" })
-    .then(function (r) { return r.ok ? r.text().then(function (raw) { return done(parseJson(raw)); }, done) : done(undefined); },
-      done);
+    .then(function (r) { return r.ok ? r.text().then(function (raw) { return done(parseJson(raw)); }, function () { return done(undefined); }) : done(undefined); },
+      function () { return done(undefined); });
 }
 
 function parseJson(raw) {
@@ -940,9 +941,11 @@ function renderFeeds(names) {
     var lane = el("div", null, "live-box live-feed");
     lane.appendChild(el("h3", laneHead(d) || "unknown runner", "live-lane-head"));
     lane.appendChild(el("div", runnerText(d.runner || {}) + liveAgeText(d), "live-runner"));
+    var own = d.source && typeof d.source.repo === "string" && /^[A-Za-z0-9._-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(d.source.repo) ? d.source.repo : "";   // the runner's own repository
     arr(d.issues).filter(function (i) { return i && Number(i.issue) > 0; }).forEach(function (i) {
-      var other = S(i.repo) && canonRepo(S(i.repo)) !== selRepo;   // an issue of another repository keeps its short name
-      lane.appendChild(el("div", (other ? shortRepo(i.repo) + "#" + i.issue : laneLabel(S(i.repo), i.issue)) + " " + S(i.title) + (S(i.station) ? " (" + S(i.station) + ")" : ""), "live-issue"));
+      var repo = S(i.repo) || own;   // repo "" = the runner's default repository, named by source.repo when the feed says so
+      var other = repo && canonRepo(repo) !== selRepo;   // an issue of another repository keeps its short name
+      lane.appendChild(el("div", (other ? shortRepo(repo) + "#" + i.issue : laneLabel(repo, i.issue)) + " " + S(i.title) + (S(i.station) ? " (" + S(i.station) + ")" : ""), "live-issue"));
     });
     arr(d.agents).forEach(function (a) {
       if (!a || typeof a !== "object") return;
@@ -958,8 +961,9 @@ function pollFeeds() {
   feedPending = true;
   getJson("feeds.json")
     .then(function (list) {
-      if (list === undefined) return Object.keys(feedLast);   // a failed fetch keeps the last good names
-      return feedNames(list);
+      if (list === undefined) return feedNamesLast.slice();   // a failed fetch keeps the last good names, in order
+      feedNamesLast = feedNames(list);
+      return feedNamesLast;
     })
     .then(function (names) {
       return Promise.all(names.map(function (n) {
