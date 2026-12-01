@@ -1006,6 +1006,17 @@ in force · factory · 2026-12-01 · revertible
 **Alternatives.** The command writes the README itself (breaks "read-only"; the exam checks that nothing is written); a retro due at once for ever on a missing README (the clock never starts); take the start date from git history (CI checks out with depth 1).
 **Revert.** Drop the README step from the skill line and make `retro due` start the clock itself; remove the `/factory:retro` guard when #170 lands.
 
+## D84 · #215: a feed names its runner's repository in `source.repo`, only when the runner says so
+in force · factory · 2026-12-01 · revertible
+
+**Context.** #215 criterion 2: an issue of a second runner's own default repository is rendered with `repo: ""` and the page labels it with the page's first repository. The issue suggests carrying the default repository in `source`. Older exams pin the view exactly: `source == {"agent", "host"}` (#140 live), the top-level keys of `live.json` (ported progress test) and `repo: ""` on default-repository events (#13). The #215 exam pins the page reading `source.repo` (a full `owner/name`).
+**Decision.**
+1. `render_source()` adds `repo` only when `FACTORY_RUNNER_REPO` is set to a valid `owner/name` (the same character rule as the other source values, one `/`); otherwise `source` stays `{agent, host}`, so every older exam keeps its exact shape. The schema stays 1; no new top-level key; issue and event `repo` values stay as they are.
+2. The page labels a feed issue with `repo: ""` by the feed's `source.repo` when it is a valid `owner/name`, else as before (the page's first repository). Junk values change nothing.
+3. A runner that publishes a second lane sets `FACTORY_RUNNER_REPO` next to `FACTORY_RUNNER_AGENT` and `FACTORY_RUNNER_HOST` (the runner install for OpenCode writes it where it writes the other two; `docs/tools.md` says so).
+**Alternatives.** Fill each default-repository issue's `repo` in the renderer (contradicts the #13 exam's `repo: ""`); a new top-level key (contradicts the ported key whitelist); derive the repository from `git remote` at render time (a hidden input that changes the view of every older test world).
+**Revert.** Drop `repo` from `render_source()` and the `source.repo` read in `app.js`; the exam's criterion 2 red case goes back to red.
+
 ## D85 · #169: `retro collect` reads job durations from the newest 50 runs and runs its calls side by side
 in force · factory · 2026-12-01 · revertible
 
