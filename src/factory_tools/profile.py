@@ -390,6 +390,13 @@ def load_profile(
         text = Path(path).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         return None, [Problem("", f"cannot read {path}: {exc}", fatal=True)]
+    return load_profile_text(text, root)
+
+
+def load_profile_text(
+    text: str, root: Path | None = None
+) -> tuple[ShippingProfile | None, list[Problem]]:
+    """Validate profile text (what `load_profile` does after reading the file)."""
     loader = _Loader(text)
     try:
         try:

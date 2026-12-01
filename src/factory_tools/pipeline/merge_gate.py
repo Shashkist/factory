@@ -5,8 +5,10 @@ Prints `MERGE`, or one `HOLD: <reason>` line per reason. Exit 0 / 1. Read-only.
 
 from __future__ import annotations
 
+import base64
 import json
 import re
+import urllib.parse
 from collections.abc import Hashable
 from pathlib import Path
 from typing import Any
@@ -46,7 +48,7 @@ def _check_reasons(checks: list[dict[str, Any]], exam_gate: str = EXAM_GATE) -> 
     reasons = []
     for c in checks:
         name = c.get("name") or c.get("context") or "?"
-        state = (c.get("conclusion") or c.get("state") or "").upper()
+        state = _check_state(c)
         if c.get("status", "COMPLETED") != "COMPLETED" or state in ("", "PENDING", "EXPECTED"):
             reasons.append(f"{name} is pending")
         elif state not in PASSED or (
@@ -85,18 +87,52 @@ def _heavy_reasons(
     return []
 
 
-def _profile_keys(path: str | None) -> tuple[str | None, str | None, list[str]]:
-    """The heavy_check and changes_check keys, and a HOLD reason when the profile is broken.
+def _profile_keys(
+    path: str | None, gh: claims.Run, base: str
+) -> tuple[str | None, str | None, list[str]]:
+    """The heavy_check and changes_check keys, and a HOLD reason when the profile is unusable.
 
-    No `--profile` and no default file means no rule.
+    `--profile PATH` wins: that file only. Without it the profile is the one of the gate's
+    repository at the PR's base branch (D83); not found means no rule, any other failure holds.
+    The working directory's profile is never read.
     """
-    if path is None and not Path(PROFILE).is_file():
-        return None, None, []
-    prof, problems = profile_mod.load_profile(path or PROFILE)
+    if path is not None:
+        prof, problems = profile_mod.load_profile(path)
+    else:
+        remote = _remote_profile(gh, base)
+        if remote is None:
+            return None, None, []
+        if isinstance(remote, str):
+            return None, None, [remote]
+        prof, problems = remote
     if prof is None:
         why = problems[0].message if problems else "invalid"
         return None, None, [f"the profile cannot be used: {why}"]
     return prof.heavy_check, prof.changes_check, []
+
+
+def _remote_profile(gh: claims.Run, base: str) -> Any:
+    """None (no profile), a HOLD reason (str), or the loader's (profile, problems)."""
+    ref = urllib.parse.quote(base, safe="")
+    try:
+        text = gh(["api", f"repos/{{owner}}/{{repo}}/contents/{PROFILE}?ref={ref}"])
+    except (RuntimeError, OSError) as exc:
+        if "404" in str(exc) or "not found" in str(exc).lower():
+            return None
+        return f"the profile at the base branch cannot be read: {exc}"
+    try:
+        data = json.loads(text)
+        if not isinstance(data, dict) or data.get("type") != "file":
+            raise ValueError("not a file")
+        raw = data.get("content")
+        if not isinstance(raw, str) or not raw:
+            raise ValueError("no content")
+        decoded = base64.b64decode(raw, validate=False)
+        if base64.b64encode(decoded).decode() != "".join(raw.split()):
+            raise ValueError("content is not base64")
+        return profile_mod.load_profile_text(decoded.decode("utf-8"))
+    except ValueError as exc:
+        return f"the profile at the base branch cannot be used: {exc}"
 
 
 class _NotPlain:
@@ -430,7 +466,7 @@ def _binding_reasons(checks: list[dict[str, Any]], exam_gate: str, reads: _Reads
     reasons = []
     for c in checks:
         name = c.get("name") or c.get("context") or ""
-        state = (c.get("conclusion") or c.get("state") or "").upper()
+        state = _check_state(c)
         if c.get("status", "COMPLETED") != "COMPLETED" or state != "SUCCESS":
             continue
         if name == exam_gate:
@@ -666,7 +702,7 @@ def decide(
     gh = claims.scoped(run, repo)
     fields = (
         "number,author,body,headRefName,headRefOid,isCrossRepository,commits,statusCheckRollup,comments,"
-        "url,closingIssuesReferences"
+        "url,closingIssuesReferences,baseRefName"
     )
     pr = json.loads(gh(["pr", "view", pr_number, "--json", fields]))
     head = pr["headRefOid"].lower()
@@ -724,7 +760,7 @@ def decide(
 
     names: list[str] = []
     reasons += _commit_reasons(pr, run, repo, exam_paths, ci_paths, decisions=decisions, seen=names)
-    heavy, changes, broken = _profile_keys(profile)
+    heavy, changes, broken = _profile_keys(profile, gh, str(pr.get("baseRefName") or "main"))
     reasons += broken
     if heavy:
         reasons += _heavy_reasons(checks, names, heavy, changes)
