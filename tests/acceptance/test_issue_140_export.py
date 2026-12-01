@@ -21,7 +21,7 @@ Contract chosen for the tests (run as `python -m factory_tools export ...`):
             action); the last rule matching both wins; `*` matches anything including `/`; a
             pattern ending in " *" also matches the value without that tail. A tool given as a
             plain string is one `*` pattern. No match is "ask" (not allowed).
-  profile   `<cwd>/.factory/factory.yaml` key `exam` (a list of globs) names the exam files; the
+  profile   `<--out>/.factory/factory.yaml` key `exam` (a list of globs) names the exam files; the
             committed repository has none, so the default exam applies: top-level `tests/`
             (also tested under a directory) plus conftest.py, pytest.ini, tox.ini, setup.cfg.
   edit      a role may edit when its plugin `tools` list has Edit or Write and its
@@ -474,7 +474,16 @@ def test_read_only_roles_cannot_edit(out: Path, role: str) -> None:
 
 
 def test_exam_globs_come_from_the_profile(tmp_path: Path) -> None:
-    _, dest = project(tmp_path, exam=["labs/*/tests/acceptance/**"])
+    repo = tmp_path / "repo"
+    shutil.copytree(PLUGIN, repo / "plugin")
+    dest = tmp_path / "out"
+    (dest / ".factory").mkdir(parents=True)
+    (dest / ".factory" / "factory.yaml").write_text(
+        yaml.safe_dump({"methodology": "v0.3.0", "exam": ["labs/*/tests/acceptance/**"]}),
+        encoding="utf-8",
+    )
+    r = export("--agent", "opencode", "--out", str(dest), cwd=repo)
+    assert r.returncode == 0, r.stdout + r.stderr
     nested = "labs/manager/tests/acceptance/test_x.py"
     assert effective(dest, "implementer", "edit", nested) == "deny"
     assert effective(dest, "implementer", "edit", "src/x.py") == "allow"

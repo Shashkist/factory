@@ -73,12 +73,90 @@ def test_edit_rights_follow_tools_and_disallowed_tools() -> None:
     }
 
 
-def test_exam_globs_come_from_the_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.chdir(tmp_path)
-    assert export._exam_globs() == export.DEFAULT_EXAM
+def test_exam_rules_come_from_the_target_profile(tmp_path: Path) -> None:
+    defaults = (export.DEFAULT_EXAM, export.DEFAULT_UNIT, export.DEFAULT_HOOKS)
+    assert export._exam_rules(None) == defaults
+    assert export._exam_rules(tmp_path) == defaults
     (tmp_path / ".factory").mkdir()
-    (tmp_path / ".factory" / "factory.yaml").write_text("exam: [a/**]\n", encoding="utf-8")
-    assert export._exam_globs() == ("a/**",)
+    profile = tmp_path / ".factory" / "factory.yaml"
+    profile.write_text("methodology: x\n", encoding="utf-8")
+    assert export._exam_rules(tmp_path) == defaults
+    profile.write_text("exam: [a/**, 'x?.py']\n", encoding="utf-8")
+    exam, unit, hooks = export._exam_rules(tmp_path)
+    assert exam[:2] == ("a/**", "x?.py")
+    assert {"conftest.py", "*/pytest.ini", "tox.ini"} <= set(exam)
+    assert unit == ()
+    assert hooks == export.DEFAULT_HOOKS
+
+
+def test_profile_globs_are_normalised_like_the_judge(tmp_path: Path) -> None:
+    (tmp_path / ".factory").mkdir()
+    (tmp_path / ".factory" / "factory.yaml").write_text("exam: [specs/, ./x/*]\n", encoding="utf-8")
+    assert export._exam_rules(tmp_path)[0][:2] == ("specs/**", "x/*")
+
+
+def test_profile_that_is_not_a_mapping_is_refused(tmp_path: Path) -> None:
+    (tmp_path / ".factory").mkdir()
+    (tmp_path / ".factory" / "factory.yaml").write_text("- a\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="not a mapping"):
+        export._exam_rules(tmp_path)
+
+
+def test_siblings_deny_dot_entries_after_the_allow(tmp_path: Path) -> None:
+    plugin = make_plugin(tmp_path)
+    target = tmp_path / "work" / "project"
+    target.mkdir(parents=True)
+    ext = export._config(f"{(tmp_path / 'work').as_posix()}/*")["permission"]["external_directory"]
+    keys = list(ext)
+    assert ext[keys[-1]] == "deny" and keys[-1].endswith("/work/.*")
+    assert keys[-2].endswith("/work/*")
+    assert '/work/.*": "deny"' in export.build(plugin, target, siblings=True)["opencode.json"]
+
+
+def test_siblings_refused_for_home_and_root_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plugin = make_plugin(tmp_path)
+    home = tmp_path / "home"
+    (home / "repo").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    with pytest.raises(ValueError, match="--siblings"):
+        export.build(plugin, home / "repo", siblings=True)
+    export.build(plugin, home / "repo")
+    root = Path(tmp_path.anchor)
+    with pytest.raises(ValueError, match="--siblings"):
+        export.build(plugin, root / "repo", siblings=True)
+
+
+def test_exam_rules_refuse_a_character_class(tmp_path: Path) -> None:
+    (tmp_path / ".factory").mkdir()
+    (tmp_path / ".factory" / "factory.yaml").write_text("exam: ['a/[!u]*']\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"a/\[!u\]\*"):
+        export._exam_rules(tmp_path)
+
+
+def test_unit_tests_open_to_the_implementer_only_and_hooks_stay_exam() -> None:
+    meta = {"tools": "Edit"}
+    exam, unit, hooks = ("t/*",), ("t/unit/*",), ("*.pth",)
+    impl = export._role_permission("implementer", meta, exam, unit, hooks)["edit"]
+    assert list(impl.items()) == [("t/*", "deny"), ("t/unit/*", "allow"), ("*.pth", "deny")]
+    writer = export._role_permission("exam-writer", meta, exam, unit, hooks)["edit"]
+    assert list(writer.items()) == [
+        ("*", "deny"),
+        ("t/*", "allow"),
+        ("t/unit/*", "deny"),
+        ("*.pth", "allow"),
+    ]
+
+
+def test_siblings_pattern_is_the_absolute_parent_of_the_target(tmp_path: Path) -> None:
+    plugin = make_plugin(tmp_path)
+    target = tmp_path / "work" / "project"
+    target.mkdir(parents=True)
+    plain = export.build(plugin, target)["opencode.json"]
+    assert tmp_path.as_posix() not in plain
+    flagged = export.build(plugin, target, siblings=True)["opencode.json"]
+    assert f'"{(tmp_path / "work").resolve().as_posix()}/*": "allow"' in flagged
 
 
 def test_check_reports_extra_files_and_write_removes_them(tmp_path: Path) -> None:

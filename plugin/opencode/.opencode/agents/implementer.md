@@ -15,10 +15,23 @@ permission:
     '*/conftest.py': deny
     pytest.ini: deny
     '*/pytest.ini': deny
+    .pytest.ini: deny
+    '*/.pytest.ini': deny
+    pytest.toml: deny
+    '*/pytest.toml': deny
+    .pytest.toml: deny
+    '*/.pytest.toml': deny
     tox.ini: deny
     '*/tox.ini': deny
     setup.cfg: deny
     '*/setup.cfg': deny
+    tests/unit/*: allow
+    '*/tests/unit/*': allow
+    '*.pth': deny
+    sitecustomize*: deny
+    '*/sitecustomize*': deny
+    usercustomize*: deny
+    '*/usercustomize*': deny
 ---
 <!-- generated from plugin/agents/implementer.md by factory-tools export, do not edit -->
 

@@ -16,10 +16,23 @@ permission:
     '*/conftest.py': allow
     pytest.ini: allow
     '*/pytest.ini': allow
+    .pytest.ini: allow
+    '*/.pytest.ini': allow
+    pytest.toml: allow
+    '*/pytest.toml': allow
+    .pytest.toml: allow
+    '*/.pytest.toml': allow
     tox.ini: allow
     '*/tox.ini': allow
     setup.cfg: allow
     '*/setup.cfg': allow
+    tests/unit/*: deny
+    '*/tests/unit/*': deny
+    '*.pth': allow
+    sitecustomize*: allow
+    '*/sitecustomize*': allow
+    usercustomize*: allow
+    '*/usercustomize*': allow
 ---
 <!-- generated from plugin/agents/exam-writer.md by factory-tools export, do not edit -->
 
