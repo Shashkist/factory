@@ -859,6 +859,12 @@ in force · factory · 2026-12-01 · revertible
 **Why.** A slug is a deterministic recurrence key; comparing free-text root causes is not. Placing the file beside the decisions file follows D68's choice for retro reports, so one profile key moves both.
 **Alternatives.** YAML or JSON ledger (harder to read in a pull request diff); matching recurrence by root-cause text similarity (non-deterministic); one PR across both repositories (not possible).
 **Revert.** Remove the `lessons` command and the skill line; the ledger files stay as plain documents.
+**Amendment 1 (2026-12-01, #195 round 2, the last).**
+Decides: #195 round 3
+1. Round 2 found a regression in the round 1 fix: a `## ` heading that is not `L<n>` hid every later entry from `check`, `list` and `add`. A `## L<n> ·` heading always starts an entry. Any other `## ` heading starts a free block that lasts until the next `## ` heading; a free block before the first entry belongs to the preamble, and free blocks after entries keep their place. `add` inserts a new entry right after the last entry, before any free blocks that follow it.
+2. `add` refuses a `--link` that `check` would reject (exit 2), as it already does for `--cause`. The profile error names the profile file.
+3. The manager has the fix made past the review limit; a fresh reviewer verifies only that fix and its verdict is posted as `Review round 3`.
+4. Item 1's path for this repository (`docs/factory/LESSONS.md`) holds once #186 gives it a profile; until then the tool resolves `.factory/LESSONS.md` here, and no ledger is created in this repository before #186.
 
 ## D74 · #186 waits for #193 item 3, and its exam must not need git history
 in force · factory · 2026-12-01 · revertible
