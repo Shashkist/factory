@@ -176,7 +176,9 @@ def test_profile_flag_wins_over_the_remote_profile(make, tmp_path):
 
 BASE = "release-1.2"
 HEAD_REF = "f/5-x"
-LONG_KEYS = "# " + "a long comment line to make the base64 wrap\n" * 6 + KEYS
+LONG_KEYS = (
+    "".join("# a long comment line to make the base64 wrap\n" for _ in range(6)) + KEYS
+)
 
 
 def test_the_profile_is_read_by_one_contents_call_at_the_base_branch_of_repo(make):
