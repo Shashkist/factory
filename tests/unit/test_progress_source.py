@@ -43,9 +43,15 @@ def test_repo_is_added_only_when_valid(monkeypatch):
     monkeypatch.setenv("FACTORY_RUNNER_REPO", "Shashkist/factory")
     want = {"agent": "opencode", "host": "box", "repo": "Shashkist/factory"}
     assert progress.render_source() == want
-    for bad in ("", "factory", "a/b/c", "a b/c", "/x", "x/", "https://x/y", "a/" + "b" * 33):
+    for bad in ("", "factory", "a/b/c", "a b/c", "/x", "x/", "https://x/y",
+                "a/" + "b" * 101, "a" * 40 + "/b"):
         monkeypatch.setenv("FACTORY_RUNNER_REPO", bad)
         assert set(progress.render_source()) == {"agent", "host"}
+
+
+def test_repo_allows_github_lengths(monkeypatch):
+    monkeypatch.setenv("FACTORY_RUNNER_REPO", "a" * 39 + "/" + "b" * 100)
+    assert progress.render_source()["repo"] == "a" * 39 + "/" + "b" * 100
 
 
 def test_the_longest_value_is_kept():

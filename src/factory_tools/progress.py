@@ -484,7 +484,7 @@ def _source_value(value: str) -> str:
     return value if _SOURCE_RE.fullmatch(value) else "unknown"
 
 
-_SOURCE_REPO_RE = re.compile(r"[A-Za-z0-9._-]{1,32}/[A-Za-z0-9._-]{1,32}")
+_SOURCE_REPO_RE = re.compile(r"[A-Za-z0-9._-]{1,39}/[A-Za-z0-9._-]{1,100}")
 
 
 def render_source() -> dict[str, str]:
