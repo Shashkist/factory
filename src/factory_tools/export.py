@@ -231,8 +231,11 @@ def build(plugin: Path, target: Path | None = None, siblings: bool = False) -> d
     parent = None
     if target and siblings:
         up = target.resolve().parent
-        if up == up.parent or up == Path.home().resolve():
-            raise ValueError(f"--siblings is refused: {up.as_posix()} is a home folder or a root")
+        if up == up.parent or Path.home().resolve().is_relative_to(up):
+            raise ValueError(
+                f"--siblings is refused: {up.as_posix()} contains the home folder or is a root, "
+                "so the sibling allow would reach the home folder"
+            )
         parent = f"{up.as_posix().rstrip('/')}/*"
     for src in sorted((plugin / "agents").glob("*.md")):
         meta, body = _split(_read(src))

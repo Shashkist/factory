@@ -128,6 +128,18 @@ def test_siblings_refused_for_home_and_root_parent(
         export.build(plugin, root / "repo", siblings=True)
 
 
+def test_siblings_refused_when_parent_contains_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plugin = make_plugin(tmp_path)
+    home = tmp_path / "work" / "home"
+    (tmp_path / "work" / "repo").mkdir(parents=True)
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    with pytest.raises(ValueError, match="home"):
+        export.build(plugin, tmp_path / "work" / "repo", siblings=True)
+
+
 def test_exam_rules_refuse_a_character_class(tmp_path: Path) -> None:
     (tmp_path / ".factory").mkdir()
     (tmp_path / ".factory" / "factory.yaml").write_text("exam: ['a/[!u]*']\n", encoding="utf-8")
