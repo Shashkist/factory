@@ -391,6 +391,20 @@ Options: `--repo` (repeatable; default every repository of `docs/factory/repos.y
 
 Exit codes: 0 every repository was read (also with nothing ready, then nothing is printed), 1 a repository could not be read (it is named on stderr; the others are still printed) or no repository is known (empty list and no `--repo`), 2 usage error.
 
+## `factory-tools retro`
+
+### `factory-tools retro due`
+
+Is a retrospective due for a repository (spec section 20). Read-only; the only `gh` call is `issue list -R`.
+
+```
+factory-tools retro due --repo OWNER/NAME [--profile PATH] [--today YYYY-MM-DD]
+```
+
+Run in the checkout. The retros folder is read from the repository root of the profile (the parent of `.factory/`, else the working directory), not from the repository named by `--repo`, so a pass over several repositories runs it in each repository's own clone. The last retro is the newest report in the retros folder (beside the decisions file of the profile: `docs/factory/retros/` here, `.factory/retros/` without one) whose first 15 lines say `status: complete`; the date is the one in the file name (`<date>.md`, then `<date>-2.md`). Closed issues since = issues closed on or after that date (the count is asked with `gh issue list -R <repo> --state closed --search "closed:>=<date>"`). With no complete report the first date in the folder's `README.md` starts the clock; with neither, a retro is due at once. A newest report marked `status: unfinished` is due (resume it). Defaults: 15 issues or 3 days, set by the profile key `retro: {every_issues, every_days}`; `retro: off` is never due. Days and dates are UTC; `--today` (a `YYYY-MM-DD`; bad values are a usage error) replaces the clock.
+
+Prints one line with the counts. Exit codes: 0 due, 1 not due (or off), 4 no verdict (gh failed, the profile is invalid, or the README.md start date is missing or unreadable; reason on stderr, nothing on stdout).
+
 ## `factory-tools runner`
 
 One headless manager pass, started by the operating system's scheduler.

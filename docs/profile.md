@@ -109,6 +109,21 @@ ship:
   deploy: Deploy
 ```
 
+## Retrospective
+
+### `retro`
+
+Optional. When the retrospective is due (spec section 20, `factory-tools retro due`). Either the word `off`, which turns the trigger off, or a mapping; any other key is an error.
+
+- `every_issues`: closed issues since the last retro, a positive integer. Default 15.
+- `every_days`: days since the last retro, a positive integer. Default 3.
+
+```yaml
+retro:
+  every_issues: 15
+  every_days: 3
+```
+
 ## `research_hints`
 
 List of strings: places to look when a design question needs research. Default: `[]`.
@@ -176,6 +191,9 @@ smoke:
 ship:
   ci: CI
   deploy: Deploy
+retro:
+  every_issues: 15
+  every_days: 3
 research_hints: [KodeKloud, Killercoda, iximiuz Labs, Instruqt]
 areas:
   manager: ["labs/manager/**"]

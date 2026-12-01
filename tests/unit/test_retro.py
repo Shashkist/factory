@@ -1,0 +1,114 @@
+import argparse
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+import pytest
+
+from factory_tools import profile, retro
+
+
+def test_reports_sort_by_date_then_suffix(tmp_path: Path) -> None:
+    for n in ("2026-11-02.md", "2026-11-02-2.md", "2026-11-01.md", "notes.md"):
+        (tmp_path / n).write_text("x", encoding="utf-8")
+    assert [r[2].name for r in retro._reports(tmp_path)] == [
+        "2026-11-01.md",
+        "2026-11-02.md",
+        "2026-11-02-2.md",
+    ]
+
+
+def test_status_only_in_the_first_15_lines(tmp_path: Path) -> None:
+    f = tmp_path / "a.md"
+    f.write_text("\n" * 15 + "status: complete\n", encoding="utf-8")
+    assert retro._status(f) is None
+    f.write_text("# r\nstatus: Complete\n", encoding="utf-8")
+    assert retro._status(f) == "complete"
+
+
+def test_off_is_never_due() -> None:
+    p = profile.ShippingProfile(methodology="0.1", retro=profile.Retro(off=True))
+    due, why = retro.decide("o/r", p, date(2026, 12, 1))
+    assert not due and "off" in why
+
+
+def test_no_report_is_due_without_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert retro.decide("o/r", None, date(2026, 12, 1))[0]
+
+
+def test_gh_failure_is_no_verdict(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    folder = tmp_path / ".factory" / "retros"
+    folder.mkdir(parents=True)
+    (folder / "2026-11-30.md").write_text("status: complete\n", encoding="utf-8")
+
+    def boom(*a: object, **k: object) -> None:
+        raise OSError("x")
+
+    monkeypatch.setattr(retro.subprocess, "run", boom)
+    with pytest.raises(retro.NoVerdict):
+        retro.decide("o/r", None, date(2026, 12, 1))
+
+
+def _readme(tmp_path: Path, text: str) -> None:
+    folder = tmp_path / ".factory" / "retros"
+    folder.mkdir(parents=True)
+    (folder / "README.md").write_text(text, encoding="utf-8")
+
+
+def test_folder_comes_from_the_given_root_not_the_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "other"
+    _readme(root, "Started: 2026-11-30\n")
+    monkeypatch.chdir(tmp_path)  # no retros folder here: it would be due at once
+    monkeypatch.setattr(retro, "_closed_dates", lambda repo, since: [])
+    due, why = retro.decide("o/r", None, date(2026, 12, 1), root)
+    assert not due and "1 days" in why
+
+
+def test_unreadable_readme_date_is_no_verdict(tmp_path: Path) -> None:
+    _readme(tmp_path, "Started: 2026-13-45\n")
+    with pytest.raises(retro.NoVerdict):
+        retro.decide("o/r", None, date(2026, 12, 1), tmp_path)
+
+
+def test_readme_without_a_date_is_no_verdict(tmp_path: Path) -> None:
+    _readme(tmp_path, "# Retros\n")
+    with pytest.raises(retro.NoVerdict):
+        retro.decide("o/r", None, date(2026, 12, 1), tmp_path)
+
+
+def test_readme_that_cannot_be_read_is_no_verdict(tmp_path: Path) -> None:
+    folder = tmp_path / ".factory" / "retros"
+    folder.mkdir(parents=True)
+    (folder / "README.md").write_bytes(b"\xff\xfe\x00bad")
+    with pytest.raises(retro.NoVerdict):
+        retro.decide("o/r", None, date(2026, 12, 1), tmp_path)
+
+
+def test_issues_closed_on_the_retro_day_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _readme(tmp_path, "Started: 2026-11-30\n")
+    monkeypatch.setattr(retro, "_closed_dates", lambda repo, since: [date(2026, 11, 30)] * 15)
+    assert retro.decide("o/r", None, date(2026, 12, 1), tmp_path)[0]
+
+
+def test_today_option_is_a_date_and_a_bad_one_is_a_usage_error() -> None:
+    assert retro._iso_date("2026-12-01") == date(2026, 12, 1)
+    with pytest.raises(argparse.ArgumentTypeError):
+        retro._iso_date("tomorrow")
+
+
+def test_the_default_today_is_the_utc_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[date] = []
+
+    def fake(r: str, p: object, today: date, root: Path) -> tuple[bool, str]:
+        seen.append(today)
+        return True, "x"
+
+    monkeypatch.setattr(retro, "decide", fake)
+    args = argparse.Namespace(today=None, profile="nowhere/none.yaml", repo="o/r")
+    assert retro.run_command(args) == 0
+    assert seen == [datetime.now(UTC).date()]

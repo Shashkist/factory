@@ -5,7 +5,7 @@ The factory reviews its own record on a fixed rhythm and turns the findings into
 ## Cadence
 
 - A retro is due per repository, after 15 closed issues or 3 days since the last retro, whichever comes first.
-- The profile can change both numbers with a `retro` key (`every_issues`, `every_days`). The key is added by #168 and is not accepted yet; until then the defaults apply.
+- The profile can change both numbers with a `retro` key (`every_issues`, `every_days`). The key was added by #168 and is accepted since then (`factory-tools profile check` validates it); `retro: off` turns the trigger off.
 - "The last retro" is the newest report marked complete: its header says `status: complete`. With no complete report, the clock starts at the first pass that runs a methodology holding section 20. That first pass writes the start date into `README.md` in the retros folder.
 - A due retro replaces the next new claim of that repository. An open incident p0 is still claimed first. In-flight work finishes first; nothing is dropped or interrupted.
 - A retro that runs out of its pass leaves its report marked `status: unfinished`. The next pass of that repository resumes it before any new claim. After a complete retro the rest of the pass works as usual.
