@@ -1,3 +1,5 @@
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -153,6 +155,30 @@ def test_siblings_refused_for_an_extended_length_spelling(
     out = Path("\\\\?\\" + str((tmp_path / "work" / "repo").resolve()))
     with pytest.raises(ValueError, match="home"):
         export.build(plugin, out, siblings=True)
+
+
+def test_siblings_refused_when_home_is_a_link_held_by_the_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plugin = make_plugin(tmp_path)
+    real = tmp_path / "real" / "me"
+    real.mkdir(parents=True)
+    users = tmp_path / "users"
+    users.mkdir()
+    link = users / "me"
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError:
+        if os.name != "nt":
+            raise
+        mklink = ["cmd", "/c", "mklink", "/J", str(link), str(real)]
+        made = subprocess.run(mklink, capture_output=True)
+        if made.returncode != 0:
+            pytest.skip("cannot create a directory link here")
+    (users / "myrepo").mkdir()
+    monkeypatch.setattr(Path, "home", lambda: link)
+    with pytest.raises(ValueError, match="home"):
+        export.build(plugin, users / "myrepo", siblings=True)
 
 
 def test_siblings_refused_for_a_case_variant_spelling(

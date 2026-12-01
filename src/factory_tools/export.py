@@ -222,13 +222,19 @@ def _config(siblings: str | None = None) -> dict[str, Any]:
 
 
 def _reaches_home(up: Path) -> bool:
-    """True for a root, or a folder that is or contains the home folder, in any spelling."""
-    home = Path.home().resolve()
-    if up == up.parent or home.is_relative_to(up):
+    """True for a root, or a folder that is or contains the home folder, in any spelling.
+
+    The home folder is checked both as written (agents use `$HOME` and `~` as they find them, and
+    OpenCode matches path text without resolving links) and resolved, so a home that is itself a
+    junction or symlink does not leave the folder holding it unchecked.
+    """
+    raw = Path.home()
+    homes = {raw.absolute(), raw.resolve()}
+    if up == up.parent or any(h.is_relative_to(up) for h in homes):
         return True
     if not up.exists():
         return False
-    for a in (home, *home.parents):
+    for a in {a for h in homes for a in (h, *h.parents)}:
         try:
             if os.path.samefile(up, a):
                 return True
