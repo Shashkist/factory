@@ -17,6 +17,8 @@ import yaml
 
 AGENTS = ("opencode",)
 ENTRY_SKILL = "factory"
+# The judge's defaults (ci/exam_integrity.py): the exam, then what the implementer may still edit
+# (tests/unit/), then the interpreter start hooks, which stay exam even under tests/unit/.
 DEFAULT_EXAM = (
     "tests/*",
     "*/tests/*",
@@ -24,11 +26,26 @@ DEFAULT_EXAM = (
     "*/conftest.py",
     "pytest.ini",
     "*/pytest.ini",
+    ".pytest.ini",
+    "*/.pytest.ini",
+    "pytest.toml",
+    "*/pytest.toml",
+    ".pytest.toml",
+    "*/.pytest.toml",
     "tox.ini",
     "*/tox.ini",
     "setup.cfg",
     "*/setup.cfg",
 )
+DEFAULT_UNIT = ("tests/unit/*", "*/tests/unit/*")
+DEFAULT_HOOKS = (
+    "*.pth",
+    "sitecustomize*",
+    "*/sitecustomize*",
+    "usercustomize*",
+    "*/usercustomize*",
+)
+Rules = tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]
 GENERATED_TREES = (".opencode/agents", ".opencode/skills", ".opencode/commands")
 
 # One tool call is all OpenCode's permissions see; the last matching rule wins, `*` crosses `/`,
@@ -119,14 +136,21 @@ def _read(path: Path) -> str:
     return path.read_bytes().decode("utf-8").replace("\r\n", "\n")
 
 
-def _exam_globs() -> tuple[str, ...]:
-    """The profile's ``exam`` globs, else the judge's defaults."""
-    path = Path(".factory/factory.yaml")
-    if path.is_file():
+def _exam_rules(target: Path | None) -> Rules:
+    """(exam, unit, hooks) globs: the ``exam`` key of ``target``'s profile, else the defaults.
+
+    A profile glob with a character class is refused: OpenCode's escaping would not keep it.
+    """
+    path = target / ".factory" / "factory.yaml" if target else None
+    if path and path.is_file():
         exam = (yaml.safe_load(_read(path)) or {}).get("exam")
         if isinstance(exam, list) and exam:
-            return tuple(str(g) for g in exam)
-    return DEFAULT_EXAM
+            globs = tuple(str(g) for g in exam)
+            for g in globs:
+                if "[" in g:
+                    raise ValueError(f"exam glob with a character class is not supported: {g}")
+            return globs, (), ()
+    return DEFAULT_EXAM, DEFAULT_UNIT, DEFAULT_HOOKS
 
 
 def _tools(value: Any) -> set[str]:
@@ -140,20 +164,38 @@ def _can_edit(meta: dict[str, Any]) -> bool:
     return bool(allowed - _tools(meta.get("disallowedTools")))
 
 
-def _role_permission(role: str, meta: dict[str, Any], exam: tuple[str, ...]) -> dict[str, Any]:
+def _role_permission(
+    role: str,
+    meta: dict[str, Any],
+    exam: tuple[str, ...],
+    unit: tuple[str, ...] = (),
+    hooks: tuple[str, ...] = (),
+) -> dict[str, Any]:
     bash = {p: "deny" for p in PUSH_MAIN_DENY}
     if not _can_edit(meta):
         edit: Any = "deny"
     elif role == "implementer":
-        edit = {g: "deny" for g in exam}
+        edit = {
+            **{g: "deny" for g in exam},
+            **{g: "allow" for g in unit},
+            **{g: "deny" for g in hooks},
+        }
     elif role == "exam-writer":
-        edit = {"*": "deny", **{g: "allow" for g in exam}}
+        edit = {
+            "*": "deny",
+            **{g: "allow" for g in exam},
+            **{g: "deny" for g in unit},
+            **{g: "allow" for g in hooks},
+        }
     else:
         edit = "allow"
     return {"bash": bash, "edit": edit}
 
 
-def _config() -> dict[str, Any]:
+def _config(siblings: str | None = None) -> dict[str, Any]:
+    external = {"*": "deny", "../*": "allow"}
+    if siblings:
+        external[siblings] = "allow"
     return {
         "$schema": "https://opencode.ai/config.json",
         "instructions": ["CLAUDE.md"],
@@ -162,24 +204,28 @@ def _config() -> dict[str, Any]:
             "read": dict(READ_RULES),
             "bash": {"*": "allow", **{p: "deny" for p in BASH_DENY}},
             "edit": "allow",
-            "external_directory": {"*": "deny", "../*": "allow"},
+            "external_directory": external,
             "doom_loop": "deny",
             "question": "deny",
         },
     }
 
 
-def build(plugin: Path) -> dict[str, str]:
-    """Every file an export writes, from ``plugin`` (the plugin directory)."""
+def build(plugin: Path, target: Path | None = None, siblings: bool = False) -> dict[str, str]:
+    """Every file an export writes, from ``plugin`` (the plugin directory) into ``target``.
+
+    ``target`` supplies the profile; ``siblings`` also allows its parent directory (absolute).
+    """
     out: dict[str, str] = {}
     roles: list[str] = []
-    exam = _exam_globs()
+    exam, unit, hooks = _exam_rules(target)
+    parent = f"{target.resolve().parent.as_posix()}/*" if target and siblings else None
     for src in sorted((plugin / "agents").glob("*.md")):
         meta, body = _split(_read(src))
         role = src.stem
         roles.append(role)
         agent = {"description": meta["description"], "mode": "subagent"}
-        agent["permission"] = _role_permission(role, meta, exam)
+        agent["permission"] = _role_permission(role, meta, exam, unit, hooks)
         out[f".opencode/agents/{role}.md"] = _md(agent, f"agents/{src.name}", body)
     for src in sorted((plugin / "skills").glob("*/SKILL.md")):
         name = src.parent.name
@@ -209,7 +255,7 @@ def build(plugin: Path) -> dict[str, str]:
         "What OpenCode cannot enforce is listed in `.opencode/FACTORY-GUARD.md`.\n"
     )
     out[".opencode/FACTORY-GUARD.md"] = GUARD
-    out["opencode.json"] = json.dumps(_config(), indent=2) + "\n"
+    out["opencode.json"] = json.dumps(_config(parent), indent=2) + "\n"
     return dict(sorted(out.items()))
 
 
@@ -252,8 +298,12 @@ def run(args: argparse.Namespace) -> int:
     if not plugin.is_dir():
         print("export: no plugin/ directory in the current directory", file=sys.stderr)
         return 2
-    files = build(plugin)
     out = Path(args.out)
+    try:
+        files = build(plugin, out, args.siblings)
+    except ValueError as e:
+        print(f"export: {e}", file=sys.stderr)
+        return 2
     if args.check:
         stale = check(files, out)
         for rel in stale:
@@ -270,5 +320,8 @@ def add_commands(groups: Any) -> None:
     p.add_argument("--out", required=True, help="the output root")
     p.add_argument(
         "--check", action="store_true", help="write nothing; list stale or missing files"
+    )
+    p.add_argument(
+        "--siblings", action="store_true", help="also allow the parent directory of --out"
     )
     p.set_defaults(func=run)
