@@ -343,6 +343,34 @@ factory-tools export --agent opencode --out DIR [--check]
 
 `--agent opencode` (the only value) writes under `DIR` (required, so nothing lands in the repository root by default): `AGENTS.md`, `opencode.json` (instructions and permissions), `.opencode/skills/<name>/SKILL.md`, `.opencode/agents/<role>.md` (the plugin roles as subagents, plus the primary `manager`), `.opencode/commands/factory-run.md` and `factory-setup.md`, and `.opencode/FACTORY-GUARD.md`, which lists the guard rules OpenCode cannot enforce and the plugin fields it does not carry over. The exam globs come from the profile key `exam` (else the defaults); edit rights follow each role's `tools` and `disallowedTools`. Output is deterministic. `--check` writes nothing and exits 1 naming each stale, missing or extra file (under the generated trees) by its path under `DIR`; a write removes the extra files. The committed copy is `plugin/opencode/`; regenerate it with `factory-tools export --agent opencode --out plugin/opencode` after a change in `plugin/`.
 
+## `factory-tools lessons`
+
+The lessons ledger (D73): one Markdown file per repository, `<folder of the profile's decisions file>/LESSONS.md` (`.factory/LESSONS.md` without a profile); `--file PATH` overrides it. Each entry is a `## L<n> · <title>` heading and one `key: value` line per field (`date`, `cause`, `root cause`, `what happened`, `links`, `rule`, `enforced by`, `status`, `count`); unknown keys and the rest of the file are kept.
+
+### `factory-tools lessons add`
+
+```
+factory-tools lessons add --cause SLUG --title T --what W --root-cause R --rule RULE --enforced-by E --link L [--link L ...] [--date D] [--file PATH]
+```
+
+Appends the next `L<n>` (`open`, or `enforced` when `--enforced-by` is not `prose only`; `count: 1`). A known `cause` adds no entry: it adds 1 to `count`, appends the links, reopens a `verified` or `retired` entry and prints `L<n> recurred (count <k>)`. Entries hold no secret, personal data or raw error text (the reviewer checks).
+
+### `factory-tools lessons list`
+
+```
+factory-tools lessons list [--orient [--cap N]] [--file PATH]
+```
+
+Prints `L<n> [<status>] <rule> (enforced by: ...; seen <count>x)`. With `--orient` only `open` and `enforced` entries, open first, then highest count, then number, at most `--cap` (default 15), followed by `... <k> more: factory-tools lessons list`.
+
+### `factory-tools lessons check`
+
+```
+factory-tools lessons check [--file PATH]
+```
+
+Exits 1 and prints `L<n>: ...` for each entry with no valid link, an empty rule or `enforced by`, an unknown status, a count that is not a positive integer, or a duplicate cause or number; a missing ledger is valid.
+
 ## `factory-tools pick`
 
 What to claim next. Prints the ready issues of every repository, best first. Read-only (`gh issue list` and `gh issue view`, each with `-R`). A new claim is the first line; the state file's "next" items never override it.
