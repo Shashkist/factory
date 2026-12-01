@@ -814,3 +814,13 @@ The exam could not see 1, 2 or 4, so its cases must change first. Exam integrity
 **Alternatives.** A JavaScript guard plugin now (D67 kept it a follow-up; it is still unverified for subagent calls). Keep `external_directory: deny` and run OpenCode passes without worktrees (the methodology requires them).
 **Revert.** Revert the new PR; D67 stands as written.
 Decides: #183 round 1
+
+## D71 · #192 (#140 step 1) merges at its approved head without a rebase, on the Learning Factory gate
+in force · factory · 2026-12-01 · revertible
+
+**Context.** #192 (`Part of #140`, D66 step 1) has round 2 (the last) APPROVE at e180aca and green CI. Two things stand between it and a merge: (1) `factory-tools merge-gate` holds any PR without `Closes #n` (gap #188), while D66 ships #140 as five `Part of #140` PRs; (2) #189 merged meanwhile (81c1e44), so the head is one commit behind main, and a rebase gives a head that no reviewer approved.
+**Decision.** (1) As for #185 (D69 amendment 1), the merge is judged by the Learning Factory gate (`scripts/merge_gate.py 192 --repo Shashkist/factory --exam-gate "acceptance / gate"`), which accepts a line-anchored `Part of #n`; it prints MERGE. `factory-tools merge-gate` has no other reason to hold. (2) No rebase: #189 changed only `tests/acceptance/test_issue_161_exam_integrity_bootstrap.py` and `tests/acceptance/test_issue_5_reusable_workflows_round1.py`, which #192 does not touch and which do not read any file #192 changes; the squash applies cleanly. Factory main CI after the merge judges the combination; a red run is an incident.
+**Why.** A rebase would cost a CI run and a past-limit review round for a commit-graph change only.
+**Alternatives.** Rebase plus a fresh reviewer on the new head (round 3, past the limit, needs its own `Decides:` entry); wait for #188.
+**Revert.** Revert #192's squash commit.
+Decides: #192 merge
