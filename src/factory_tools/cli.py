@@ -131,9 +131,9 @@ def build_parser() -> argparse.ArgumentParser:
     mg.add_argument(
         "--profile",
         metavar="PATH",
-        help="the project profile whose heavy_check and changes_check keys hold a workflow "
-        f"change without its heavy check (default: {merge_gate.PROFILE} in the working "
-        "directory; a missing default file means no rule)",
+        help="read the heavy_check and changes_check keys from this file only (default: the "
+        f"{merge_gate.PROFILE} of --repo at the PR's base branch, read with gh; not found "
+        "means no rule, any other failure holds)",
     )
     mg.set_defaults(func=merge_gate.run_command)
     return parser
