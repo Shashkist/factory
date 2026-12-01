@@ -35,12 +35,15 @@ path names the repository):
 
 Any write (api with -X/--method other than GET, -f/-F/--field/--raw-field/--input), any other
 subcommand (`auth token`, `secret list`, ...) fails with a non-zero exit. Every call is recorded in
-`calls`. Repository names match case-insensitively; an unknown one fails like GitHub does.
+`calls`. The fake is safe under concurrent invocations (an exclusive lock file around the
+read-modify-write of the state file): every call is recorded exactly once.
+Repository names match case-insensitively; an unknown one fails like GitHub does.
 """
 
 import json
 import os
 import sys
+import time
 
 STATE = os.environ["FAKE_GH_STATE"]
 args = sys.argv[1:]
@@ -61,11 +64,53 @@ def fail(msg: str, code: int = 1) -> None:
     sys.exit(code)
 
 
-with open(STATE, encoding="utf-8") as f:
-    s = json.load(f)
-s["calls"].append(args)
-with open(STATE, "w", encoding="utf-8") as f:
-    json.dump(s, f)
+
+
+def record_call() -> dict:
+    """Append this call to STATE and return the state, safe under concurrent invocations.
+
+    The read-modify-write is serialised by an exclusive lock file next to STATE, created with
+    O_CREAT|O_EXCL (atomic on Windows and Linux), retried with a short sleep, removed in finally.
+    The state is written to a temporary file and renamed over STATE, so a reader never sees a
+    half-written file. A lock older than 30 seconds is a leftover of a killed call and is
+    taken over.
+    """
+    lock = STATE + ".lock"
+    deadline = time.monotonic() + 60
+    while True:
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.close(fd)
+            break
+        except FileExistsError:
+            try:
+                if time.time() - os.path.getmtime(lock) > 30:
+                    os.remove(lock)
+                    continue
+            except OSError:
+                pass
+            if time.monotonic() > deadline:
+                fail("could not take the state lock", 70)
+            time.sleep(0.005)
+        except PermissionError:  # Windows: the lock file is being deleted by its owner
+            time.sleep(0.005)
+    try:
+        with open(STATE, encoding="utf-8") as f:
+            state = json.load(f)
+        state["calls"].append(args)
+        tmp = STATE + "." + str(os.getpid()) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f)
+        os.replace(tmp, STATE)
+        return state
+    finally:
+        try:
+            os.remove(lock)
+        except OSError:
+            pass
+
+
+s = record_call()
 
 WRITE_FLAGS = ("-f", "-F", "--field", "--raw-field", "--input")
 if any(a in WRITE_FLAGS or a.split("=")[0] in WRITE_FLAGS for a in args):

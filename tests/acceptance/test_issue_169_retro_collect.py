@@ -43,9 +43,15 @@ days are numbers, a median or worst of nothing is null:
   ci.red_runs_on_main                      of those, headBranch `main`, conclusion `failure`
   ci.flake_candidates                      distinct (workflowName, headSha) pairs, runs in the
         window, with a `failure` run and a LATER (createdAt) `success` run
-  ci.slowest_jobs[]                        {name, seconds}: jobs of the runs in the window, one
-        entry per job name (its longest completedAt - startedAt), descending by seconds (ties by
-        name), at most 5; job names pass through the same scrub as all output text
+  ci.slowest_jobs[]                        {name, seconds}: jobs of the NEWEST 50 runs in the
+        window only (newest by createdAt, ties by run id descending; D85), one entry per job name
+        (its longest completedAt - startedAt), descending by seconds (ties by name), at most 5;
+        job names pass through the same scrub as all output text. `run view <id> --json jobs` is
+        called only for those runs; older runs in the window are not read for jobs.
+  ci.slowest_jobs_runs                     the number of runs whose jobs were read:
+        min(50, ci.runs). `ci.runs` and every other CI count still cover all runs in the window.
+        The tool may run independent gh calls of the same shapes concurrently; the facts do not
+        depend on call order.
   passes.count                             `pass-start` events of the progress file
         ($LF_PROGRESS_FILE, else ~/.lf-factory/progress.jsonl) whose `at` is in the window
   passes.timeouts                          of those passes, the ones whose `pass-end` result is
@@ -761,6 +767,98 @@ def test_slowest_jobs_are_the_five_longest_by_name(facts: dict[str, Any]) -> Non
     assert got == [("test", 900), ("e2e", 500), ("build", 120), ("deploy", 45), ("lint", 30)]
 
 
+def test_slowest_jobs_runs_is_the_run_count_below_fifty(main_run: Result) -> None:
+    assert main_run.world.facts()["ci"]["slowest_jobs_runs"] == 12
+
+
+def viewed_ids(w: World) -> list[int]:
+    ids = []
+    for c in w.calls():
+        if c[:2] == ["run", "view"]:
+            ids.append(int(next(a for a in c[2:] if a.isdigit())))
+    return sorted(ids)
+
+
+def test_jobs_are_read_for_the_runs_in_the_window_only(main_run: Result) -> None:
+    # runs 1..10, 12, 13 are in the window; run 11 is older
+    assert sorted(set(viewed_ids(main_run.world))) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13]
+
+
+def many_runs_world(base: Path, count: int = 60) -> World:
+    """`count` in-window runs, run i created i minutes after midnight on 11-25 (ids 1..count).
+
+    Runs 10 and 11 share a createdAt (a tie at the cut of the newest 50 when count is 60), so the
+    higher id (11) is read and the lower (10) is not. Every run i has a job `job-<i>` of 100+i
+    seconds; the longest job of all (`ancient`, 7777 s) is in run 10 and the second longest
+    (`oldest`, 6666 s) in run 1, both among the 10 oldest.
+    """
+    w = World(base)
+    runs = []
+    jobs: dict[str, list[dict[str, Any]]] = {}
+    for i in range(1, count + 1):
+        minute = 10 if i == 11 else i
+        at = z("11-25", f"{minute // 60:02d}:{minute % 60:02d}")
+        runs.append(run(i, f"sha-{i}", "main", "success", at))
+        jobs[str(i)] = [job(f"job-{i}", 100 + i)]
+    if count >= 10:
+        jobs["10"].append(job("ancient", 7777))
+        jobs["1"].append(job("oldest", 6666))
+    w.set_repo([], [], runs, jobs)
+    w.git("init", "-q")
+    w.commit_files({"docs/factory/DECISIONS.md": "# Decisions\n"}, "2026-11-01T00:00:00+00:00")
+    return w
+
+
+def test_job_durations_come_from_the_newest_fifty_runs_only(tmp_path: Path) -> None:
+    w = many_runs_world(tmp_path)
+    r = w.collect()
+    assert r.returncode == 0, r.stdout + r.stderr
+    f = w.facts()
+    names = [j["name"] for j in f["ci"]["slowest_jobs"]]
+    assert "ancient" not in names and "oldest" not in names
+    got = [(j["name"], j["seconds"]) for j in f["ci"]["slowest_jobs"]]
+    assert got == [(f"job-{i}", 100 + i) for i in (60, 59, 58, 57, 56)]
+    assert f["ci"]["slowest_jobs_runs"] == 50
+    assert f["ci"]["runs"] == 60
+
+
+def test_run_view_is_called_for_exactly_the_newest_fifty_run_ids(tmp_path: Path) -> None:
+    w = many_runs_world(tmp_path)
+    assert w.collect().returncode == 0
+    # ids 1..10 are the oldest ten (10 loses the createdAt tie with 11 on the higher id)
+    assert viewed_ids(w) == list(range(11, 61))
+
+
+def test_exactly_fifty_runs_are_all_read(tmp_path: Path) -> None:
+    w = many_runs_world(tmp_path, count=50)
+    assert w.collect().returncode == 0
+    f = w.facts()
+    assert f["ci"]["runs"] == 50 and f["ci"]["slowest_jobs_runs"] == 50
+    assert viewed_ids(w) == list(range(1, 51))
+    assert f["ci"]["slowest_jobs"][0] == {"name": "ancient", "seconds": 7777}
+
+
+def test_the_fake_gh_records_every_call_once_under_concurrent_invocations(tmp_path: Path) -> None:
+    w = many_runs_world(tmp_path, count=5)
+    e = env({"FAKE_GH_STATE": str(w.state_path)})
+    procs = [
+        subprocess.Popen(
+            [sys.executable, str(FAKE), "run", "view", str(i % 5 + 1), "--json", "jobs",
+             "-R", REPO],  # fmt: skip
+            env=e,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for i in range(40)
+    ]
+    outs = [p.communicate(timeout=120) for p in procs]
+    assert [p.returncode for p in procs] == [0] * 40, outs
+    json.loads(w.state_path.read_text("utf-8"))  # not corrupted
+    assert sorted(viewed_ids(w)) == sorted(i % 5 + 1 for i in range(40))
+    assert not list(tmp_path.glob("state.json.*")), "no lock or temp file is left behind"
+
+
 # --- passes ---
 
 
@@ -956,6 +1054,7 @@ def test_an_empty_history_gives_zeros_and_nulls(tmp_path: Path) -> None:
     assert f["issues"]["lead_time_hours"]["median"] is None
     assert f["issues"]["lead_time_hours"]["worst"] is None
     assert (f["prs"]["merged"], f["ci"]["runs"], f["ci"]["slowest_jobs"]) == (0, 0, [])
+    assert f["ci"]["slowest_jobs_runs"] == 0
     assert f["incidents"]["opened"] == 0 and f["incidents"]["time_to_close_hours"]["median"] is None
     assert f["needs_owner"]["issue_days"] == 0
     assert f["previous_retro"]["actions_open"] == 0
