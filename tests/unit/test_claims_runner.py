@@ -58,3 +58,48 @@ def test_an_overwritten_racer_stands_down_and_writes_nothing_more(
     err = capsys.readouterr().err
     assert "Stood down" in err and "rival" in err
     assert len(gh.writes) == 1 and gh.writes[0][0] == "api"
+
+
+class Steal(Overwritten):
+    """A steal whose reused comment is overwritten by a rival before the read-back."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.body = claims.render(
+            {"session": "gone", "branch": "b", "worktree": "", "step": "x",
+             "claimed": "2020-01-01T00:00:00+00:00",
+             "heartbeat": "2020-01-01T00:00:00+00:00"}
+        )
+
+
+def test_a_steal_overwritten_before_the_read_back_has_one_winner(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    gh = Steal()
+    args = Namespace(
+        number=5, session="me", branch="b", worktree="", step="", steal=True, reason="gone",
+        stale_after=90.0, agent="claude", host="h", repo=None,
+    )
+    assert claims.cmd_claim(args, gh) == 1
+    assert "Stood down" in capsys.readouterr().err
+    assert len(gh.writes) == 1
+
+
+def test_no_live_claim_in_the_read_back_does_not_stand_down() -> None:
+    class Empty(Overwritten):
+        def __call__(self, argv: list[str]) -> str:
+            if argv[:2] == ["issue", "view"]:
+                return json.dumps({"comments": []})
+            return ""
+
+    args = Namespace(
+        number=5, session="me", branch="b", worktree="", step="", steal=False, reason="",
+        stale_after=90.0, agent="claude", host="h", repo=None,
+    )
+    assert claims.cmd_claim(args, Empty()) == 0
+
+
+def test_release_keeps_the_runner() -> None:
+    body = claims.retraction("me", "done", {"agent": "a", "host": "h"})
+    claim = claims.parse_claim(body)
+    assert claim is not None and claims.runner_label(claim) == "a@h"

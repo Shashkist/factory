@@ -202,11 +202,13 @@ def now() -> str:
     IT IS THE CLIENT'S CLOCK. Two runners on different machines (D72) each
     stamp their own clock, so "earliest claim wins" means "whose clock is
     behind wins" across machines; skew is accepted, because the stale age is
-    90 minutes and a race resolves inside a second. What keeps the verdict
-    single is the read-back after the write: a claimant whose own live claim
-    is gone (a racer overwrote the reused released comment) stands down
-    without writing, and otherwise both sides run the same comparison over the
-    same comments.
+    90 minutes and a race resolves inside a second. After the write each
+    claimant reads the claims back: one whose own live claim is gone while a
+    rival's is there (a racer overwrote the reused released comment) stands
+    down without writing, and otherwise both sides run the same comparison over
+    the same comments. An overwrite that lands after the other side's
+    read-back cannot be seen by it, so both proceed until the next heartbeat,
+    which says the claim is the other's (D72, accepted, bounded risk).
 
     IT IS TRUNCATED TO THE SECOND, so two claims in the same second carry an
     identical `claimed` and the tuple comparison falls through to the session
@@ -274,9 +276,12 @@ def render(claim: Claim) -> str:
     return head + NL + said
 
 
-def retraction(session: str, reason: str) -> str:
+def retraction(session: str, reason: str, runner: Any = None) -> str:
     """A claim withdrawn. Same marker, so the next reader finds one comment."""
-    payload = json.dumps({"released": now(), "by": session, "reason": reason})
+    data: dict[str, Any] = {"released": now(), "by": session, "reason": reason}
+    if runner:
+        data["runner"] = runner
+    payload = json.dumps(data)
     return (
         MARKER + NL + payload + NL + END + NL
         + "Released by `" + session + "`" + (" - " + reason if reason else "")
@@ -348,7 +353,11 @@ def write_comment(number: int, body: str, comment_id: int | None, run: Run = _ru
 
 
 def live_rivals(
-    number: int, session: str, stale_after: float, run: Run = _run
+    number: int,
+    session: str,
+    stale_after: float,
+    run: Run = _run,
+    ignore: str | None = None,
 ) -> list[tuple[Claim, int | None]]:
     """Other sessions' claims that are neither released nor yet abandoned."""
     return [
@@ -356,6 +365,7 @@ def live_rivals(
         for c, cid in find_all_claims(number, run)
         if "released" not in c
         and c.get("session") != session
+        and (ignore is None or c.get("session") != ignore)
         and age_minutes(c.get("heartbeat", "")) < stale_after
     ]
 
@@ -416,6 +426,7 @@ def cmd_claim(args: Any, run: Run = _run) -> int:
             for c, _ in claims_now
             if "released" not in c
             and c.get("session") != args.session
+            and c.get("session") != claim.get("stolen_from")
             and age_minutes(c.get("heartbeat", "")) < args.stale_after
         ),
         None,
@@ -423,9 +434,9 @@ def cmd_claim(args: Any, run: Run = _run) -> int:
     mine_there = any(
         c.get("session") == args.session and "released" not in c for c, _ in claims_now
     )
-    if not mine_there and not args.steal:
+    if not mine_there and holder is not None:
         print(
-            "#" + str(args.number) + " was claimed by " + str(holder or "another runner")
+            "#" + str(args.number) + " was claimed by " + holder
             + " at the same moment and your claim was overwritten. Stood down.",
             file=sys.stderr,
         )
@@ -444,40 +455,41 @@ def cmd_claim(args: Any, run: Run = _run) -> int:
     # data, so both reach the same answer without talking to each other -- and
     # the loser stands down rather than both charging ahead, which is the
     # outcome this whole file exists to prevent.
-    if not args.steal:
-        rivals = live_rivals(args.number, args.session, args.stale_after, run)
-        if rivals:
-            mine = (claim["claimed"], args.session)
-            winner = min((c.get("claimed", ""), c.get("session", "")) for c, _ in rivals)
-            if winner < mine:
-                # Retract MY comment, by id -- not "the claim on this issue".
-                # `find_claim` returns the first live claim it sees, which in a
-                # race is as likely to be the winner's as mine, and releasing
-                # the winner's claim while standing down would unlock the issue
-                # for the session that just won it.
-                mine_id = next(
-                    (
-                        cid
-                        for c, cid in find_all_claims(args.number, run)
-                        if c.get("session") == args.session and "released" not in c
+    rivals = live_rivals(
+        args.number, args.session, args.stale_after, run, claim.get("stolen_from")
+    )
+    if rivals:
+        mine = (claim["claimed"], args.session)
+        winner = min((c.get("claimed", ""), c.get("session", "")) for c, _ in rivals)
+        if winner < mine:
+            # Retract MY comment, by id -- not "the claim on this issue".
+            # `find_claim` returns the first live claim it sees, which in a
+            # race is as likely to be the winner's as mine, and releasing
+            # the winner's claim while standing down would unlock the issue
+            # for the session that just won it.
+            mine_id = next(
+                (
+                    cid
+                    for c, cid in find_all_claims(args.number, run)
+                    if c.get("session") == args.session and "released" not in c
+                ),
+                None,
+            )
+            if mine_id is not None:
+                write_comment(
+                    args.number,
+                    retraction(
+                        args.session, "stood down: " + winner[1] + " claimed first"
                     ),
-                    None,
+                    mine_id,
+                    run,
                 )
-                if mine_id is not None:
-                    write_comment(
-                        args.number,
-                        retraction(
-                            args.session, "stood down: " + winner[1] + " claimed first"
-                        ),
-                        mine_id,
-                        run,
-                    )
-                print(
-                    "#" + str(args.number) + " was claimed by " + winner[1]
-                    + " at the same moment and they were first. Stood down.",
-                    file=sys.stderr,
-                )
-                return 1
+            print(
+                "#" + str(args.number) + " was claimed by " + winner[1]
+                + " at the same moment and they were first. Stood down.",
+                file=sys.stderr,
+            )
+            return 1
 
     run(
         [
@@ -544,7 +556,12 @@ def cmd_release(args: Any, run: Run = _run) -> int:
             file=sys.stderr,
         )
         return 1
-    write_comment(args.number, retraction(args.session, args.reason or ""), comment_id, run)
+    write_comment(
+        args.number,
+        retraction(args.session, args.reason or "", existing.get("runner")),
+        comment_id,
+        run,
+    )
     print("#" + str(args.number) + " released")
     return 0
 
