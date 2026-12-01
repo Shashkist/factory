@@ -14,7 +14,8 @@ Spec: the OpenCode export section; D81 (decision for #210).
   regression  a parent that is not near any home still works; the #206 refusals stay.
 
 The runner's home is simulated with HOME and USERPROFILE together. Cases on `/home` and `/Users`
-spell POSIX paths and run on POSIX; cases on `C:/Users` spell drive paths and run on Windows.
+spell POSIX paths and are defined on POSIX only; cases on `C:/Users` and its UNC spellings spell
+drive paths and are defined on Windows only. Nothing is skipped: the CI gate refuses a skip.
 """
 
 import json
@@ -27,11 +28,9 @@ import pytest
 from helpers import ROOT, env
 
 PLUGIN = ROOT / "plugin"
-POSIX = pytest.mark.skipif(sys.platform == "win32", reason="spells a POSIX path")
-WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="spells a drive path")
 
 
-def export(*args: str, cwd: Path, home: Path) -> subprocess.CompletedProcess[str]:
+def export(*args: str, cwd: Path, home: Path | str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-m", "factory_tools", "export", "--agent", "opencode", *args],
         cwd=cwd,
@@ -139,6 +138,7 @@ def test_committed_copy_is_deny_all_and_holds_no_machine_path() -> None:
 
 
 # ---- folders of homes ----------------------------------------------------------------------
+# The cases are defined per platform (not skipped): the CI gate refuses any skipped case.
 
 
 def refuse(tmp: Path, home: Path, out: str, parent: str, *extra: str) -> None:
@@ -148,76 +148,94 @@ def refuse(tmp: Path, home: Path, out: str, parent: str, *extra: str) -> None:
     assert "siblings" in said(r).lower(), said(r)
 
 
-# the runner's home is a fake one under tmp, so only the folder-of-homes rule can refuse
-POSIX_REFUSED = [
-    pytest.param("/home/repo", "/home", id="slash-home"),
-    pytest.param("/home/repo/", "/home", id="slash-home-trailing-slash"),
-    pytest.param("/home/ilia/repo", "/home/ilia", id="another-users-home"),
-    pytest.param("/Users/repo", "/Users", id="slash-Users"),
-    pytest.param("/Users/bob/repo", "/Users/bob", id="another-users-home-on-a-mac"),
-]
+if sys.platform != "win32":
+    # the runner's home is a fake one under tmp, so only the folder-of-homes rule can refuse
+    POSIX_REFUSED = [
+        pytest.param("/home/repo", "/home", id="slash-home"),
+        pytest.param("/home/repo/", "/home", id="slash-home-trailing-slash"),
+        pytest.param("/home/ilia/repo", "/home/ilia", id="another-users-home"),
+        pytest.param("/Users/repo", "/Users", id="slash-Users"),
+        pytest.param("/Users/bob/repo", "/Users/bob", id="another-users-home-on-a-mac"),
+    ]
 
+    @pytest.mark.parametrize(("out", "parent"), POSIX_REFUSED)
+    def test_siblings_is_refused_for_a_posix_folder_of_homes(
+        tmp_path: Path, out: str, parent: str
+    ) -> None:
+        refuse(tmp_path, fake_home(tmp_path), out, parent)
 
-@POSIX
-@pytest.mark.parametrize(("out", "parent"), POSIX_REFUSED)
-def test_siblings_is_refused_for_a_posix_folder_of_homes(
-    tmp_path: Path, out: str, parent: str
-) -> None:
-    refuse(tmp_path, fake_home(tmp_path), out, parent)
+    @pytest.mark.parametrize(("out", "parent"), POSIX_REFUSED)
+    def test_check_with_siblings_is_refused_for_a_folder_of_homes(
+        tmp_path: Path, out: str, parent: str
+    ) -> None:
+        refuse(tmp_path, fake_home(tmp_path), out, parent, "--check")
 
+    @pytest.mark.parametrize(
+        "out", ["/home/repo", "/home/ilia/repo", "/Users/repo", "/Users/bob/repo"]
+    )
+    def test_a_refused_siblings_export_writes_nothing_for_a_folder_of_homes(
+        tmp_path: Path, out: str
+    ) -> None:
+        r = export("--siblings", "--out", out, cwd=checkout(tmp_path), home=fake_home(tmp_path))
+        assert r.returncode == 2, said(r)
+        nothing_written(r, Path(out))
+        nothing_written(r, Path(out).parent)
 
-@POSIX
-@pytest.mark.parametrize(("out", "parent"), POSIX_REFUSED)
-def test_check_with_siblings_is_refused_for_a_folder_of_homes(
-    tmp_path: Path, out: str, parent: str
-) -> None:
-    refuse(tmp_path, fake_home(tmp_path), out, parent, "--check")
+    def test_the_guard_does_not_need_the_folders_to_exist(tmp_path: Path) -> None:
+        out = "/home/no-such-user-210/no-such-repo"
+        assert not Path(out).exists()
+        refuse(tmp_path, fake_home(tmp_path), out, "/home/no-such-user-210")
 
+    def test_a_home_directly_under_a_root_does_not_make_every_top_level_folder_a_home_folder(
+        tmp_path: Path,
+    ) -> None:
+        # --check writes nothing, so this needs no write access to `/`; it must not be a refusal
+        r = export("--siblings", "--check", "--out", "/workspace/repo", cwd=checkout(tmp_path),
+                   home="/root")  # fmt: skip
+        assert r.returncode != 2, said(r)
+        assert "refused" not in said(r).lower(), said(r)
 
-@POSIX
-@pytest.mark.parametrize("out", ["/home/repo", "/home/ilia/repo", "/Users/repo", "/Users/bob/repo"])
-def test_a_refused_siblings_export_writes_nothing_for_a_folder_of_homes(
-    tmp_path: Path, out: str
-) -> None:
-    r = export("--siblings", "--out", out, cwd=checkout(tmp_path), home=fake_home(tmp_path))
-    assert r.returncode == 2, said(r)
-    nothing_written(r, Path(out))
-    nothing_written(r, Path(out).parent)
+else:
+    WINDOWS_REFUSED = [
+        pytest.param("C:/Users/repo", id="forward-slashes"),
+        pytest.param("C:\\Users\\repo", id="back-slashes"),
+        pytest.param("c:/Users/repo", id="lowercase-drive-letter"),
+        pytest.param("c:\\users\\repo", id="lowercase-everything"),
+        pytest.param("C:/Users/repo/", id="trailing-slash"),
+        pytest.param("C:/Users/../Users/repo", id="dotdot-spelling"),
+        pytest.param("\\\\?\\C:\\Users\\repo", id="extended-length-prefix"),
+        pytest.param("C:/Users/bob/repo", id="another-users-home"),
+        pytest.param("c:\\Users\\bob\\repo", id="another-users-home-back-slashes"),
+    ]
+    # network spellings of the same folder: the parent need not exist, the home folder may
+    UNC_REFUSED = [
+        pytest.param(f"{host}\\{user}\\repo", id=f"{label}-{user}")
+        for label, host in (
+            ("unc-localhost", "\\\\localhost\\C$\\Users"),
+            ("unc-extended", "\\\\?\\UNC\\localhost\\C$\\Users"),
+            ("unc-loopback-lowercase", "\\\\127.0.0.1\\c$\\Users"),
+        )
+        for user in ("no-such-user-210", "Public")
+    ]
 
+    @pytest.mark.parametrize("out", [*WINDOWS_REFUSED, *UNC_REFUSED])
+    def test_siblings_is_refused_for_a_drive_folder_of_homes(tmp_path: Path, out: str) -> None:
+        r = export("--siblings", "--out", out, cwd=checkout(tmp_path), home=fake_home(tmp_path))
+        assert r.returncode == 2, said(r)
+        assert "users" in said(r).lower(), said(r)
+        assert "siblings" in said(r).lower(), said(r)
+        nothing_written(r, Path(out))
 
-@POSIX
-def test_the_guard_does_not_need_the_folders_to_exist(tmp_path: Path) -> None:
-    out = "/home/no-such-user-210/no-such-repo"
-    assert not Path(out).exists()
-    refuse(tmp_path, fake_home(tmp_path), out, "/home/no-such-user-210")
+    def test_check_with_siblings_is_refused_for_the_drive_folder_of_homes(tmp_path: Path) -> None:
+        refuse(tmp_path, fake_home(tmp_path), "C:/Users/repo", "Users", "--check")
 
-
-WINDOWS_REFUSED = [
-    pytest.param("C:/Users/repo", id="forward-slashes"),
-    pytest.param("C:\\Users\\repo", id="back-slashes"),
-    pytest.param("c:/Users/repo", id="lowercase-drive-letter"),
-    pytest.param("c:\\users\\repo", id="lowercase-everything"),
-    pytest.param("C:/Users/repo/", id="trailing-slash"),
-    pytest.param("C:/Users/../Users/repo", id="dotdot-spelling"),
-    pytest.param("\\\\?\\C:\\Users\\repo", id="extended-length-prefix"),
-    pytest.param("C:/Users/bob/repo", id="another-users-home"),
-    pytest.param("c:\\Users\\bob\\repo", id="another-users-home-back-slashes"),
-]
-
-
-@WINDOWS
-@pytest.mark.parametrize("out", WINDOWS_REFUSED)
-def test_siblings_is_refused_for_a_drive_folder_of_homes(tmp_path: Path, out: str) -> None:
-    r = export("--siblings", "--out", out, cwd=checkout(tmp_path), home=fake_home(tmp_path))
-    assert r.returncode == 2, said(r)
-    assert "users" in said(r).lower(), said(r)
-    assert "siblings" in said(r).lower(), said(r)
-    nothing_written(r, Path(out))
-
-
-@WINDOWS
-def test_check_with_siblings_is_refused_for_the_drive_folder_of_homes(tmp_path: Path) -> None:
-    refuse(tmp_path, fake_home(tmp_path), "C:/Users/repo", "Users", "--check")
+    def test_a_home_directly_under_a_root_does_not_make_every_top_level_folder_a_home_folder(
+        tmp_path: Path,
+    ) -> None:
+        r = export("--siblings", "--check", "--out", "C:/workspace/repo", cwd=checkout(tmp_path),
+                   home="C:\\me")  # fmt: skip
+        assert r.returncode != 2, said(r)
+        assert "refused" not in said(r).lower(), said(r)
 
 
 # ---- the runner's own folder of homes (any platform) --------------------------------------
@@ -320,13 +338,9 @@ def link(src: Path, target: Path) -> None:
         r = subprocess.run(
             ["cmd", "/c", "mklink", "/J", str(src), str(target)], capture_output=True, text=True
         )
-        if r.returncode != 0:
-            pytest.skip("cannot create a junction here")
+        assert r.returncode == 0, r.stdout + r.stderr
     else:
-        try:
-            src.symlink_to(target, target_is_directory=True)
-        except OSError:
-            pytest.skip("cannot create a symlink here")
+        src.symlink_to(target, target_is_directory=True)
 
 
 def test_siblings_is_refused_when_a_link_to_the_home_sits_inside_the_parent(
@@ -351,6 +365,16 @@ def test_siblings_with_a_literal_tilde_home_is_refused_without_a_traceback(
     out = tmp_path.resolve() / "work" / "project"
     out.mkdir(parents=True)
     r = export("--siblings", "--out", str(out), cwd=checkout(tmp_path), home=Path("~"))
+    assert r.returncode == 2, said(r)
+    assert "Traceback" not in said(r), said(r)
+    assert said(r).strip(), "a message is expected"
+    nothing_written(r, out)
+
+
+def test_siblings_with_an_empty_home_is_refused_without_a_traceback(tmp_path: Path) -> None:
+    out = tmp_path.resolve() / "work" / "project"
+    out.mkdir(parents=True)
+    r = export("--siblings", "--out", str(out), cwd=checkout(tmp_path), home="")
     assert r.returncode == 2, said(r)
     assert "Traceback" not in said(r), said(r)
     assert said(r).strip(), "a message is expected"
