@@ -968,3 +968,10 @@ Decides: #140 step 4 exam correction
 3. `tests/acceptance/test_issue_140_live.py::test_c4_publish_pushes_the_view_with_its_source_and_names_no_file` (skipped on Windows, so it first ran in CI) refuses any argument containing the substring `live`, which `ServerAliveInterval` and `ServerAliveCountMax` contain. It now refuses an argument naming a feed file (`live.json`, `live-*.json`, `feeds.json`) or any path ending in `.json`, which is what D79 item 2 means by "no path chosen by the client".
 The branch is rebuilt in the order exam, exam corrections, D79 and amendments, code.
 Decides: #211 CI round 1
+
+**Amendment 3 (2026-12-01, PR #211 review round 1).**
+1. O3 key shape: the second runner's forced command is the first key's shape, `restrict,command="head -c 262144 > <web-root>/live-<name>.json.tmp && mv -f <web-root>/live-<name>.json.tmp <web-root>/live-<name>.json"`, same account. A byte cap and a rename into place, so a compromised machine cannot fill the disk and a poll never reads half a file. Step 4 also names `--host <account>@<server>` and, for a private repository, `LF_REPOS_FILE` on that machine so private titles are redacted.
+2. A feed lane shows its agents (role, latest sub-step, state) as text only, inside that feed's own lane, as D79 item 4 says.
+3. Non-blocking items done: feed issues of a repository other than the selected tab's keep their short repository name in the label; a failed `feeds.json` fetch keeps the last good name list (only a well-formed non-list means no feeds). Not done: `pollLive` keeps its own fetch (it compares raw text and must keep the last good state; reusing `getJson` is not worth the risk).
+4. Noted, not changed: the default host label is an unsalted short hash, already public in claim comments since D72.
+Decides: #211 round 1
