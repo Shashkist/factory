@@ -7,4 +7,4 @@ description: Use when asked to "run the factory now", "run one pass" or "run a p
 
 Run one manager pass now: load the `factory` skill (`factory:factory`) and follow it from the state file, exactly as a scheduled pass does. Do not start a second pass beside a running one: run `factory-tools runner status` first: when its second line says `pass running`, say so and stop.
 
-The scheduled pass is `factory-tools runner once`; install the schedule with `factory-tools runner install`.
+The scheduled pass is `factory-tools runner once`; install the schedule with `factory-tools runner install` (`--agent opencode` on Linux for an OpenCode runner).

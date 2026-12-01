@@ -1,3 +1,4 @@
+import argparse
 import os
 import plistlib
 import signal
@@ -185,3 +186,74 @@ def test_install_creates_the_state_folder_before_the_entry(tmp_path, monkeypatch
     args = argparse.Namespace(os="macos", every=30, repo_dir=str(tmp_path), dry_run=False)
     assert runner.install(args) == 0
     assert state.is_dir()
+
+
+# --- the OpenCode runner (#140) ---
+
+
+def test_opencode_command_always_carries_agent_and_time_limit(tmp_path: Path) -> None:
+    cmd = runner.command(tmp_path, "opencode")
+    assert cmd[cmd.index("--agent") + 1] == "opencode"
+    assert float(cmd[cmd.index("--max-minutes") + 1]) == runner.DEFAULT_MAX_MINUTES
+    assert runner.command(tmp_path, "opencode", 45.0)[-1] == "45"
+    assert "--agent" not in runner.command(tmp_path)
+    assert "--max-minutes" not in runner.command(tmp_path)
+
+
+def test_opencode_pass_is_run_agent_manager_with_one_prompt() -> None:
+    argv = runner.pass_argv("opencode", "oc", 60)
+    assert argv[:4] == ["oc", "run", "--agent", "manager"] and len(argv) == 5
+    assert "factory" in argv[4]
+    assert runner.pass_argv("claude", "c", 60)[1] == "-p"
+
+
+def test_merge_crontab_keeps_other_lines_and_leaves_one_runner_line() -> None:
+    line = runner.cron_line(10, ["py", "-m", "factory_tools", "runner", "once", "--agent", "x"])
+    assert line.startswith("*/10 * * * * py -m factory_tools runner once")
+    once = runner.merge_crontab("# mine\n0 3 * * * backup\n", line)
+    assert once == "# mine\n0 3 * * * backup\n" + line + "\n"
+    newer = runner.cron_line(5, ["py", "-m", "factory_tools", "runner", "once"])
+    twice = runner.merge_crontab(once, newer)
+    assert twice.count("factory_tools runner once") == 1 and "0 3 * * * backup" in twice
+    assert runner.merge_crontab("", line) == line + "\n"
+
+
+def test_root_is_the_effective_uid_and_absent_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
+    assert runner.is_root()
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    assert not runner.is_root()
+    monkeypatch.delattr(os, "geteuid", raising=False)
+    assert not runner.is_root()
+
+
+def _opencode_args(tmp_path: Path, **kw: Any) -> argparse.Namespace:
+    base: dict[str, Any] = dict(
+        os="linux", every=15, repo_dir=str(tmp_path), dry_run=True, agent="opencode",
+        max_minutes=None,
+    )
+    return argparse.Namespace(**{**base, **kw})
+
+
+def test_opencode_install_chooses_cron_without_user_systemd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(runner, "is_root", lambda: False)
+    monkeypatch.setattr(runner, "systemd_user_works", lambda: False)
+    assert runner.install(_opencode_args(tmp_path)) == 0
+    assert "*/15 * * * * " in capsys.readouterr().out
+    monkeypatch.setattr(runner, "systemd_user_works", lambda: True)
+    assert runner.install(_opencode_args(tmp_path)) == 0
+    out = capsys.readouterr().out
+    assert "factory-runner.timer" in out and "*/15 * * * *" not in out
+
+
+def test_opencode_install_refuses_root_and_other_systems(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(runner, "is_root", lambda: True)
+    assert runner.install(_opencode_args(tmp_path)) == 1
+    assert "root" in capsys.readouterr().out
+    monkeypatch.setattr(runner, "is_root", lambda: False)
+    assert runner.install(_opencode_args(tmp_path, os="macos")) == 1
+    assert "linux" in capsys.readouterr().out

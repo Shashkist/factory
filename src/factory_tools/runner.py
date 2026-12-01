@@ -4,7 +4,8 @@
 runs `claude -p` for one pass under a time limit (the whole process tree dies with it, whatever
 ends the runner) and turns the result into an exit code and a line in `runner.log`. `install`,
 `uninstall` and `status` manage the scheduler entry on Windows (Task Scheduler), macOS (launchd)
-and Linux (a systemd user timer).
+and Linux (a systemd user timer; for the OpenCode agent also a cron line when there is no user
+systemd, and never as root).
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ UNIT = "factory-runner"
 DEFAULT_MAX_MINUTES = 110.0
 BG_WAIT_MS = "3600000"  # headless claude stops background subagents 10 min after the last turn
 LOCK_BYTE = 4096  # Windows locks this byte, so the pid in the first bytes stays readable
+AGENTS = ("claude", "opencode")
 REVIEW = "status:in-review"
 REQUESTS = ("connect-repo", "disconnect-repo")
 
@@ -41,6 +43,12 @@ PROMPT = (
     "You are the manager of this software factory, running one pass. Load the plugin skill "
     "'factory:factory' and follow it from the state file. Decide yourself, commit by explicit "
     "paths, and stop after about {minutes:.0f} minutes of work, leaving the state file current."
+)
+
+OPENCODE_PROMPT = (
+    "You are the manager of this software factory, running one pass. Load the skill 'factory' "
+    "and follow it from the state file. Decide yourself, commit by explicit paths, and stop "
+    "after about {minutes:.0f} minutes of work, leaving the state file current."
 )
 
 #: A pass that is signed out. The early warning "sign-in ends ..." is not a failure.
@@ -275,24 +283,32 @@ def kill_tree(proc: subprocess.Popen[bytes], job: Any) -> None:
         proc.kill()
 
 
-def run_pass(repo_dir: Path, minutes: float) -> tuple[int, str, bool]:
+def pass_argv(agent: str, exe: str, minutes: float) -> list[str]:
+    stop = stop_after(minutes)
+    if agent == "opencode":
+        return [exe, "run", "--agent", "manager", OPENCODE_PROMPT.format(minutes=stop)]
+    return [exe, "-p", PROMPT.format(minutes=stop), "--permission-mode", "auto"]
+
+
+def run_pass(repo_dir: Path, minutes: float, agent: str = "claude") -> tuple[int, str, bool]:
     """(exit code, output, timed out). Everything the pass started is gone on return, also when
     the runner is interrupted or told to stop."""
-    exe = shutil.which("claude")
+    exe = shutil.which(agent)
     if not exe:
-        return 127, "claude is not on PATH", False
+        return 127, f"{agent} is not on PATH", False
     env = dict(os.environ)
-    env["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] = BG_WAIT_MS
+    if agent == "claude":
+        env["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] = BG_WAIT_MS
     try:
         proc = subprocess.Popen(
-            [exe, "-p", PROMPT.format(minutes=stop_after(minutes)), "--permission-mode", "auto"],
+            pass_argv(agent, exe, minutes),
             cwd=repo_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             start_new_session=sys.platform != "win32",
             # Windows: start suspended, join the job, then resume, so no child escapes the job.
             creationflags=0x4 if sys.platform == "win32" else 0,  # CREATE_SUSPENDED
         )
     except OSError as e:
-        return 127, f"claude could not start: {e}", False
+        return 127, f"{agent} could not start: {e}", False
     job = make_job()
     if sys.platform == "win32":
         import ctypes
@@ -351,6 +367,7 @@ def run_pass(repo_dir: Path, minutes: float) -> tuple[int, str, bool]:
 
 
 def once(a: argparse.Namespace) -> int:
+    agent = getattr(a, "agent", "claude")
     repo_dir = Path(a.repo_dir).resolve()
     repos = a.repo or claims.read_repos(repo_dir / claims.REPOS_FILE, "")[0]
     lock = Path(a.lock) if a.lock else default_lock()
@@ -371,7 +388,7 @@ def once(a: argparse.Namespace) -> int:
         if not work:
             say(log, "no work: nothing ready, in flight or requested")
             return 0
-        code, output, timed_out = run_pass(repo_dir, a.max_minutes)
+        code, output, timed_out = run_pass(repo_dir, a.max_minutes, agent)
     finally:
         release_lock(fd, lock)
     if output.strip():
@@ -379,14 +396,15 @@ def once(a: argparse.Namespace) -> int:
     if timed_out:
         say(log, f"time limit of {a.max_minutes:g} minutes exceeded: the pass was stopped")
         return 124
-    if code != 0 and signed_out(output):
+    if agent == "claude" and code != 0 and signed_out(output):
         say(log, "sign in again: Claude Code is signed out (run: claude auth login)")
         return 3
     if code != 0:
         say(log, f"pass failed with exit code {code}")
         return 1
     if not output.strip():
-        say(log, "warning: the pass produced no output; is Claude Code signed in?")
+        who = "Claude Code" if agent == "claude" else "OpenCode"
+        say(log, f"warning: the pass produced no output; is {who} signed in?")
     else:
         say(log, "pass done")
     return 0
@@ -399,8 +417,16 @@ def this_os() -> str:
     return {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
 
 
-def command(repo_dir: Path) -> list[str]:
-    return [sys.executable, "-m", "factory_tools", "runner", "once", "--repo-dir", str(repo_dir)]
+def command(repo_dir: Path, agent: str = "claude", max_minutes: float | None = None) -> list[str]:
+    cmd = [sys.executable, "-m", "factory_tools", "runner", "once"]
+    if agent != "claude":
+        cmd += ["--agent", agent]
+    cmd += ["--repo-dir", str(repo_dir)]
+    if max_minutes is not None:
+        cmd += ["--max-minutes", f"{max_minutes:g}"]
+    elif agent != "claude":
+        cmd += ["--max-minutes", f"{DEFAULT_MAX_MINUTES:g}"]
+    return cmd
 
 
 def agent_path() -> Path:
@@ -417,10 +443,13 @@ def unit_quote(text: str) -> str:
     return text.replace("%", "%%").replace("$", "$$")
 
 
-def entry(os_name: str, every: int, repo_dir: Path) -> tuple[list[list[str]], dict[Path, str]]:
+def entry(
+    os_name: str, every: int, repo_dir: Path, agent: str = "claude",
+    max_minutes: float | None = None,
+) -> tuple[list[list[str]], dict[Path, str]]:
     """(commands to run after writing the files, files by path). The task of Windows inherits
     the user's environment; launchd and systemd get the installer's PATH (`claude`, `gh`)."""
-    cmd = command(repo_dir)
+    cmd = command(repo_dir, agent, max_minutes)
     path_env = os.environ.get("PATH", "")
     if os_name == "windows":
         create = [
@@ -475,8 +504,64 @@ def say_commands(cmds: list[list[str]]) -> None:
         print("# run: " + subprocess.list2cmdline(c))
 
 
+def is_root() -> bool:
+    geteuid = getattr(os, "geteuid", None)  # not there on Windows
+    return geteuid is not None and geteuid() == 0
+
+
+def systemd_user_works() -> bool:
+    if not shutil.which("systemctl"):
+        return False
+    try:
+        done = subprocess.run(
+            ["systemctl", "--user", "show-environment"], capture_output=True, check=False
+        )
+    except OSError:
+        return False
+    return done.returncode == 0
+
+
+def cron_line(every: int, cmd: list[str]) -> str:
+    return f"*/{every} * * * * {shlex.join(cmd)}"
+
+
+def merge_crontab(current: str, line: str) -> str:
+    """The crontab with every factory runner line replaced by `line` (appended once)."""
+    kept = [ln for ln in current.splitlines() if "factory_tools runner once" not in ln]
+    return "\n".join([*kept, line]) + "\n"
+
+
+def install_cron(a: argparse.Namespace, max_minutes: float | None) -> int:
+    line = cron_line(a.every, command(Path(a.repo_dir).resolve(), "opencode", max_minutes))
+    if a.dry_run:
+        print("# cron line (crontab)")
+        print(line)
+        return 0
+    listed = subprocess.run(["crontab", "-l"], capture_output=True, text=True, check=False)
+    current = listed.stdout if listed.returncode == 0 else ""  # no crontab yet is fine
+    written = subprocess.run(
+        ["crontab", "-"], input=merge_crontab(current, line), text=True, check=False
+    )
+    if written.returncode != 0:
+        print("failed: crontab -")
+        return 1
+    print("installed")
+    return 0
+
+
 def install(a: argparse.Namespace) -> int:
-    cmds, files = entry(a.os, a.every, Path(a.repo_dir).resolve())
+    agent = getattr(a, "agent", "claude")
+    max_minutes = getattr(a, "max_minutes", None)
+    if agent == "opencode":
+        if a.os != "linux":
+            print("the OpenCode runner is installed on linux only (use --os linux)")
+            return 1
+        if is_root():
+            print("refusing to install as root: run this as a normal user")
+            return 1
+        if not systemd_user_works():
+            return install_cron(a, max_minutes)
+    cmds, files = entry(a.os, a.every, Path(a.repo_dir).resolve(), agent, max_minutes)
     if a.dry_run:
         say_commands(cmds)
         for path, text in files.items():
@@ -555,6 +640,7 @@ def add_commands(groups: Any) -> None:
     o.add_argument("--repo", action="append", help="owner/name; repeatable (default: repos.yaml)")
     o.add_argument("--repo-dir", default=".", help="where the pass runs (default: here)")
     o.add_argument("--max-minutes", type=_positive_float, default=DEFAULT_MAX_MINUTES)
+    o.add_argument("--agent", choices=AGENTS, default="claude", help="which agent runs the pass")
     o.add_argument("--lock", help="lock file (default: the member's state folder)")
     o.set_defaults(func=once)
 
@@ -568,6 +654,8 @@ def add_commands(groups: Any) -> None:
         if name != "status":
             p.add_argument("--dry-run", action="store_true", help="print, change nothing")
         if name == "install":
+            p.add_argument("--agent", choices=AGENTS, default="claude", help="the agent to run")
+            p.add_argument("--max-minutes", type=_positive_float, help="time limit of one pass")
             p.add_argument("--every", type=_positive_int, default=30, help="minutes (default 30)")
             p.add_argument("--repo-dir", default=".", help="where the pass runs (default: here)")
         p.set_defaults(func=fn)
