@@ -140,6 +140,28 @@ def test_criterion_3_tools_come_from_job_workflow_repository_at_job_workflow_sha
             assert "job.workflow_sha" in str(w.get("ref", ""))
 
 
+# A --branch option or a git clone is an unpinned fetch. The one allowed exception is the
+# literal `git check-ref-format --branch`, which only validates a name (#187, D78).
+UNPINNED_CLONE = re.compile(r"--branch=\S+|(?<!git check-ref-format )--branch \S+|git clone")
+
+
+@pytest.mark.parametrize(
+    ("line", "flagged"),
+    [
+        ("git clone --branch main x", True),
+        ("git clone x", True),
+        ("git fetch --branch=main", True),
+        ("run --branch main", True),
+        ("git check-ref-format --branch main --branch main", True),
+        ("git check-ref-format  --branch main", True),
+        ("git check-ref-format --branch=main", True),
+        ('git check-ref-format --branch "$BASE_REF"', False),
+    ],
+)
+def test_criterion_3_clone_pattern_exempts_only_check_ref_format(line: str, flagged: bool) -> None:
+    assert bool(UNPINNED_CLONE.search(line)) is flagged
+
+
 @pytest.mark.parametrize("name", FILES)
 def test_criterion_3_no_moving_or_caller_ref_for_the_tools(name: str) -> None:
     wf = load(name)
@@ -150,7 +172,7 @@ def test_criterion_3_no_moving_or_caller_ref_for_the_tools(name: str) -> None:
     assert not re.search(r"github\.ref\b", text), "github.ref used"
     assert not re.search(r"@(main|master)\b", text), "install from a branch"
     assert not re.search(r"ref:\s*['\"]?(main|master|refs/heads/\S+)", text)
-    assert not re.search(r"--branch[ =]\S+|git clone", text), "unpinned clone"
+    assert not UNPINNED_CLONE.search(text), "unpinned clone"
 
 
 @pytest.mark.parametrize("name", FILES)

@@ -434,12 +434,16 @@ def pr_body(w: World) -> str:
     return str(prs[0]["body"])
 
 
-def test_fresh_repository_setup_pr_carries_the_note_naming_the_issue(tmp_path: Path) -> None:
+def test_fresh_repository_setup_pr_with_the_profile_carries_no_note(tmp_path: Path) -> None:
+    """D78 item 3 (#187): the setup PR of a fresh repository adds .factory/factory.yaml, so the
+    exam integrity gate already bootstraps on it; the D62 note (CI_SURFACE_MSG) is absent."""
     w = World(tmp_path, PYTHON_FILES)
     assert w.run().returncode == 0
+    changed = w.pr_files(SETUP_HEAD)
+    assert ".factory/factory.yaml" in changed, changed
     body = pr_body(w)
-    assert CI_SURFACE_MSG in body
-    assert NOTE_TAG.search(body)
+    assert CI_SURFACE_MSG not in body
+    assert not NOTE_TAG.search(body)
 
 
 def test_no_note_when_the_workflows_are_already_on_the_default_branch(tmp_path: Path) -> None:

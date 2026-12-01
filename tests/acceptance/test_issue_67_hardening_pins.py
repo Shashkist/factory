@@ -255,7 +255,7 @@ JUDGE_LINE = {
     GATE: "/usr/bin/python3 -I .factory-tools/src/factory_tools/ci/junit_gate.py"
     ' "report/${JUNIT_FILE##*/}"',
     INTEGRITY: "/usr/bin/python3 -I .factory-tools/src/factory_tools/ci/exam_integrity.py"
-    ' "origin/$BASE_REF" "$HEAD_SHA" "${args[@]}"',
+    ' "refs/remotes/origin/$BASE_REF" "$HEAD_SHA" "${args[@]}"',
 }
 GATE_RUN = "        run: " + JUDGE_LINE[GATE]
 INTEGRITY_RUN = '        run: |\n          if [ -z "$HEAD_SHA" ]; then\n'
@@ -416,7 +416,7 @@ def test_criterion_2_mutation_is_rejected(name: str) -> None:
     [
         lambda b: b.replace("exit 1", "exit 2"),
         lambda b: b.replace(
-            'git rev-parse --verify -q "origin/$BASE_REF"',
+            'git rev-parse --verify -q "refs/remotes/origin/$BASE_REF"',
             'git show-ref --verify -q "refs/remotes/origin/$BASE_REF"',
         ),
         lambda b: '          git rev-parse --verify -q "origin/$BASE_REF" > /dev/null || exit 1\n',
@@ -932,7 +932,10 @@ def test_criterion_5_round_2_safe_spelling_stays_green(respell: Any) -> None:
 
 # criterion 2, round 2
 
-BASE_COND = '          if ! git rev-parse --verify -q "origin/$BASE_REF" > /dev/null; then\n'
+BASE_COND = (
+    '          if ! git rev-parse --verify -q "refs/remotes/origin/$BASE_REF"'
+    " > /dev/null; then\n"
+)
 
 
 @pytest.mark.parametrize("name", list(NESTED_EXIT))

@@ -99,7 +99,13 @@ jobs:
         run: |
           # The base as fetched (never the PR head) decides: no profile there means the
           # Factory is not installed yet, so this PR bootstraps it (#161).
-          if git rev-parse --verify -q "origin/$BASE_REF" > /dev/null && ! git cat-file -e "origin/$BASE_REF:.factory/factory.yaml" 2> /dev/null; then
+          # BASE_REF must be a plain branch name, and the base is read as the full remote
+          # ref: a tag named origin/<base> cannot stand in for it (#187).
+          if [ -n "$BASE_REF" ] && [ "$(git check-ref-format --branch "$BASE_REF" 2> /dev/null)" != "$BASE_REF" ]; then
+            echo "::error::BASE_REF is not a plain branch name"
+            exit 1
+          fi
+          if git rev-parse --verify -q "refs/remotes/origin/$BASE_REF" > /dev/null && ! git cat-file -e "refs/remotes/origin/$BASE_REF:.factory/factory.yaml" 2> /dev/null; then
             echo "BASE_PROFILE_FLAG=--bootstrap" >> "$GITHUB_ENV"
           fi
       - name: Exam integrity per commit
@@ -117,7 +123,11 @@ jobs:
             echo "::error::BASE_REF is empty: exam integrity runs on pull_request events only"
             exit 1
           fi
-          if ! git rev-parse --verify -q "origin/$BASE_REF" > /dev/null; then
+          if [ "$(git check-ref-format --branch "$BASE_REF" 2> /dev/null)" != "$BASE_REF" ]; then
+            echo "::error::BASE_REF is not a plain branch name"
+            exit 1
+          fi
+          if ! git rev-parse --verify -q "refs/remotes/origin/$BASE_REF" > /dev/null; then
             echo "::error::origin/$BASE_REF does not exist in the checkout"
             exit 1
           fi
@@ -136,4 +146,4 @@ jobs:
           if [ -n "$BASE_PROFILE_FLAG" ]; then
             args+=("$BASE_PROFILE_FLAG")
           fi
-          /usr/bin/python3 -I .factory-tools/src/factory_tools/ci/exam_integrity.py "origin/$BASE_REF" "$HEAD_SHA" "${args[@]}"
+          /usr/bin/python3 -I .factory-tools/src/factory_tools/ci/exam_integrity.py "refs/remotes/origin/$BASE_REF" "$HEAD_SHA" "${args[@]}"
