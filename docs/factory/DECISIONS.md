@@ -908,3 +908,17 @@ in force · factory · 2026-12-01 · revertible
 **Alternatives.** A separate OpenCode wrapper script (two lock implementations); systemd only (fails on hosts without lingering user sessions).
 **Revert.** Drop `--agent` from `runner`; older entries never had it.
 Decides: #140 step 2
+
+## D77 · #193: what the export follow-ups do, and one #140 export case moves its profile to `--out`
+in force · factory · 2026-12-01 · revertible
+
+**Context.** Exam f93fe60 (`tests/acceptance/test_issue_193_export_followups.py`, 96 cases) for #193's three items. `test_exam_globs_come_from_the_profile` in `test_issue_140_export.py` writes the profile into the working directory, which is what #193 item 3 and D74 stop the export from reading.
+**Decision.**
+1. Siblings (item 1): an opt-in `--siblings` flag (also on `--check`) adds `<absolute parent of the resolved --out, forward slashes, drive letter kept>/*` as an external-directory allow. Without it the output is unchanged (`{"*": "deny", "../*": "allow"}`), so the committed copy holds no machine path. Whoever exports into a target passes `--siblings`.
+2. The judge's defaults (item 2): the implementer may edit `tests/unit/*` and `*/tests/unit/*` (the exam-writer may not); near misses (`tests/units/`, `tests/unit_extra/`, `tests/acceptance/unit/`) stay exam. Added exam globs: `.pytest.ini`, `pytest.toml`, `.pytest.toml`, `*.pth`, `sitecustomize*`, `usercustomize*`, top level and nested. `pyproject.toml` stays code.
+3. Profile (item 3): read only from `<--out>/.factory/factory.yaml`; missing file or no `exam` key means the defaults; same for `--check`; the export never writes the profile. An exam glob with `[` is refused (non-zero exit, the glob named, nothing written); `?` and `**` stay accepted.
+4. The older case `test_exam_globs_come_from_the_profile` moves its profile from the working directory to the `--out` folder in an exam-only commit before any code, assertions unchanged (its docstring's `<cwd>` line follows). This is a relocation required by D74 item 1, not a loosening; the new exam carries the same assertions as `test_exam_globs_come_from_the_out_profile`.
+**Why.** Reading the target's own profile is what lets a repository with a profile (#186) keep its committed export; refusing character classes is safer than a translation OpenCode might match differently.
+**Alternatives.** Read `--out` first and fall back to the working directory (keeps the #186 breakage); always write the sibling pattern (puts a machine path into the committed copy); translate `[...]` classes.
+**Revert.** Drop `--siblings` and the profile lookup; move the #140 case's profile back.
+Decides: #193 exam
