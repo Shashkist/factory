@@ -838,6 +838,11 @@ in force · factory · 2026-12-01 · revertible
 **Why.** Criterion 3 asks that exactly one claim wins and the other runner moves on; the overwrite case is the only path today where both proceed. A hashed host label keeps a machine name out of public comments while still telling two runners apart.
 **Alternatives.** Order by GitHub's comment `createdAt` (a reused comment keeps its old date, so it would favour whoever edited the released comment); always post a new comment (a stack of claim comments per issue); write the raw host name (personal data in a public repository).
 **Revert.** Drop the `runner` field and the read-back check; older claims never had them.
+**Amendment 1 (2026-12-01, #197 round 1).**
+1. The stand-down of item 3 applies only when a rival live claim is in the read-back (a read-back with no live claim at all is a lagging read, not an overwrite), and it applies to `--steal` too. The `stolen_from` session never counts as the rival. With this, every interleaving where the overwrite lands before the read-back has exactly one winner, steals included.
+2. Accepted risk: an overwrite that lands after the other side's read-back (one `gh` round trip wide) is not seen by read-back, and both sides proceed for a while. The loser learns it at its next `heartbeat`, which already refuses with `is <session>'s, not yours`. The skill and `docs/tools.md` say so: that answer means the claim was lost; stop work on the issue and run `pick` again. The `now()` docstring stops claiming the verdict is always single.
+3. `release` keeps the `runner` field in the released payload.
+4. Follow-up (not this PR): never PATCH another session's comment for a fresh claim, always post a new one and order live claims by the server-assigned comment id, which closes item 2's window; and replace the unsalted host hash with a random per-machine label kept in local config (a 32-bit unsalted hash of a guessable machine name is a pseudonym, not anonymisation).
 
 ## D73 · #167 (lessons ledger): file, format, commands and the two PRs
 in force · factory · 2026-12-01 · revertible
