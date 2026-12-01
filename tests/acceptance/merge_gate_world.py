@@ -40,6 +40,7 @@ RUN_ID = "45624202389"
 GATE_FILE = "junit-gate.yml"
 INTEGRITY_FILE = "exam-integrity.yml"
 CI_PATH = ".github/workflows/ci.yml"
+PROFILE_PATH = ".factory/factory.yaml"
 JOB_ERROR = {"__error__": "HTTP 500: server error"}
 JOB_PATH = re.compile(r"/actions/runs/(\d+)/job/(\d+)$")
 
@@ -213,6 +214,8 @@ class Gate:
             "statusCheckRollup": good_checks(),
             "comments": [verdict()],
             "url": "https://github.com/" + HERE + "/pull/9",
+            "baseRefName": "main",
+            "headRefName": "f/5-x",
         }
         pr.update(over)
         self.pr = pr
@@ -237,6 +240,15 @@ class Gate:
         # head). `jobs` changes it per job id: a dict of fields to set (None removes a field),
         # None for a 404, or JOB_ERROR for a server error.
         self.jobs: dict[str, Any] = {}
+        # #190 (D83): the project profile as the contents endpoint serves it, per repository
+        # (lower-case name, "*" = every repository) and per ref: text, or a dict the fake gh
+        # serves specially (see fake_gh_merge_gate). Nothing served is a 404 = no profile.
+        self.profiles: dict[str, dict[str, Any]] = {}
+
+    def serve_profile(self, text: Any, ref: str | None = None, repo: str = "*") -> None:
+        """Serve `.factory/factory.yaml` at `ref` (default: the PR's base branch) of `repo`."""
+        ref = ref or self.pr["baseRefName"]
+        self.profiles.setdefault(repo.lower(), {})[ref] = text
 
     def auto_backing(
         self, rollup: list[dict[str, Any]]
@@ -318,6 +330,10 @@ class Gate:
         repos.setdefault(self.wf_repo, repo)
         keys = {self.pr_repo.lower(), HERE.lower(), OTHER.lower()}
         contents = {k: {CI_PATH + "@" + pr["headRefOid"]: text or ci_yml()} for k in keys}
+        for k in keys:
+            served = {**self.profiles.get("*", {}), **self.profiles.get(k, {})}
+            for ref, text in served.items():
+                contents[k][PROFILE_PATH + "@" + ref] = text
         self.state_path.write_text(
             json.dumps({"default": HERE, "calls": [], "writes": [], "repos": repos,
                         "runs": {k: runs for k in keys}, "jobs": {k: jobs for k in keys},

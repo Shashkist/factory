@@ -27,7 +27,12 @@ Run as: python fake_gh_merge_gate.py <gh args>, with FAKE_GH_STATE pointing at a
   (`{"runs": {"o/r": {"<id>": {...}}}}`; a missing one is a 404). `api repos/<o>/<r>/contents/
   <path>?ref=<sha>` returns the file stored under `contents` (`{"o/r": {"<path>@<sha>": text}}`):
   JSON with base64 `content` by default, the raw text when a `-H Accept: ...raw` header is
-  given; the ref is required. `api repos/<o>/<r>/compare/main...<sha>` returns {"status": ...}
+  given; the ref is required (percent-escapes in it are decoded); a missing file fails with
+  `gh: Not Found (HTTP 404)` on stderr, as real gh does. A stored value that is a dict is served
+  specially: {"__error__": text, "__code__": n} fails with that text (exit code n, default 1),
+  {"__json__": obj} prints obj as is (a directory listing, bad base64 ...). The JSON of a text
+  entry carries `"type": "file"` as GitHub's does (#190, D83).
+  `api repos/<o>/<r>/compare/main...<sha>` returns {"status": ...}
   from `compare` (`{"o/r": {"<sha>": "behind"}}`; a base other than `main` or an unknown sha is a
   404). Actions runs and contents are only served for the repository the pull request is in; the
   workflows repository's compare is served for any known repository.
@@ -45,6 +50,7 @@ import base64
 import json
 import os
 import sys
+from urllib.parse import unquote
 
 STATE = os.environ["FAKE_GH_STATE"]
 args = sys.argv[1:]
@@ -153,11 +159,16 @@ elif group == "api":
     else:
         file_path = "/".join(parts[4:])
         query = path.split("?", 1)[1] if "?" in path else ""
-        ref = next((q[4:] for q in query.split("&") if q.startswith("ref=")), "")
+        ref = unquote(next((q[4:] for q in query.split("&") if q.startswith("ref=")), ""))
         text = s.get("contents", {}).get(target.lower(), {}).get(file_path + "@" + ref)
         if text is None:
-            fail("404 no file " + file_path + " at ref '" + ref + "'")
+            fail("gh: Not Found (HTTP 404): no file " + file_path + " at ref '" + ref + "'")
+        if isinstance(text, dict) and "__error__" in text:
+            fail(text["__error__"], text.get("__code__", 1))
         save()
+        if isinstance(text, dict):
+            print(json.dumps(text["__json__"]))
+            sys.exit(0)
         headers = [args[i + 1] for i, a in enumerate(args) if a in ("-H", "--header")]
         if any("raw" in h for h in headers):
             sys.stdout.write(text)
@@ -165,7 +176,8 @@ elif group == "api":
             b64 = base64.b64encode(text.encode("utf-8")).decode("ascii")
             chunks = [b64[i : i + 60] for i in range(0, len(b64), 60)]
             wrapped = "\n".join(chunks) + "\n"
-            print(json.dumps({"path": file_path, "encoding": "base64", "content": wrapped}))
+            print(json.dumps({"type": "file", "path": file_path, "encoding": "base64",
+                              "content": wrapped}))
 elif args[:2] == ["issue", "view"]:
     state = lookup(repo)
     save()
