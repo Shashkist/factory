@@ -33,6 +33,7 @@ Work in an isolated worktree or checkout of your own, never in a checkout other 
 factory-tools methodology render        # the project facts for this pass
 git fetch -q && git status --short
 cat <the state file>                     # the project's state document, named in its CLAUDE.md
+factory-tools lessons list --orient      # the open and enforced lessons: rules to obey this pass
 gh issue list -R <repo> --state open --limit 100 --json number,title,labels
 gh pr list -R <repo> --state open
 gh run list -R <repo> --limit 8
