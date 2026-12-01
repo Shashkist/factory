@@ -6,11 +6,12 @@ report marked ``status: complete`` in the retros folder beside the decisions fil
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import subprocess
 import sys
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -48,8 +49,9 @@ def _status(path: Path) -> str | None:
     return None
 
 
-def _closed_dates(repo: str) -> list[date]:
-    cmd = ["gh", "issue", "list", "-R", repo, "--state", "closed", "--limit", "1000",
+def _closed_dates(repo: str, since: date) -> list[date]:
+    cmd = ["gh", "issue", "list", "-R", repo, "--state", "closed",
+           "--search", f"closed:>={since.isoformat()}", "--limit", "1000",
            "--json", "number,closedAt"]  # fmt: skip
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -61,12 +63,25 @@ def _closed_dates(repo: str) -> list[date]:
         raise NoVerdict(f"gh issue list failed: {exc}") from exc
 
 
-def decide(repo: str, prof: profile_mod.ShippingProfile | None, today: date) -> tuple[bool, str]:
+def _readme_date(readme: Path) -> date | None:
+    try:
+        found = _DATE.search(readme.read_text(encoding="utf-8"))
+        return date.fromisoformat(found.group(0)) if found else None
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise NoVerdict(f"{readme}: no readable start date ({exc})") from exc
+
+
+def decide(
+    repo: str,
+    prof: profile_mod.ShippingProfile | None,
+    today: date,
+    root: Path = Path("."),
+) -> tuple[bool, str]:
     cfg = prof.retro if prof else profile_mod.Retro()
     if cfg.off:
         return False, "retro is off in the profile"
     decisions = prof.owner_files.decisions if prof else profile_mod.OwnerFiles().decisions
-    folder = Path(decisions).parent / "retros"
+    folder = root / Path(decisions).parent / "retros"
     reports = _reports(folder)
     if reports and _status(reports[-1][2]) == "unfinished":
         name = reports[-1][2].name
@@ -76,13 +91,13 @@ def decide(repo: str, prof: profile_mod.ShippingProfile | None, today: date) -> 
         since = complete[-1][0]
     else:
         readme = folder / "README.md"
-        found = None
-        if readme.is_file():
-            found = _DATE.search(readme.read_text(encoding="utf-8", errors="replace"))
-        if not found:
+        if not readme.exists():
             return True, "due: no retro has run yet"
-        since = date.fromisoformat(found.group(0))
-    closed = sum(1 for d in _closed_dates(repo) if d > since)
+        start = _readme_date(readme)
+        if start is None:
+            raise NoVerdict(f"{readme} holds no YYYY-MM-DD start date")
+        since = start
+    closed = sum(1 for d in _closed_dates(repo, since) if d >= since)
     days = (today - since).days
     reason = f"{closed} issues closed and {days} days since the last retro ({since})"
     if closed >= cfg.every_issues:
@@ -92,9 +107,17 @@ def decide(repo: str, prof: profile_mod.ShippingProfile | None, today: date) -> 
     return False, f"not due: {reason}; limits {cfg.every_issues} issues, {cfg.every_days} days"
 
 
+def _iso_date(value: str) -> date:
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a YYYY-MM-DD date: {value!r}") from None
+
+
 def run_command(args: Any) -> int:
-    today = date.fromisoformat(args.today) if args.today else date.today()
+    today = args.today or datetime.now(UTC).date()
     path = Path(args.profile)
+    root = path.resolve().parent.parent if path.parent.name == ".factory" else Path.cwd()
     prof = None
     if path.is_file():
         prof, problems = profile_mod.load_profile(path)
@@ -103,7 +126,7 @@ def run_command(args: Any) -> int:
                 print(f"{path}: {p.path or '(file)'}: {p.message}", file=sys.stderr)
             return 4
     try:
-        due, why = decide(args.repo, prof, today)
+        due, why = decide(args.repo, prof, today, root)
     except NoVerdict as exc:
         print(f"no verdict: {exc}", file=sys.stderr)
         return 4
@@ -117,5 +140,7 @@ def add_commands(groups: Any) -> None:
     d = cmds.add_parser("due", help="exit 0 when a retro is due, 1 when not, 4 without a verdict")
     d.add_argument("--repo", required=True, help="owner/name")
     d.add_argument("--profile", default=profile_mod.DEFAULT_PATH)
-    d.add_argument("--today", help="YYYY-MM-DD, replaces the clock")
+    d.add_argument(
+        "--today", type=_iso_date, help="YYYY-MM-DD, replaces the clock (default: today, UTC)"
+    )
     d.set_defaults(func=run_command)
