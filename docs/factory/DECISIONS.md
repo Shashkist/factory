@@ -922,3 +922,17 @@ in force · factory · 2026-12-01 · revertible
 **Alternatives.** Read `--out` first and fall back to the working directory (keeps the #186 breakage); always write the sibling pattern (puts a machine path into the committed copy); translate `[...]` classes.
 **Revert.** Drop `--siblings` and the profile lookup; move the #140 case's profile back.
 Decides: #193 exam
+
+## D78 · #187: three older exam cases follow the new base-ref and setup-note rules; one PR, exam first
+in force · factory · 2026-12-01 · revertible
+
+**Context.** Code PR #203 (`Part of #187`, code 1a4ba27) ran the whole exam in CI (run 46640623750): 12 older cases fail, each because #187's criteria change what they pin. `test_issue_67_hardening_pins.py` pins the judge line and the base check with the text `"origin/$BASE_REF"` (criterion 1 makes it `refs/remotes/origin/$BASE_REF`); `test_issue_5_reusable_workflows.py::test_criterion_3_no_moving_or_caller_ref_for_the_tools` refuses any `--branch[ =]\S+` as an unpinned clone, and criterion 1 and the #187 exam (39b71c2) require `git check-ref-format --branch "$BASE_REF"`; `test_issue_161_exam_integrity_bootstrap.py::test_fresh_repository_setup_pr_carries_the_note_naming_the_issue` wants the D62 note in a fresh repository's setup PR, which criterion 3 drops (the profile is among that PR's files).
+**Decision.**
+1. #67: the pinned lines change their text to the `refs/remotes/origin/$BASE_REF` spelling, still matched exactly. A relocation, not a loosening.
+2. #5: the unpinned-clone pattern stops matching exactly `git check-ref-format --branch` (a read-only name check, no fetch); every other `--branch` form and every `git clone` still fail. A narrow loosening of that one case, named here.
+3. #161: the fresh-repository case is inverted per #187 criterion 3: the note is absent when `.factory/factory.yaml` is among the PR's files; the kept-note wording is pinned by the #187 exam. A requirement change from the #185 review, not a loosening of the rule the note explains.
+4. Shipping: this repository's main has no profile and ci.yml pins exam integrity at v0.2.0, so the per-commit rule is the one in force (as #201 and #202 show). #187 ships as one PR `f/187-bootstrap-followups-2` with `Closes #187`: exam 39b71c2, then the exam-only corrections above, then the code 1a4ba27. #203 is closed in its favour.
+**Why.** The criteria change exactly what these cases pin; keeping the old text would make #187 unbuildable.
+**Alternatives.** Validate with `git check-ref-format "refs/heads/$BASE_REF"` to keep #5 untouched (accepts `HEAD`, and the #187 exam and criterion name `--branch`); two PRs code-first (red on the older exams).
+**Revert.** Revert the exam correction commit together with the #187 code.
+Decides: #187 sequencing
