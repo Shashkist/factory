@@ -109,11 +109,37 @@ def resolve(expr: str, ctx: dict[str, str]) -> str:
     return ""
 
 
-def judge_steps() -> list[dict[str, Any]]:
+# Keys of the workflow, the job and a run step that this harness models. Any other key (a step
+# `if:`, `working-directory:`, `shell:`, `defaults:`, `continue-on-error:`, a job `if:` ...) could
+# change what runs, so the exam fails closed on it instead of running the step as if it were absent.
+# YAML reads the key `on` as True
+WORKFLOW_KEYS: set[Any] = {"name", "on", True, "permissions", "env", "jobs"}
+JOB_KEYS = {"runs-on", "timeout-minutes", "steps", "env", "permissions"}
+STEP_KEYS = {"name", "run", "env", "uses", "with"}
+
+
+def unmodelled(node: dict[Any, Any], modelled: set[Any], where: str) -> None:
+    extra = sorted(map(str, set(node) - modelled))
+    assert not extra, f"this exam does not model {where} key(s) {extra}; it fails closed"
+
+
+def workflow_parts() -> tuple[dict[str, str], dict[str, str], list[dict[str, Any]]]:
+    """(workflow env, job env, the judge steps); fails on any key it does not model."""
     wf = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    steps = [s for s in wf["jobs"]["exam-integrity"]["steps"] if "run" in s]
-    assert any("exam_integrity.py" in s["run"] for s in steps), "no step runs the judge"
-    return [s for s in steps if "gh api" not in s["run"]]
+    unmodelled(wf, WORKFLOW_KEYS, "workflow-level")
+    assert list(wf["jobs"]) == ["exam-integrity"], list(wf["jobs"])
+    job = wf["jobs"]["exam-integrity"]
+    unmodelled(job, JOB_KEYS, "job-level")
+    run_steps = [s for s in job["steps"] if "run" in s]
+    for s in run_steps:
+        unmodelled(s, STEP_KEYS, f"step {s.get('name')!r}")
+    assert any("exam_integrity.py" in s["run"] for s in run_steps), "no step runs the judge"
+    steps = [s for s in run_steps if "gh api" not in s["run"]]
+    return wf.get("env") or {}, job.get("env") or {}, steps
+
+
+def judge_steps() -> list[dict[str, Any]]:
+    return workflow_parts()[2]
 
 
 def run_workflow(
@@ -122,14 +148,17 @@ def run_workflow(
     head: str,
     exam_paths: str = "",
     ci_paths: str = "",
+    base_ref_input: str = "",
 ) -> tuple[int, str]:
-    """Run the judge steps of exam-integrity.yml in `clone`; (exit code, output)."""
+    """Run the judge steps of exam-integrity.yml in `clone`; (exit code, output).
+
+    `base` is `github.base_ref`; `base_ref_input` is `inputs.base-ref` (wins when non-empty)."""
     dest = clone / ".factory-tools" / "src" / "factory_tools" / "ci"
     dest.mkdir(parents=True, exist_ok=True)
     shutil.copy(JUDGE, dest / "exam_integrity.py")
     py = shlex.quote(sys.executable.replace("\\", "/"))
     ctx = {
-        "inputs.base-ref": "",
+        "inputs.base-ref": base_ref_input,
         "inputs.exam-paths": exam_paths,
         "inputs.ci-paths": ci_paths,
         "github.base_ref": base,
@@ -145,9 +174,12 @@ def run_workflow(
     env_file.write_text("", encoding="utf-8")
     carried: dict[str, str] = {"EXAM_COMMITS": ""}
     out = ""
-    for step in judge_steps():
+    wf_env, job_env, steps = workflow_parts()
+    for step in steps:
         env = {**os.environ, **GIT_ENV, **carried}
-        for k, v in (step.get("env") or {}).items():
+        # workflow env, then job env, then the step's own env (the step wins)
+        merged = {**wf_env, **job_env, **(step.get("env") or {})}
+        for k, v in merged.items():
             env[k] = re.sub(r"\$\{\{\s*(.+?)\s*\}\}", lambda m: resolve(m.group(1), ctx), str(v))
         env["MSYS2_ARG_CONV_EXCL"] = "*"  # Git Bash must not rewrite `ref:path` arguments
         env["GITHUB_ENV"] = env_file.resolve().as_posix()
@@ -197,9 +229,16 @@ class Repo:
             g(self.clone, "add", "--", rel)
         g(self.clone, "commit", "-q", "-m", msg)
 
-    def judge(self, **kw: str) -> tuple[int, str]:
+    def branch(self, name: str, files: dict[str, str | None], msg: str) -> None:
+        """A second remote branch cut from `main` with `files` committed on it."""
+        g(self.clone, "checkout", "-q", "-b", name, "main")
+        self.commit(files, msg)
+        g(self.clone, "push", "-q", "origin", name)
+        g(self.clone, "checkout", "-q", "pr")
+
+    def judge(self, base_ref: str = "main", **kw: str) -> tuple[int, str]:
         g(self.clone, "fetch", "-q", "origin")
-        return run_workflow(self.clone, "main", g(self.clone, "rev-parse", "HEAD"), **kw)
+        return run_workflow(self.clone, base_ref, g(self.clone, "rev-parse", "HEAD"), **kw)
 
 
 BASE_NO_PROFILE = {"README.md": "widget\n", "src/widget.py": "VALUE = 1\n"}
@@ -265,6 +304,30 @@ def test_a_pull_request_that_edits_the_profile_with_exam_and_ci_still_fails(
     code, out = with_profile.judge()
     assert code != 0
     assert CI_SURFACE_MSG in out
+
+
+def test_the_decision_follows_the_input_base_ref_when_it_has_a_profile_and_github_base_ref_none(
+    no_profile: Repo,
+) -> None:
+    """`inputs.base-ref` names a branch with a profile; `github.base_ref` one without."""
+    no_profile.branch("with-profile", {PROFILE: "methodology: '0.2'\n"}, "profile")
+    no_profile.commit(STARTER, "test: exam")
+    no_profile.commit(WORKFLOWS, "ci: workflows")
+    code, out = no_profile.judge(base_ref="main", base_ref_input="with-profile")
+    assert code != 0
+    assert CI_SURFACE_MSG in out
+
+
+def test_the_decision_follows_the_input_base_ref_when_it_has_no_profile_and_github_base_ref_has(
+    with_profile: Repo,
+) -> None:
+    """`inputs.base-ref` names a branch without a profile; `github.base_ref` one with."""
+    with_profile.branch("bare", {PROFILE: None}, "no profile")
+    with_profile.commit(STARTER, "test: exam")
+    with_profile.commit(WORKFLOWS, "ci: workflows")
+    code, out = with_profile.judge(base_ref="main", base_ref_input="bare")
+    assert code == 0, out
+    assert CI_SURFACE_MSG not in out
 
 
 def test_base_with_profile_still_passes_an_exam_only_pull_request(with_profile: Repo) -> None:

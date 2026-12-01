@@ -152,11 +152,22 @@ def is_judge_step(step: dict[str, Any]) -> bool:
 BASE_PROFILE_REF = re.compile(r"origin/\$\{?BASE_REF\}?:\.factory/factory\.yaml")
 
 
-def bootstrap_problems(steps: list[dict[str, Any]]) -> list[str]:
+def scope_envs(name: str) -> list[dict[str, Any]]:
+    """The workflow-level and every job-level `env`, which apply to all steps below them."""
+    wf = load(name)
+    return [wf.get("env") or {}, *[(j.get("env") or {}) for j in jobs(name).values()]]
+
+
+def bootstrap_problems(
+    steps: list[dict[str, Any]], scope_env: list[dict[str, Any]] | None = None
+) -> list[str]:
     """Narrowed by D69 for #161. `--bootstrap` switches the check off, so it may reach a
     judge only by a variable set in ONE non-judge run step before the judge, a step that
     tests the fetched base (`origin/$BASE_REF`), never the PR head's tree."""
     problems: list[str] = []
+    scope_env = scope_env or []
+    if any("--bootstrap" in blob(e) for e in scope_env):
+        problems.append("a workflow-level or job-level env holds --bootstrap")
     # Any step that runs judge code must not hold the literal; "the judge" proper is the
     # step that runs exam_integrity or junit_gate (not, say, the marker reader).
     judge_code = [i for i, s in enumerate(steps) if is_judge_step(s)]
@@ -173,6 +184,9 @@ def bootstrap_problems(steps: list[dict[str, Any]]) -> list[str]:
     run = steps[i].get("run")
     if not isinstance(run, str):
         return [*problems, "the --bootstrap step is not a run step"]
+    skipped = sorted(set(steps[i]) & {"if", "working-directory", "continue-on-error"})
+    if skipped:
+        problems.append(f"the --bootstrap step carries {skipped}, which can switch it off")
     if judges and i > judges[0]:
         problems.append("the --bootstrap step runs after the judge step")
     if not BASE_PROFILE_REF.search(run):
@@ -188,6 +202,9 @@ def bootstrap_problems(steps: list[dict[str, Any]]) -> list[str]:
         return [*problems, "the --bootstrap step does not write the flag into a variable"]
     var = m.group(1)
     setter = re.compile(rf"(^|[\s;\"']){var}\s*[=:]", re.M)
+    for env in scope_env:
+        if var in env:
+            problems.append(f"a workflow-level or job-level env also sets {var}")
     for j, other in enumerate(steps):
         env_lines = [f"{k}: {v}" for k, v in (other.get("env") or {}).items()]
         text = str(other.get("run", "")) + "\n" + "\n".join(env_lines)
@@ -207,7 +224,8 @@ def test_round1_no_or_fallback_and_no_bootstrap_on_a_judge_run(name: str) -> Non
     assert judge_runs, "no run step runs a judge"
     for r in judge_runs:
         assert "||" not in r, "a fallback after the judge can hide its failure"
-    assert not bootstrap_problems(all_steps(name)), bootstrap_problems(all_steps(name))
+    problems = bootstrap_problems(all_steps(name), scope_envs(name))
+    assert not problems, problems
 
 
 FLAG = '"$BASE_PROFILE_FLAG"'
@@ -222,13 +240,16 @@ SETTER = 'echo "BASE_PROFILE_FLAG=--bootstrap" >> "$GITHUB_ENV"'
 
 
 def synthetic(
-    decide: str = GOOD_DECIDE, judge: str = JUDGE, extra: str = ""
+    decide: str = GOOD_DECIDE,
+    judge: str = JUDGE,
+    extra: str = "",
+    decide_keys: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     steps: list[dict[str, Any]] = [{"run": "echo hi"}]
     if extra:
         steps.append({"run": extra})
     if decide:
-        steps.append({"run": decide})
+        steps.append({"run": decide, **(decide_keys or {})})
     steps.append({"run": judge})
     return steps
 
@@ -243,6 +264,35 @@ def test_bootstrap_checker_accepts_no_bootstrap_anywhere() -> None:
 
 _TREE_READ = GOOD_DECIDE.replace("origin/$BASE_REF:.factory/factory.yaml", ".factory/factory.yaml")
 _MIXED_READ = GOOD_DECIDE.replace("; then", " && ls .factory/factory.yaml; then")
+
+
+def test_bootstrap_checker_accepts_an_unrelated_scope_env() -> None:
+    assert not bootstrap_problems(synthetic(), [{"CI": "1"}, {"LANG": "C"}])
+
+
+@pytest.mark.parametrize(
+    "scope_env",
+    [
+        [{"BASE_PROFILE_FLAG": "--bootstrap"}],
+        [{}, {"BASE_PROFILE_FLAG": "--bootstrap"}],
+        [{"BASE_PROFILE_FLAG": ""}],
+        [{"OTHER": "--bootstrap"}],
+    ],
+    ids=["workflow-env-flag", "job-env-flag", "env-resets-flag", "env-holds-literal"],
+)
+def test_bootstrap_checker_refuses_a_scope_env_setter(scope_env: list[dict[str, Any]]) -> None:
+    assert bootstrap_problems(synthetic(), scope_env)
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [{"if": "false"}, {"if": "${{ false }}"}, {"working-directory": "sub"}],
+    ids=["if-false", "if-expression", "working-directory"],
+)
+def test_bootstrap_checker_refuses_a_decide_step_that_can_be_switched_off(
+    keys: dict[str, Any],
+) -> None:
+    assert bootstrap_problems(synthetic(decide_keys=keys))
 
 
 @pytest.mark.parametrize(
