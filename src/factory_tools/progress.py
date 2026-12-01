@@ -477,6 +477,22 @@ def _event_time(v: object) -> str | None:
     return (t if t.tzinfo else t.replace(tzinfo=UTC)).isoformat()  # naive means UTC
 
 
+_SOURCE_RE = re.compile(r"[A-Za-z0-9._-]{1,32}")
+
+
+def _source_value(value: str) -> str:
+    return value if _SOURCE_RE.fullmatch(value) else "unknown"
+
+
+def render_source() -> dict[str, str]:
+    """Who publishes this view: the claims identity, each value of a safe shape or `unknown`."""
+    from factory_tools import claims
+
+    agent = os.environ.get("FACTORY_RUNNER_AGENT") or "claude"
+    host = os.environ.get("FACTORY_RUNNER_HOST") or claims.default_host()
+    return {"agent": _source_value(agent), "host": _source_value(host)}
+
+
 def render(events: list[dict[str, Any]]) -> dict[str, Any]:
     # the redaction boundary: step events of a repository that is not on the allowlist are dropped,
     # names normalised
@@ -618,6 +634,7 @@ def render(events: list[dict[str, Any]]) -> dict[str, Any]:
         "schema": SCHEMA,
         "generated_at": t,
         "updated": t,
+        "source": render_source(),
         "runner": {
             "state": scrub(str(runner["state"])),
             "pass_no": _int_or_none(runner["pass_no"]),
