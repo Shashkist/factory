@@ -114,17 +114,25 @@ def _iso_date(value: str) -> date:
         raise argparse.ArgumentTypeError(f"not a YYYY-MM-DD date: {value!r}") from None
 
 
+def load_context(
+    profile: str,
+) -> tuple[profile_mod.ShippingProfile | None, Path, list[str]]:
+    """The profile (None when the file is missing), the repository root, the profile problems."""
+    path = Path(profile)
+    root = path.resolve().parent.parent if path.parent.name == ".factory" else Path.cwd()
+    if not path.is_file():
+        return None, root, []
+    prof, problems = profile_mod.load_profile(path)
+    return prof, root, [f"{path}: {p.path or '(file)'}: {p.message}" for p in problems]
+
+
 def run_command(args: Any) -> int:
     today = args.today or datetime.now(UTC).date()
-    path = Path(args.profile)
-    root = path.resolve().parent.parent if path.parent.name == ".factory" else Path.cwd()
-    prof = None
-    if path.is_file():
-        prof, problems = profile_mod.load_profile(path)
-        if problems:
-            for p in problems:
-                print(f"{path}: {p.path or '(file)'}: {p.message}", file=sys.stderr)
-            return 4
+    prof, root, problems = load_context(args.profile)
+    if problems:
+        for p in problems:
+            print(p, file=sys.stderr)
+        return 4
     try:
         due, why = decide(args.repo, prof, today, root)
     except NoVerdict as exc:
@@ -144,3 +152,6 @@ def add_commands(groups: Any) -> None:
         "--today", type=_iso_date, help="YYYY-MM-DD, replaces the clock (default: today, UTC)"
     )
     d.set_defaults(func=run_command)
+    from factory_tools import retro_collect  # imports this module
+
+    retro_collect.add_parser(cmds)
