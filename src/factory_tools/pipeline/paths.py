@@ -92,7 +92,15 @@ def deploys(tag: str, head: str) -> bool:
 
 
 def is_heavy(base: str, head: str) -> bool:
-    names = git("diff", "--name-only", "-z", f"{base}...{head}").stdout.decode("utf-8").split("\0")
+    # --name-status -z prints "R<score>", old, new for a rename: both sides count.
+    out = git("diff", "--name-status", "-z", f"{base}...{head}").stdout.decode("utf-8")
+    fields = out.split("\0")
+    names: list[str] = []
+    i = 0
+    while i < len(fields) and fields[i]:
+        width = 2 if fields[i][0] in "RC" else 1
+        names += fields[i + 1 : i + 1 + width]
+        i += 1 + width
     return any(n.startswith(HEAVY) for n in names if n)
 
 
