@@ -958,3 +958,6 @@ in force · factory · 2026-12-01 · revertible
 **Alternatives.** One shared `live.json` merged on the server (needs a server-side merge program and lets one runner overwrite the other); a `--feed` flag on `publish` (the client would pick the path; the forced command makes it moot); a directory listing (static hosting cannot list).
 **Revert.** Drop `source` from render and the feeds code from the page; `live.json` alone keeps working.
 Decides: #140 step 4
+
+**Amendment 1 (2026-12-01, #140 step 4 build).** The exam case `test_c4_html_in_a_feed_injects_no_element` asserts that no `img`, `script`, `iframe`, `object`, `embed` or `svg` element exists anywhere on the page, but the page always holds the `<script src="app.js">` tag and the run-history sparkline `svg`, without any feed. It fails for every implementation. The exam-writer corrects only this case, exam-only, before the code: the elements of that set found on the page with the HTML-looking feed must be no more than on the same page with a plain feed (or none inside the feed's lane). Every other injection check (no `on*` attribute, no `innerHTML`, `pwned` unset, literal text shown) is unchanged, so the rule is as strict as D79 item 4 asks; no older exam changes. The branch restarts as `f/140-live-lanes-2` (D79, exam, correction, then the code cherry-picked).
+Decides: #140 step 4 exam correction
