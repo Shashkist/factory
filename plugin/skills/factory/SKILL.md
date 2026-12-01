@@ -110,7 +110,7 @@ factory-tools merge-gate <pr> --repo <repo> --session <you>
 gh pr merge <pr> -R <repo> --squash --delete-branch --match-head-commit <that head SHA>
 ```
 
-Merge only when the merge gate prints `MERGE`; on `HOLD`, act on each reason it prints.
+The merge gate reads the project profile of `--repo` at the PR's base branch (not the working directory's), so run it from any checkout. Merge only when the merge gate prints `MERGE`; on `HOLD`, act on each reason it prints.
 
 Shipped means what the project says: for a repository with a deploy, the deploy run and the smoke check from "This project"; for one without, green CI on its default branch after the merge. Then run the smoke check for what this issue changed. Name what you expect to see, then look for it.
 
