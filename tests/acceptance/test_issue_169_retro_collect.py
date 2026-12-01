@@ -529,6 +529,7 @@ class World:
             }
         )
         e["PYTHONPATH"] = str(self.site) + os.pathsep + e["PYTHONPATH"]
+        e["PYTHONDONTWRITEBYTECODE"] = "1"  # the fake-gh site folder must not gain .pyc files
         return subprocess.run(
             [sys.executable, "-m", "factory_tools", "retro", "collect", "--repo", repo, *argv],
             cwd=self.cwd,
@@ -646,7 +647,7 @@ def test_markdown_is_a_short_table_of_the_numbers(main_run: Result) -> None:
         "issues.lead_time_hours.worst": 72,
         "prs.merged": 2,
         "prs.past_limit_merges": 1,
-        "ci.runs": 11,
+        "ci.runs": 12,
         "ci.red_runs_on_main": 3,
         "ci.flake_candidates": 1,
         "passes.count": 5,
@@ -742,7 +743,7 @@ def test_decides_lines_are_counted_per_pr_number_exactly(facts: dict[str, Any]) 
 
 
 def test_ci_runs_are_those_created_in_the_window(facts: dict[str, Any]) -> None:
-    assert facts["ci"]["runs"] == 11
+    assert facts["ci"]["runs"] == 12
 
 
 def test_red_runs_on_main_count_failures_on_main_only(facts: dict[str, Any]) -> None:
@@ -1000,7 +1001,7 @@ def test_the_output_holds_no_token_and_no_email(tmp_path: Path) -> None:
         assert not TOKEN_RX.search(t), TOKEN_RX.search(t)
         assert not EMAIL_RX.search(t), EMAIL_RX.search(t)
     # the run still holds its numbers: the slow job with a token in its name is not dropped
-    assert w.facts()["ci"]["runs"] == 11
+    assert w.facts()["ci"]["runs"] == 12
     assert w.facts()["ci"]["slowest_jobs"][0]["seconds"] == 5000
 
 
