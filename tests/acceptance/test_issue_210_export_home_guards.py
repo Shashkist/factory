@@ -309,3 +309,49 @@ def test_the_plain_export_is_not_refused_in_a_folder_of_homes(tmp_path: Path) ->
     r = export("--out", str(out), cwd=checkout(tmp_path), home=home)
     assert r.returncode == 0, said(r)
     assert external(out) == {"*": "deny"}
+
+
+# ---- #208 leftovers: a linked home and a literal `~` home ----------------------------------
+
+
+def link(src: Path, target: Path) -> None:
+    """A link at `src` pointing at the folder `target`: a junction on Windows, else a symlink."""
+    if sys.platform == "win32":
+        r = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(src), str(target)], capture_output=True, text=True
+        )
+        if r.returncode != 0:
+            pytest.skip("cannot create a junction here")
+    else:
+        try:
+            src.symlink_to(target, target_is_directory=True)
+        except OSError:
+            pytest.skip("cannot create a symlink here")
+
+
+def test_siblings_is_refused_when_a_link_to_the_home_sits_inside_the_parent(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path.resolve()
+    real = root / "real" / "me"
+    real.mkdir(parents=True)
+    (root / "users").mkdir()
+    link(root / "users" / "me", real)
+    out = root / "users" / "myrepo"
+    r = export("--siblings", "--out", str(out), cwd=checkout(tmp_path), home=real)
+    assert r.returncode == 2, said(r)
+    assert "siblings" in said(r).lower(), said(r)
+    nothing_written(r, out)
+    assert not (root / "users" / "opencode.json").exists()
+
+
+def test_siblings_with_a_literal_tilde_home_is_refused_without_a_traceback(
+    tmp_path: Path,
+) -> None:
+    out = tmp_path.resolve() / "work" / "project"
+    out.mkdir(parents=True)
+    r = export("--siblings", "--out", str(out), cwd=checkout(tmp_path), home=Path("~"))
+    assert r.returncode == 2, said(r)
+    assert "Traceback" not in said(r), said(r)
+    assert said(r).strip(), "a message is expected"
+    nothing_written(r, out)
