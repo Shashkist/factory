@@ -305,6 +305,9 @@ def test_the_path_filter_name_comes_from_the_profile(make):
     )
     code, lines = gh.run()
     assert code == 1 and "ended in failure" in " ".join(lines), lines
+
+
+def test_the_path_filter_name_comes_from_the_profile_when_it_is_missing(make):
     gh = make(
         profile="heavy_check: docker\nchanges_check: paths\n",
         rollup_extra=[check("docker", "SKIPPED"), check("paths")],
