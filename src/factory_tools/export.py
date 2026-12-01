@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -220,6 +221,22 @@ def _config(siblings: str | None = None) -> dict[str, Any]:
     }
 
 
+def _reaches_home(up: Path) -> bool:
+    """True for a root, or a folder that is or contains the home folder, in any spelling."""
+    home = Path.home().resolve()
+    if up == up.parent or home.is_relative_to(up):
+        return True
+    if not up.exists():
+        return False
+    for a in (home, *home.parents):
+        try:
+            if os.path.samefile(up, a):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def build(plugin: Path, target: Path | None = None, siblings: bool = False) -> dict[str, str]:
     """Every file an export writes, from ``plugin`` (the plugin directory) into ``target``.
 
@@ -231,7 +248,7 @@ def build(plugin: Path, target: Path | None = None, siblings: bool = False) -> d
     parent = None
     if target and siblings:
         up = target.resolve().parent
-        if up == up.parent or Path.home().resolve().is_relative_to(up):
+        if _reaches_home(up):
             raise ValueError(
                 f"--siblings is refused: {up.as_posix()} contains the home folder or is a root, "
                 "so the sibling allow would reach the home folder"
