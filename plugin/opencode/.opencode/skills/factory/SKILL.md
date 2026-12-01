@@ -99,7 +99,7 @@ For every open question: the spec says, then the decisions file says, then resea
 4. Wait for CI: poll with `gh pr checks <pr>`, not `--watch`: run `factory-tools wait-budget` first (step 6) before each check, check only on `wait`, and sleep a short while between checks. Red goes back to the implementer with the exact failure. At most the limit `ci_rounds` rounds.
 5. Dispatch the `reviewer` agent (fresh context; give it the PR number and the spec path, not your opinion). Findings go to the implementer. The manager posts the reviewer's verdict as a PR comment whose first line is `Review round <k>: APPROVE|CHANGES at <head sha>`. At most the limit `review_rounds` review rounds; after that, you decide, record the D-entry, and split leftovers into follow-up issues. When you fix a last-round `CHANGES` yourself, a fresh `reviewer` verifies that fix; you post its verdict as `Review round <k>: APPROVE|CHANGES at <new head sha>`. Never post an APPROVE no reviewer gave.
 
-Heartbeat at every step: `factory-tools heartbeat <n> --repo <repo> --session <you> --step '<what>'`.
+Heartbeat at every step: `factory-tools heartbeat <n> --repo <repo> --session <you> --step '<what>'`. If it answers `is <session>'s, not yours`, the claim was lost: stop work on the issue and run `pick` again.
 
 ## 6 - Ship and prove
 
