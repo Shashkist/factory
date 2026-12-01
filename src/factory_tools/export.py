@@ -15,6 +15,8 @@ from typing import Any
 
 import yaml
 
+from factory_tools.ci.exam_integrity import PYTEST_CONFIG, _norm_glob
+
 AGENTS = ("opencode",)
 ENTRY_SKILL = "factory"
 # The judge's defaults (ci/exam_integrity.py): the exam, then what the implementer may still edit
@@ -143,13 +145,18 @@ def _exam_rules(target: Path | None) -> Rules:
     """
     path = target / ".factory" / "factory.yaml" if target else None
     if path and path.is_file():
-        exam = (yaml.safe_load(_read(path)) or {}).get("exam")
+        data = yaml.safe_load(_read(path))
+        if data is not None and not isinstance(data, dict):
+            raise ValueError(f"{path}: the profile top level is not a mapping")
+        exam = (data or {}).get("exam")
         if isinstance(exam, list) and exam:
-            globs = tuple(str(g) for g in exam)
+            globs = tuple(_norm_glob(str(g)) for g in exam)
             for g in globs:
                 if "[" in g:
                     raise ValueError(f"exam glob with a character class is not supported: {g}")
-            return globs, (), ()
+            # as the judge: pytest config and the start hooks are exam whatever the profile says
+            config = tuple(g for g in DEFAULT_EXAM if g.rsplit("/", 1)[-1] in PYTEST_CONFIG)
+            return tuple(dict.fromkeys(globs + config)), (), DEFAULT_HOOKS
     return DEFAULT_EXAM, DEFAULT_UNIT, DEFAULT_HOOKS
 
 
@@ -196,6 +203,8 @@ def _config(siblings: str | None = None) -> dict[str, Any]:
     external = {"*": "deny", "../*": "allow"}
     if siblings:
         external[siblings] = "allow"
+        # last match wins: no sibling worktree is a dot entry (.ssh, .aws, .claude, ...)
+        external[siblings[:-1] + ".*"] = "deny"
     return {
         "$schema": "https://opencode.ai/config.json",
         "instructions": ["CLAUDE.md"],
@@ -219,7 +228,12 @@ def build(plugin: Path, target: Path | None = None, siblings: bool = False) -> d
     out: dict[str, str] = {}
     roles: list[str] = []
     exam, unit, hooks = _exam_rules(target)
-    parent = f"{target.resolve().parent.as_posix()}/*" if target and siblings else None
+    parent = None
+    if target and siblings:
+        up = target.resolve().parent
+        if up == up.parent or up == Path.home().resolve():
+            raise ValueError(f"--siblings is refused: {up.as_posix()} is a home folder or a root")
+        parent = f"{up.as_posix().rstrip('/')}/*"
     for src in sorted((plugin / "agents").glob("*.md")):
         meta, body = _split(_read(src))
         role = src.stem

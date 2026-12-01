@@ -82,7 +82,50 @@ def test_exam_rules_come_from_the_target_profile(tmp_path: Path) -> None:
     profile.write_text("methodology: x\n", encoding="utf-8")
     assert export._exam_rules(tmp_path) == defaults
     profile.write_text("exam: [a/**, 'x?.py']\n", encoding="utf-8")
-    assert export._exam_rules(tmp_path) == (("a/**", "x?.py"), (), ())
+    exam, unit, hooks = export._exam_rules(tmp_path)
+    assert exam[:2] == ("a/**", "x?.py")
+    assert {"conftest.py", "*/pytest.ini", "tox.ini"} <= set(exam)
+    assert unit == ()
+    assert hooks == export.DEFAULT_HOOKS
+
+
+def test_profile_globs_are_normalised_like_the_judge(tmp_path: Path) -> None:
+    (tmp_path / ".factory").mkdir()
+    (tmp_path / ".factory" / "factory.yaml").write_text("exam: [specs/, ./x/*]\n", encoding="utf-8")
+    assert export._exam_rules(tmp_path)[0][:2] == ("specs/**", "x/*")
+
+
+def test_profile_that_is_not_a_mapping_is_refused(tmp_path: Path) -> None:
+    (tmp_path / ".factory").mkdir()
+    (tmp_path / ".factory" / "factory.yaml").write_text("- a\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="not a mapping"):
+        export._exam_rules(tmp_path)
+
+
+def test_siblings_deny_dot_entries_after_the_allow(tmp_path: Path) -> None:
+    plugin = make_plugin(tmp_path)
+    target = tmp_path / "work" / "project"
+    target.mkdir(parents=True)
+    ext = export._config(f"{(tmp_path / 'work').as_posix()}/*")["permission"]["external_directory"]
+    keys = list(ext)
+    assert ext[keys[-1]] == "deny" and keys[-1].endswith("/work/.*")
+    assert keys[-2].endswith("/work/*")
+    assert '/work/.*": "deny"' in export.build(plugin, target, siblings=True)["opencode.json"]
+
+
+def test_siblings_refused_for_home_and_root_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plugin = make_plugin(tmp_path)
+    home = tmp_path / "home"
+    (home / "repo").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    with pytest.raises(ValueError, match="--siblings"):
+        export.build(plugin, home / "repo", siblings=True)
+    export.build(plugin, home / "repo")
+    root = Path(tmp_path.anchor)
+    with pytest.raises(ValueError, match="--siblings"):
+        export.build(plugin, root / "repo", siblings=True)
 
 
 def test_exam_rules_refuse_a_character_class(tmp_path: Path) -> None:
