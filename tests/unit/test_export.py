@@ -273,3 +273,51 @@ def test_a_home_that_cannot_be_determined_is_refused(
     monkeypatch.setattr(Path, "home", boom)
     with pytest.raises(ValueError, match="--siblings"):
         export._reaches_home(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("//localhost/C$/Users/Public", "c:/users/public"),
+        ("//?/UNC/127.0.0.1/c$/Users/bob", "c:/users/bob"),
+        ("//?/C:/Users/", "c:/users"),
+        ("//server/share/x", "//server/share/x"),
+    ],
+)
+def test_text_normalises_unc_and_admin_shares(text: str, want: str) -> None:
+    assert export._text(Path(text)) == want
+
+
+def test_a_home_parent_that_is_a_root_is_not_a_folder_of_homes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = Path(tmp_path.anchor)
+    monkeypatch.setattr(Path, "home", lambda: root / "me")
+    assert export._reaches_home(tmp_path / "projects") is False
+
+
+@pytest.mark.parametrize("bad", ["", "relative/me", "ROOT"])
+def test_a_root_or_relative_home_is_undeterminable(
+    bad: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        Path, "home", lambda: Path(tmp_path.anchor) if bad == "ROOT" else Path(bad)
+    )
+    with pytest.raises(ValueError, match="home folder"):
+        export._reaches_home(tmp_path / "projects")
+
+
+def test_an_unlistable_parent_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "real" / "me"
+    home.mkdir(parents=True)
+    up = tmp_path / "work"
+    up.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+
+    def boom(self: Path) -> list[Path]:
+        raise PermissionError("no")
+
+    monkeypatch.setattr(Path, "iterdir", boom)
+    assert export._reaches_home(up) is True
