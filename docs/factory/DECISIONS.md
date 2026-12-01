@@ -824,3 +824,17 @@ in force · factory · 2026-12-01 · revertible
 **Alternatives.** Rebase plus a fresh reviewer on the new head (round 3, past the limit, needs its own `Decides:` entry); wait for #188.
 **Revert.** Revert #192's squash commit.
 Decides: #192 merge
+
+## D72 · #140 step 3: a claim carries the runner identity, and a racer whose claim was overwritten stands down
+in force · factory · 2026-12-01 · revertible
+
+**Context.** D66 step 3 (criterion 3): two runners on different machines (the laptop with Claude Code, a VPS with OpenCode) share one repository. Today a claim holds the session, branch, worktree, times and step, and the race rule is read-after-write with the earliest `claimed` (then the session name) winning. Two gaps: the claim does not say which runner holds it, and a racer that finds only a released claim comment reuses it by id, so two racers can PATCH the same comment. Then each reads back only one live claim; the loser's write is gone, it sees no rival and both proceed.
+**Decision.**
+1. `factory-tools claim` (and `heartbeat`, which keeps it) writes `runner: {"agent": ..., "host": ...}` into the claim JSON. `agent` comes from `--agent`, else the environment variable `FACTORY_RUNNER_AGENT`, else `claude`. `host` comes from `--host`, else `FACTORY_RUNNER_HOST`, else a short label derived from the machine name (`host-` plus the first 8 hex characters of its SHA-256), so the raw machine name is never written into a public issue comment.
+2. The human line of the claim comment and the `status` and `stale` rows name the runner as `<agent>@<host>`. A claim without `runner` (older claims) reads as `unknown`, and every rule treats it as before.
+3. After the write, the claimant reads the claims back. If its own live claim (its session) is not among them, its write was overwritten by a racer: it stands down with exit 1 and the message `... was claimed by <session> at the same moment ... Stood down.`, without writing anything. Otherwise the existing tie-break applies unchanged (earliest `claimed`, then session name), so both sides still reach one verdict without talking.
+4. A live claim from another runner is respected exactly as a live claim from the same machine; a stale one is taken over by the usual `--steal --reason` rule. The stale age stays the claim's heartbeat age; skew between two clocks is accepted (the age threshold is 90 minutes).
+5. `pick` already leaves claimed issues out; the loser of a race runs `pick` again and gets another issue. No new pick rule.
+**Why.** Criterion 3 asks that exactly one claim wins and the other runner moves on; the overwrite case is the only path today where both proceed. A hashed host label keeps a machine name out of public comments while still telling two runners apart.
+**Alternatives.** Order by GitHub's comment `createdAt` (a reused comment keeps its old date, so it would favour whoever edited the released comment); always post a new comment (a stack of claim comments per issue); write the raw host name (personal data in a public repository).
+**Revert.** Drop the `runner` field and the read-back check; older claims never had them.
