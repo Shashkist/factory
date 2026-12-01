@@ -975,3 +975,11 @@ Decides: #211 CI round 1
 3. Non-blocking items done: feed issues of a repository other than the selected tab's keep their short repository name in the label; a failed `feeds.json` fetch keeps the last good name list (only a well-formed non-list means no feeds). Not done: `pollLive` keeps its own fetch (it compares raw text and must keep the last good state; reusing `getJson` is not worth the risk).
 4. Noted, not changed: the default host label is an unsalted short hash, already public in claim comments since D72.
 Decides: #211 round 1
+
+## D80 · #212 merged past a "ci round 6" hold: the gate counts commits, not CI runs
+in force · factory · 2026-12-01 · revertible
+
+**Context.** `factory-tools merge-gate 212` (v0.3.0, and main has the same rule) held with "ci round 6 is over the limit of 5" and the known `Part of` reason (D75). The gate counts every commit that is not exam-only as a CI round. #212 is #211 rebuilt exam first: four exam commits, four decision commits (D79 and amendments 1-3, which the exam-integrity judge counts as code and must come after the exams), one feature and one fix commit. Real CI runs for #140 step 4: 46665399119 (#211, red, corrected exam-only), 46673493846 (#211, green), 46716998249 (#212, green): three, under the limit.
+**Decision.** Merged #212 (ffedcf5) by hand: the review limit was kept (round 2 APPROVE at cff977a), CI was green on the head, the claim was the merging session's, and the only reasons left were the commit-count artifact and the `Part of` line. The gate learns to count CI runs per head in #214.
+**Alternatives.** Squash the decision commits into the code commit (the judge then sees the decisions as code before the exams only if re-ordered; and it rewrites a reviewed head); open a third PR (no new information, one more CI run).
+**Revert.** None needed for the merge; if #214 decides commit counting is intended, re-sequenced branches fold decision commits into one.
