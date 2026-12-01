@@ -16,6 +16,7 @@ from factory_tools import (
     profile,
     progress,
     repos,
+    retro,
     runner,
     setup,
     shipping,
@@ -60,6 +61,7 @@ def build_parser() -> argparse.ArgumentParser:
     setup.add_commands(groups)
     export.add_commands(groups)
     lessons.add_commands(groups)
+    retro.add_commands(groups)
 
     meth = groups.add_parser("methodology", help="the methodology plugin")
     meth_cmds = meth.add_subparsers(dest="command", required=True)

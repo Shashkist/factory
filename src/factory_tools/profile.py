@@ -82,6 +82,13 @@ class Planning:
 
 
 @dataclass(frozen=True)
+class Retro:
+    every_issues: int = 15
+    every_days: int = 3
+    off: bool = False
+
+
+@dataclass(frozen=True)
 class OwnerFiles:
     decisions: str = ".factory/DECISIONS.md"
     owner: str = ".factory/OWNER.md"
@@ -110,6 +117,7 @@ class ShippingProfile(Profile):
     ``Profile`` itself (its fields are pinned to the spec's list)."""
 
     ship: Ship = field(default_factory=Ship)
+    retro: Retro = field(default_factory=Retro)
 
 
 def _join(base: str, key: str | int) -> str:
@@ -278,8 +286,21 @@ class _Validator:
             deploy = self.string(m["deploy"], _join(path, "deploy"), True) or ""
         return Ship(ci=ci, deploy=deploy)
 
+    def retro(self, value: Any, path: str) -> Retro | None:
+        if value is False or value == "off":  # YAML reads an unquoted `off` as false
+            return Retro(off=True)
+        m = self.mapping(value, path, {"every_issues", "every_days"})
+        if m is None:
+            return None
+        got = {k: self.integer(v, _join(path, k)) for k, v in m.items()}
+        d = Retro()
+        return Retro(
+            every_issues=got.get("every_issues") or d.every_issues,
+            every_days=got.get("every_days") or d.every_days,
+        )
+
     def profile(self, data: Any) -> ShippingProfile | None:
-        names = {f.name for f in fields(Profile)} | {"ship"}
+        names = {f.name for f in fields(Profile)} | {"ship", "retro"}
         m = self.mapping(data, "", names)
         if m is None:
             return None
@@ -307,6 +328,8 @@ class _Validator:
                 kw[key] = fn(m[key], key)
         if "ship" in m:
             kw["ship"] = self.ship(m["ship"], "ship")
+        if "retro" in m:
+            kw["retro"] = self.retro(m["retro"], "retro")
         if self.problems:
             return None
         optional = ("smoke", "planning")
