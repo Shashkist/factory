@@ -996,6 +996,8 @@ in force · factory · 2026-12-01 · revertible
 **Alternatives.** Guard `../*` like `--siblings` (code to protect an entry that matches nothing); keep it and document it (leaves a latent allow of the whole parent, dot folders included); deny `AppData`/`Library` explicitly under the parent (a list that never ends; the folder-of-homes refusal removes the case instead).
 **Revert.** Restore `"../*": "allow"` in `_config()` and the three older cases; drop the folder-of-homes check in `build()`.
 
+**D81 amendment 1 (2026-12-01, `Decides: #217 round 3`).** Review round 2 (the last) of #217 came back CHANGES on process only: the exam fix 0a155db sat after code commits (the exam-integrity judge refuses that), and D82 on main conflicted with D81. The manager rebuilt the branch on main with every exam commit first (D81 placed before D82) and took two small round 2 items in the same rebuild: a parent of `--out` that cannot be read is refused (exit 2) instead of a traceback, and a link inside the parent to a folder of homes counts as that folder, like a link to the home. Left for a follow-up issue: run the Windows UNC `Public` exam cases with `--check`, so a wrong export can never write into the Windows public profile folder (D4(g)); the drive and UNC cases run only on Windows machines, because CI is ubuntu-only. A fresh reviewer verifies the rebuild.
+
 ## D82 · #168: the retro clock, and the contract of `retro due`
 in force · factory · 2026-12-01 · revertible
 
