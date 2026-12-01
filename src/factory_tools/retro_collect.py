@@ -1,0 +1,471 @@
+"""``factory-tools retro collect``: the deterministic facts of a retrospective (spec section 20).
+
+Read-only: ``gh`` reads (issue, pr and run lists and views, issue events), the progress file and
+the repository. Writes ``retro-facts.json`` and ``retro-facts.md`` into ``--out`` and nothing else.
+"""
+
+from __future__ import annotations
+
+import json
+import operator
+import os
+import re
+import statistics
+import subprocess
+import sys
+from collections import Counter
+from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from factory_tools import profile as profile_mod
+from factory_tools import retro
+
+JSON_NAME = "retro-facts.json"
+MD_NAME = "retro-facts.md"
+CLAIM_MARKER = "pulsesign-issue-claim"
+NEEDS_OWNER = "status:needs-owner"
+LIMIT = "1000"
+POOL = 8
+JOB_RUNS = 50
+_SCRUB = re.compile(
+    r"(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{6,}|github_pat_[A-Za-z0-9_]{6,}"
+    r"|(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{6,}|AKIA[0-9A-Z]{8,}|xox[a-z]-[A-Za-z0-9-]{6,}"
+    r"|[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"
+)
+_OPS: dict[str, Callable[[float, float], bool]] = {
+    "<": operator.lt, "<=": operator.le, ">": operator.gt,
+    ">=": operator.ge, "==": operator.eq, "!=": operator.ne,
+}  # fmt: skip
+_ACTION = re.compile(r"Verify by:\s*(\S+)\s*(<=|>=|==|!=|<|>)\s*(-?\d+(?:\.\d+)?)")
+
+
+def scrub(text: str) -> str:
+    return _SCRUB.sub("[redacted]", text)
+
+
+def _gh(*args: str) -> Any:
+    """Run a read-only gh call; a paginated answer (one JSON array per page) is joined."""
+    what = " ".join(args[:2])
+    try:
+        r = subprocess.run(
+            ["gh", *args], capture_output=True, text=True, encoding="utf-8", errors="replace"
+        )
+    except OSError as exc:
+        raise retro.NoVerdict(f"gh {what} failed: {exc}") from exc
+    if r.returncode != 0:
+        raise retro.NoVerdict(f"gh {what} failed: {(r.stderr or '').strip()}")
+    text, pos, out = r.stdout, 0, []
+    dec = json.JSONDecoder()
+    try:
+        while pos < len(text):
+            if text[pos].isspace():
+                pos += 1
+                continue
+            value, pos = dec.raw_decode(text, pos)
+            if isinstance(value, list):
+                out.extend(value)
+            else:
+                return value
+    except ValueError as exc:
+        raise retro.NoVerdict(f"gh {what}: unreadable output") from exc
+    return out
+
+
+def _side_by_side(fn: Callable[[Any], Any], items: Iterable[Any]) -> list[Any]:
+    """Map independent gh calls over a pool of POOL threads; results in input order."""
+    with ThreadPoolExecutor(max_workers=POOL) as pool:
+        return list(pool.map(fn, items))
+
+
+def _ts(value: Any) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(value)).astimezone(UTC)
+    except ValueError:
+        return None
+
+
+def _hours(start: datetime, end: datetime) -> float:
+    return (end - start).total_seconds() / 3600
+
+
+def _stats(values: list[float]) -> dict[str, Any]:
+    if not values:
+        return {"count": 0, "median": None, "worst": None}
+    return {
+        "count": len(values),
+        "median": round(statistics.median(values), 2),
+        "worst": round(max(values), 2),
+    }
+
+
+class Window:
+    """since 00:00 UTC up to the end of the until day."""
+
+    def __init__(self, since: date, until: date) -> None:
+        self.start = datetime.combine(since, datetime.min.time(), UTC)
+        self.end = datetime.combine(until + timedelta(days=1), datetime.min.time(), UTC)
+
+    def has(self, value: Any) -> bool:
+        t = _ts(value) if value else None
+        return t is not None and self.start <= t < self.end
+
+
+def _names(issue: dict[str, Any]) -> list[str]:
+    return [lb.get("name", "") for lb in issue.get("labels") or []]
+
+
+def _issues(win: Window, issues: list[dict[str, Any]]) -> dict[str, Any]:
+    closed = sorted((i for i in issues if win.has(i.get("closedAt"))), key=lambda i: i["number"])
+    lead = []
+    for i in closed:
+        claims = [
+            t
+            for c in i.get("comments") or []
+            if CLAIM_MARKER in (c.get("body") or "") and (t := _ts(c.get("createdAt")))
+        ]
+        end = _ts(i["closedAt"])
+        if claims and end:
+            lead.append(_hours(min(claims), end))
+    return {
+        "closed": len(closed),
+        "closed_numbers": [i["number"] for i in closed],
+        "lead_time_hours": _stats(lead),
+    }
+
+
+def _prs(repo: str, win: Window, decisions: str) -> dict[str, Any]:
+    listed = _gh("pr", "list", "-R", repo, "--state", "merged", "--limit", LIMIT,
+                 "--json", "number,headRefName,mergedAt,comments")  # fmt: skip
+    merged = sorted((p for p in listed if win.has(p.get("mergedAt"))), key=lambda p: p["number"])
+
+    def reds(branch: str) -> int:
+        runs = _gh("run", "list", "-R", repo, "--branch", branch, "--limit", LIMIT,
+                   "--json", "databaseId,conclusion")  # fmt: skip
+        return sum(1 for r in runs if r.get("conclusion") == "failure")
+
+    branches = list(dict.fromkeys(p.get("headRefName") or "" for p in merged))
+    red = dict(zip(branches, _side_by_side(reds, branches), strict=True))
+    items = []
+    for p in merged:
+        branch = p.get("headRefName") or ""
+        rounds = sum(
+            1
+            for c in p.get("comments") or []
+            if re.search(r"^Review round \d+:", c.get("body") or "", re.M)
+        )
+        decides = re.compile(rf"^Decides: #{p['number']}(?:\s|$)", re.M)
+        items.append({
+            "number": p["number"],
+            "review_rounds": rounds,
+            "red_ci_rounds": red[branch],
+            "decides_lines": len(decides.findall(decisions)),
+            "past_limit": rounds > 2,
+        })  # fmt: skip
+    return {
+        "merged": len(items),
+        "past_limit_merges": sum(1 for i in items if i["past_limit"]),
+        "items": items,
+    }
+
+
+def _flakes(runs: list[dict[str, Any]]) -> int:
+    first_red: dict[tuple[str, str], datetime] = {}
+    last_green: dict[tuple[str, str], datetime] = {}
+    for r in runs:
+        key, at = (str(r.get("workflowName")), str(r.get("headSha"))), _ts(r.get("createdAt"))
+        if at is None:
+            continue
+        if r.get("conclusion") == "failure":
+            first_red[key] = min(at, first_red.get(key, at))
+        elif r.get("conclusion") == "success":
+            last_green[key] = max(at, last_green.get(key, at))
+    return sum(1 for k, red in first_red.items() if k in last_green and last_green[k] > red)
+
+
+def _ci(repo: str, win: Window) -> dict[str, Any]:
+    listed = _gh("run", "list", "-R", repo, "--limit", LIMIT, "--json",
+                 "databaseId,workflowName,headSha,headBranch,conclusion,createdAt")  # fmt: skip
+    runs = [r for r in listed if win.has(r.get("createdAt"))]
+    newest = sorted(
+        runs, key=lambda r: (_ts(r.get("createdAt")), r["databaseId"]), reverse=True
+    )[:JOB_RUNS]
+    views = _side_by_side(
+        lambda r: _gh("run", "view", str(r["databaseId"]), "-R", repo, "--json", "jobs"), newest
+    )
+    longest: dict[str, int] = {}
+    for data in views:
+        for j in data.get("jobs", []) if isinstance(data, dict) else []:
+            a, b = _ts(j.get("startedAt")), _ts(j.get("completedAt"))
+            if a and b:
+                name = scrub(str(j.get("name", "")))
+                longest[name] = max(longest.get(name, 0), int((b - a).total_seconds()))
+    top = sorted(longest.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+    return {
+        "runs": len(runs),
+        "red_runs_on_main": sum(
+            1 for r in runs if r.get("headBranch") == "main" and r.get("conclusion") == "failure"
+        ),
+        "flake_candidates": _flakes(runs),
+        "slowest_jobs": [{"name": n, "seconds": s} for n, s in top],
+        "slowest_jobs_runs": len(newest),
+    }
+
+
+def _passes(win: Window) -> dict[str, Any]:
+    env = os.environ.get("LF_PROGRESS_FILE")
+    path = Path(env) if env else Path.home() / ".lf-factory" / "progress.jsonl"
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        lines = []
+    passes: list[dict[str, Any]] = []
+    for line in lines:
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        kind = ev.get("kind") if isinstance(ev, dict) else None
+        if kind == "pass-start":
+            passes.append({"in": win.has(ev.get("at")), "steps": 0, "merges": 0, "result": None})
+        elif passes and kind == "step":
+            passes[-1]["steps"] += 1
+            if ev.get("substep") == "merge" and ev.get("status") == "done":
+                passes[-1]["merges"] += 1
+        elif passes and kind == "pass-end":
+            passes[-1]["result"] = ev.get("result")
+    inside = [p for p in passes if p["in"]]
+    return {
+        "count": len(inside),
+        "timeouts": sum(1 for p in inside if p["result"] == "timeout"),
+        "empty": sum(1 for p in inside if not p["steps"]),
+        "merges_per_pass": [p["merges"] for p in inside],
+    }
+
+
+def _incidents(win: Window, issues: list[dict[str, Any]]) -> dict[str, Any]:
+    inc = [i for i in issues if "type:incident" in _names(i)]
+    shut = [i for i in inc if win.has(i.get("closedAt"))]
+    times = [
+        _hours(a, b) for i in shut if (a := _ts(i.get("createdAt"))) and (b := _ts(i["closedAt"]))
+    ]
+    return {
+        "opened": sum(1 for i in inc if win.has(i.get("createdAt"))),
+        "closed": len(shut),
+        "time_to_close_hours": _stats(times),
+    }
+
+
+def _git(root: Path, *args: str) -> str:
+    try:
+        r = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")  # fmt: skip
+    except OSError:
+        return ""
+    return r.stdout if r.returncode == 0 else ""
+
+
+def _baseline(root: Path, win: Window, rel: str) -> str:
+    """The file at the last commit committed before the window (empty when none)."""
+    stamp = int(win.start.timestamp())
+    for line in _git(root, "log", "--format=%H %ct").splitlines():
+        sha, _, ct = line.partition(" ")
+        if ct.isdigit() and int(ct) < stamp:
+            return _git(root, "show", f"{sha}:{Path(rel).as_posix()}")
+    return ""
+
+
+def _read(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _new_lines(now: str, then: str, prefix: re.Pattern[str]) -> int:
+    fresh = Counter(ln for ln in now.splitlines() if prefix.match(ln))
+    fresh.subtract(Counter(ln for ln in then.splitlines() if prefix.match(ln)))
+    return sum(n for n in fresh.values() if n > 0)
+
+
+def _decisions(now: str, then: str) -> dict[str, int]:
+    head = re.compile(r"^## D(\d+)\b", re.M)
+    return {
+        "new_entries": len(set(head.findall(now)) - set(head.findall(then))),
+        "amendments": _new_lines(now, then, re.compile(r"\*\*D\d+ amendment")),
+        "reverts": _new_lines(now, then, re.compile(r"Reverts: D\d+")),
+    }
+
+
+def _owner(now: str, then: str) -> dict[str, int]:
+    item = re.compile(r"^- \[([ x])\] \*\*O(\d+)", re.M)
+    new = {i: m for m, i in item.findall(now)}
+    old = {i: m for m, i in item.findall(then)}
+    return {
+        "added": len(set(new) - set(old)),
+        "ticked": sum(1 for i, m in new.items() if m == "x" and old.get(i) != "x"),
+    }
+
+
+def _needs_owner(repo: str, win: Window, issues: list[dict[str, Any]]) -> float:
+    def overlaps(i: dict[str, Any]) -> bool:
+        made, shut = _ts(i.get("createdAt")), _ts(i.get("closedAt"))
+        return not ((shut and shut < win.start) or (made and made >= win.end))
+
+    todo = [i for i in issues if overlaps(i)]
+    all_events = _side_by_side(
+        lambda i: _gh("api", f"repos/{repo}/issues/{i['number']}/events", "--paginate"), todo
+    )
+    total = 0.0
+    for i, events in zip(todo, all_events, strict=True):
+        shut = _ts(i.get("closedAt"))
+        end = min(win.end, shut) if shut else win.end
+        on: datetime | None = None
+        spans: list[tuple[datetime, datetime]] = []
+        mine = [e for e in events if (e.get("label") or {}).get("name") == NEEDS_OWNER]
+        for e in sorted(mine, key=lambda e: str(e.get("created_at"))):
+            at = _ts(e.get("created_at"))
+            if at is None:
+                continue
+            if e.get("event") == "labeled" and on is None:
+                on = at
+            elif e.get("event") == "unlabeled" and on is not None:
+                spans.append((on, at))
+                on = None
+        if on is not None:
+            spans.append((on, end))
+        for a, b in spans:
+            a, b = max(a, win.start), min(b, end)
+            if b > a:
+                total += (b - a).total_seconds() / 86400
+    return round(total, 2)
+
+
+def _previous(
+    folder: Path, since: date, states: dict[int, str]
+) -> tuple[str | None, list[dict[str, Any]]]:
+    done = [r for r in retro._reports(folder) if retro._status(r[2]) == "complete"]
+    done = [r for r in done if r[0] <= since]
+    if not done:
+        return None, []
+    actions = []
+    for line in _read(done[-1][2]).splitlines():
+        ref, verify = re.search(r"#(\d+)", line), _ACTION.search(line)
+        if ref and verify:
+            n, text = int(ref.group(1)), verify.group(3)
+            actions.append({
+                "issue": n,
+                "state": states.get(n, "unknown"),
+                "verify_by": {
+                    "metric": verify.group(1),
+                    "op": verify.group(2),
+                    "value": float(text) if "." in text else int(text),
+                },
+            })  # fmt: skip
+    return done[-1][2].name, sorted(actions, key=lambda a: a["issue"])
+
+
+def _lookup(facts: dict[str, Any], path: str) -> float | None:
+    node: Any = facts
+    for part in path.split("."):
+        node = node.get(part) if isinstance(node, dict) else None
+    return node if isinstance(node, int | float) and not isinstance(node, bool) else None
+
+
+def _flatten(node: Any, prefix: str = "") -> list[tuple[str, Any]]:
+    if isinstance(node, dict):
+        return [row for k in sorted(node) for row in _flatten(node[k], f"{prefix}{k}.")]
+    ok = isinstance(node, int | float) and not isinstance(node, bool)
+    return [(prefix[:-1], node)] if ok else []
+
+
+def collect(
+    repo: str, since: date, until: date, root: Path, prof: profile_mod.ShippingProfile | None
+) -> dict[str, Any]:
+    owned = prof.owner_files if prof else profile_mod.OwnerFiles()
+    win = Window(since, until)
+    listed = _gh("issue", "list", "-R", repo, "--state", "all", "--limit", LIMIT, "--json",
+                 "number,state,labels,createdAt,closedAt,comments")  # fmt: skip
+    decisions = _read(root / owned.decisions)
+    facts: dict[str, Any] = {
+        "repo": repo,
+        "since": since.isoformat(),
+        "until": until.isoformat(),
+        "issues": _issues(win, listed),
+        "prs": _prs(repo, win, decisions),
+        "ci": _ci(repo, win),
+        "passes": _passes(win),
+        "incidents": _incidents(win, listed),
+        "decisions": _decisions(decisions, _baseline(root, win, owned.decisions)),
+        "owner": _owner(_read(root / owned.owner), _baseline(root, win, owned.owner)),
+        "needs_owner": {"issue_days": _needs_owner(repo, win, listed)},
+    }
+    folder = root / Path(owned.decisions).parent / "retros"
+    states = {i["number"]: str(i.get("state", "")).lower() for i in listed}
+    report, actions = _previous(folder, since, states)
+    for a in actions:
+        v = a["verify_by"]
+        v["current"] = _lookup(facts, v["metric"])
+        v["met"] = None if v["current"] is None else _OPS[v["op"]](v["current"], v["value"])
+    facts["previous_retro"] = {
+        "report": report,
+        "actions_open": sum(1 for a in actions if a["state"] == "open"),
+        "actions_closed": sum(1 for a in actions if a["state"] == "closed"),
+        "actions": actions,
+    }
+    return facts
+
+
+def render(facts: dict[str, Any]) -> tuple[str, str]:
+    rows = ["| Metric | Value |", "| --- | --- |"]
+    rows += [f"| {k} | {v} |" for k, v in _flatten(facts)]
+    return scrub(json.dumps(facts, indent=2, sort_keys=True) + "\n"), scrub("\n".join(rows) + "\n")
+
+
+def since_last(root: Path, prof: profile_mod.ShippingProfile | None) -> date:
+    owned = prof.owner_files if prof else profile_mod.OwnerFiles()
+    folder = root / Path(owned.decisions).parent / "retros"
+    done = [r for r in retro._reports(folder) if retro._status(r[2]) == "complete"]
+    if done:
+        return done[-1][0]
+    readme = folder / "README.md"
+    found = retro._readme_date(readme) if readme.exists() else None
+    if found is None:
+        raise retro.NoVerdict(f"no complete retro report and no start date in {readme}")
+    return found
+
+
+def run_command(args: Any) -> int:
+    prof, root, problems = retro.load_context(args.profile)
+    if problems:
+        for p in problems:
+            print(scrub(p), file=sys.stderr)
+        return 4
+    until = args.today or datetime.now(UTC).date()
+    try:
+        since = since_last(root, prof) if args.since == "last" else args.since
+        text, md = render(collect(args.repo, since, until, root, prof))
+    except retro.NoVerdict as exc:
+        print(scrub(f"no verdict: {exc}"), file=sys.stderr)
+        return 4
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / JSON_NAME).write_text(text, encoding="utf-8", newline="\n")
+    (out / MD_NAME).write_text(md, encoding="utf-8", newline="\n")
+    return 0
+
+
+def _since(value: str) -> date | str:
+    return value if value == "last" else retro._iso_date(value)
+
+
+def add_parser(cmds: Any) -> None:
+    c = cmds.add_parser("collect", help="write the facts since the last retro (JSON and Markdown)")
+    c.add_argument("--since", type=_since, required=True, help="YYYY-MM-DD or last")
+    c.add_argument("--repo", required=True, help="owner/name")
+    c.add_argument("--profile", default=profile_mod.DEFAULT_PATH)
+    c.add_argument("--out", default=".", help="folder for the two files (default: here)")
+    c.add_argument("--today", type=retro._iso_date, help="YYYY-MM-DD, replaces the clock (UTC)")
+    c.set_defaults(func=run_command)
