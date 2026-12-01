@@ -222,7 +222,7 @@ def test_c1_submitting_opens_the_prefilled_github_issue_and_nothing_else(tmp_pat
     assert re.search(rf"(?m)^ship: {ship}\s*$", body), body
     assert set(q) <= {"title", "body", "labels"}, q.keys()
     for f in s["fetches"]:
-        assert "://" not in f["url"] and re.search(r"snapshot\.json|live\.json", f["url"]), f"other address: {f['url']}"
+        assert "://" not in f["url"] and re.match(r"(snapshot|live|feeds|live-[a-z0-9-]{1,24})\.json(\?[^#]*)?(#.*)?$", f["url"]), f"other address: {f['url']}"
 
 
 @pytest.mark.parametrize("bad", ["not-a-repo", "a/b/c", "", "acme/app&labels=bug", "acme/app\nship: x", "/app", "acme/"])

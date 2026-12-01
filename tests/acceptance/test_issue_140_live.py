@@ -185,7 +185,9 @@ def test_c4_publish_pushes_the_view_with_its_source_and_names_no_file(tmp_path):
     pushed = json.loads((cap / "stdin.json").read_text(encoding="utf-8"))
     assert pushed["schema"] == 1 and pushed.get("source") == {"agent": "opencode", "host": "vps-1"}
     argv = (cap / "argv.txt").read_text(encoding="utf-8").split("\n")
-    assert not [a for a in argv if "live" in a and a != str(key)], f"the client names a file: {argv}"
+    others = [a for a in argv if a != str(key)]
+    assert not [a for a in others if re.search(r"(^|/)(live(-[^/]*)?|feeds)\.json", a)], f"the client names a feed file: {argv}"
+    assert not [a for a in others if a.endswith(".json")], f"the client names a file: {argv}"
 
 
 # ---------------------------------------------------------------------------------------------------------
