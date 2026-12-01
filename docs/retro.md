@@ -45,6 +45,10 @@ Always the same nine items, in this order:
   - a priority by rule: p0 when it blocks the loop or exposes data, p1 when it repeated in this retro period, p2 for the rest;
   - one line `Verify by: <metric> <op> <value>`, the metric named as in #169. The next retro checks it.
 
+## Running it
+
+`/factory:retro` dispatches the `retro` role agent for the due repository. It runs `factory-tools retro collect`, `retro report init`, fills the nine items, runs `retro actions` and ends with `retro report check`; with `--dry-run` it prints the report and the issues it would open and writes and posts nothing. The agent never pushes to the default branch; the manager commits the report and the ledger with the pass's state update. Details of the commands: `docs/tools.md`.
+
 ## Limits
 
 - At most 7 action items per retro.
