@@ -321,3 +321,42 @@ def test_an_unlistable_parent_fails_closed(
 
     monkeypatch.setattr(Path, "iterdir", boom)
     assert export._reaches_home(up) is True
+
+
+def test_siblings_refused_when_the_parent_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "users" / "me"
+    home.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    up = tmp_path / "work"
+    real_exists = Path.exists
+
+    def exists(self: Path, *a: object, **k: object) -> bool:
+        if self == up:
+            raise PermissionError("denied")
+        return real_exists(self)
+
+    monkeypatch.setattr(Path, "exists", exists)
+    assert export._reaches_home(up) is True
+
+
+def test_siblings_refused_when_a_link_in_the_parent_points_at_a_folder_of_homes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    homes = tmp_path / "users"
+    home = homes / "me"
+    home.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    up = tmp_path / "work"
+    up.mkdir()
+    link = up / "h"
+    try:
+        link.symlink_to(homes, target_is_directory=True)
+    except OSError:
+        import subprocess
+
+        made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(homes)], check=False)
+        if made.returncode != 0:
+            pytest.skip("cannot create a link here")
+    assert export._reaches_home(up) is True

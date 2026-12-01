@@ -268,12 +268,17 @@ def _reaches_home(up: Path) -> bool:
     existing = [Path(f) for f in HOME_FOLDERS] + list(parents)
     if any(_same(x, f) for x in (up, up.parent) for f in existing):
         return True
-    if not up.exists():
-        return False
+    try:
+        if not up.exists():
+            return False
+    except OSError:  # a parent that cannot be read is refused, not a traceback
+        return True
     if any(_same(up, a) for a in {a for h in homes for a in (h, *h.parents)}):
         return True
+    # a link inside the parent to the home, or to a folder of homes, counts as that folder
+    targets = [*homes, *existing]
     try:
-        return any(_same(child, h) for child in up.iterdir() for h in homes)
+        return any(_same(child, t) for child in up.iterdir() for t in targets)
     except OSError:
         return True
 
