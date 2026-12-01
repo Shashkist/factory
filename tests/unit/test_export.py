@@ -1,3 +1,6 @@
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -126,6 +129,71 @@ def test_siblings_refused_for_home_and_root_parent(
     root = Path(tmp_path.anchor)
     with pytest.raises(ValueError, match="--siblings"):
         export.build(plugin, root / "repo", siblings=True)
+
+
+def test_siblings_refused_when_parent_contains_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plugin = make_plugin(tmp_path)
+    home = tmp_path / "work" / "home"
+    (tmp_path / "work" / "repo").mkdir(parents=True)
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    with pytest.raises(ValueError, match="home"):
+        export.build(plugin, tmp_path / "work" / "repo", siblings=True)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs the extended-length spelling")
+def test_siblings_refused_for_an_extended_length_spelling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plugin = make_plugin(tmp_path)
+    home = tmp_path / "work" / "home"
+    (tmp_path / "work" / "repo").mkdir(parents=True)
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    out = Path("\\\\?\\" + str((tmp_path / "work" / "repo").resolve()))
+    with pytest.raises(ValueError, match="home"):
+        export.build(plugin, out, siblings=True)
+
+
+def test_siblings_refused_when_home_is_a_link_held_by_the_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plugin = make_plugin(tmp_path)
+    real = tmp_path / "real" / "me"
+    real.mkdir(parents=True)
+    users = tmp_path / "users"
+    users.mkdir()
+    link = users / "me"
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError:
+        if os.name != "nt":
+            raise
+        mklink = ["cmd", "/c", "mklink", "/J", str(link), str(real)]
+        made = subprocess.run(mklink, capture_output=True)
+        if made.returncode != 0:
+            pytest.skip("cannot create a directory link here")
+    (users / "myrepo").mkdir()
+    monkeypatch.setattr(Path, "home", lambda: link)
+    with pytest.raises(ValueError, match="home"):
+        export.build(plugin, users / "myrepo", siblings=True)
+
+
+def test_siblings_refused_for_a_case_variant_spelling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plugin = make_plugin(tmp_path)
+    home = tmp_path / "work" / "home"
+    (tmp_path / "work" / "repo").mkdir(parents=True)
+    home.mkdir()
+    upper = Path(str(tmp_path).upper())
+    if not upper.exists():
+        pytest.skip("case-sensitive filesystem")
+    monkeypatch.setattr(Path, "home", lambda: home)
+    with pytest.raises(ValueError, match="home"):
+        export.build(plugin, upper / "work" / "repo", siblings=True)
 
 
 def test_exam_rules_refuse_a_character_class(tmp_path: Path) -> None:

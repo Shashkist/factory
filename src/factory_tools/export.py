@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -220,6 +221,28 @@ def _config(siblings: str | None = None) -> dict[str, Any]:
     }
 
 
+def _reaches_home(up: Path) -> bool:
+    """True for a root, or a folder that is or contains the home folder, in any spelling.
+
+    The home folder is checked both as written (agents use `$HOME` and `~` as they find them, and
+    OpenCode matches path text without resolving links) and resolved, so a home that is itself a
+    junction or symlink does not leave the folder holding it unchecked.
+    """
+    raw = Path.home()
+    homes = {raw.absolute(), raw.resolve()}
+    if up == up.parent or any(h.is_relative_to(up) for h in homes):
+        return True
+    if not up.exists():
+        return False
+    for a in {a for h in homes for a in (h, *h.parents)}:
+        try:
+            if os.path.samefile(up, a):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def build(plugin: Path, target: Path | None = None, siblings: bool = False) -> dict[str, str]:
     """Every file an export writes, from ``plugin`` (the plugin directory) into ``target``.
 
@@ -231,8 +254,11 @@ def build(plugin: Path, target: Path | None = None, siblings: bool = False) -> d
     parent = None
     if target and siblings:
         up = target.resolve().parent
-        if up == up.parent or up == Path.home().resolve():
-            raise ValueError(f"--siblings is refused: {up.as_posix()} is a home folder or a root")
+        if _reaches_home(up):
+            raise ValueError(
+                f"--siblings is refused: {up.as_posix()} contains the home folder or is a root, "
+                "so the sibling allow would reach the home folder"
+            )
         parent = f"{up.as_posix().rstrip('/')}/*"
     for src in sorted((plugin / "agents").glob("*.md")):
         meta, body = _split(_read(src))
