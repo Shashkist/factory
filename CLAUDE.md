@@ -31,7 +31,7 @@ Read first:
 
 ## Verification commands
 
-From the repository root (uv, Python 3.12):
+From the repository root (uv, Python 3.12; the project profile `.factory/factory.yaml` lists the same commands):
 
 - `uv run ruff check .`
 - `uv run mypy src`
