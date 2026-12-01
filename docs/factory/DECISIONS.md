@@ -889,3 +889,22 @@ in force · factory · 2026-12-01 · revertible
 **Revert.** Delete this entry once #188 merges; the gate then accepts a line-anchored `Part of #n`.
 Decides: #195 merge
 Decides: #197 merge
+
+## D76 · #140 step 2: the OpenCode runner reuses `runner once`, on systemd or cron, never as root
+in force · factory · 2026-12-01 · revertible
+
+**Context.** D66 step 2 (criterion 2): `runner install --agent opencode` on Linux, one pass at a time with a time limit, refuses root, `--dry-run` prints the entry. The #133 runner already has the lock, work check, time limit and process-tree kill, for `claude` only. Exam f3e9a5e (`tests/acceptance/test_issue_140_runner.py`, 49 cases) pins the choices below.
+**Decision.**
+1. `runner once` and `runner install` take `--agent claude|opencode`, default `claude`; any other value is an argparse error (exit 2). With no `--agent` every output stays byte-for-byte what it was.
+2. The OpenCode entry runs `runner once --agent opencode --repo-dir DIR --max-minutes N`, so the #133 pass wrapper is the only one. `install --max-minutes N` sets N (a number above 0).
+3. The pass is `opencode run --agent manager <prompt>`, with the manager agent D67 writes and one prompt naming the `factory` skill, run in `--repo-dir`. The implementer checks the flag form against `opencode run --help` and the OpenCode CLI docs; a different documented form is an exam correction, not a code workaround.
+4. Exit codes follow #133. A missing `opencode` is exit 1 naming it, with the lock freed. No sign-in exit code in this step.
+5. The Linux entry is a systemd user timer when `systemctl --user` works (same `factory-runner.service`/`.timer` names as claude, so one runner per user), otherwise one cron line `*/<every> * * * *`, installed through `crontab -l` and written back; a re-install leaves exactly one factory line. The claude Linux path never uses cron.
+6. Install refuses an effective uid of 0 for `--agent opencode` on Linux, with `--dry-run` too, writing nothing (least privilege, criterion 7). Root for the claude install is unchanged.
+7. `--agent opencode` with `--os macos|windows` exits 1 naming linux.
+8. No token value appears in any entry, file or log; the pass inherits the environment the owner set up (the token stays the owner's to install).
+**Not in this step.** Cron uninstall and status, schedules of 60 minutes or more, PATH in the cron line, an OpenCode sign-in failure code. Follow-ups if the trials need them.
+**Why.** One pass wrapper keeps the lock and time-limit rules in one place; cron covers VPS images without a user systemd session.
+**Alternatives.** A separate OpenCode wrapper script (two lock implementations); systemd only (fails on hosts without lingering user sessions).
+**Revert.** Drop `--agent` from `runner`; older entries never had it.
+Decides: #140 step 2
