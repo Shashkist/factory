@@ -121,3 +121,93 @@ def test_workflow_run_deploy_with_no_title_is_still_green(world: World) -> None:
     ci_green_at_head(world)
     world.run_on("Deploy", S3, event="workflow_run", created=3)
     expect(world.status(S3), "green", 0)
+
+
+# ------------------------------------------------ 3: a rollback over a green Deploy of the head
+
+
+def green_deploy_of_head(w: World) -> None:
+    w.run_on("Deploy", S3, event="workflow_run", run_name="Deploy " + S3, created=3, completed=4)
+
+
+def test_rollback_dispatch_over_a_green_deploy_of_the_head_is_not_green(world: World) -> None:
+    ci_green_at_head(world)
+    green_deploy_of_head(world)
+    dispatch(world, S3, S1, created=5, completed=6)  # the server now runs S1
+    not_green(world, S3)
+    expect(world.status(S3), "pending", 3)
+
+
+def test_failed_rollback_dispatch_over_a_green_deploy_of_the_head_is_not_green(
+    world: World,
+) -> None:
+    ci_green_at_head(world)
+    green_deploy_of_head(world)
+    dispatch(world, S3, S1, created=5, completed=6, conclusion="failure")
+    not_green(world, S3)
+
+
+def test_rollback_to_a_middle_commit_over_a_green_deploy_of_the_head_is_not_green(
+    world: World,
+) -> None:
+    ci_green_at_head(world)
+    green_deploy_of_head(world)
+    dispatch(world, S3, S2, created=5, completed=6)
+    not_green(world, S3)
+    expect(world.status(S3), "pending", 3)
+
+
+def test_rollback_dispatch_titled_with_a_short_sha_is_not_green(world: World) -> None:
+    ci_green_at_head(world)
+    green_deploy_of_head(world)
+    dispatch(world, S3, S1[:7], created=5, completed=6)
+    not_green(world, S3)
+    expect(world.status(S3), "pending", 3)
+
+
+def test_rollback_dispatch_titled_with_a_twelve_character_sha_is_not_green(world: World) -> None:
+    ci_green_at_head(world)
+    green_deploy_of_head(world)
+    dispatch(world, S3, S1[:12], created=5, completed=6)
+    not_green(world, S3)
+
+
+def test_dispatch_titled_with_a_short_sha_of_the_head_stays_green(world: World) -> None:
+    ci_green_at_head(world)
+    green_deploy_of_head(world)
+    dispatch(world, S3, S3[:7], created=5, completed=6)
+    expect(world.status(S3), "green", 0)
+
+
+def test_dispatch_titled_with_the_full_head_sha_over_a_green_deploy_stays_green(
+    world: World,
+) -> None:
+    ci_green_at_head(world)
+    green_deploy_of_head(world)
+    dispatch(world, S3, S3, created=5, completed=6)
+    expect(world.status(S3), "green", 0)
+
+
+def test_rollback_dispatch_naming_an_unknown_commit_gives_a_verdict_not_green(
+    world: World,
+) -> None:
+    unknown = "abcdef0123456789abcdef0123456789abcdef01"
+    world.repo["unknown"] = [unknown]
+    ci_green_at_head(world)
+    green_deploy_of_head(world)
+    dispatch(world, S3, unknown, created=5, completed=6)
+    r = world.status(S3)
+    assert r.returncode != 4, "exit 4 (error) for an unresolvable title: " + r.stdout + r.stderr
+    not_green(world, S3)
+    expect(world.status(S3), "pending", 3)
+
+
+def test_rollback_dispatch_naming_an_unknown_short_sha_gives_a_verdict_not_green(
+    world: World,
+) -> None:
+    world.repo["unknown"] = ["abcdef0"]
+    ci_green_at_head(world)
+    dispatch(world, S3, "abcdef0", created=5, completed=6)
+    r = world.status(S3)
+    assert r.returncode != 4, "exit 4 (error) for an unresolvable title: " + r.stdout + r.stderr
+    expect(world.status(S3), "pending", 3)
