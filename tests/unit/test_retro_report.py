@@ -137,6 +137,13 @@ def test_cross_repository_action_line_is_under_actions_and_not_reread(
     assert rc._previous(folder, date(2026, 12, 1), {})[1] == []
 
 
+def test_own_repository_in_another_case_is_written_as_a_bare_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, text, _ = _run_actions(tmp_path, monkeypatch, [_cand("Y", repo="O/R")])
+    assert "- #" in text and "O/R#" not in text
+
+
 def test_a_failing_label_create_is_a_warning_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
