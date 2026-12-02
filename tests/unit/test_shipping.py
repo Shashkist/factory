@@ -186,6 +186,37 @@ def test_a_pending_deploy_with_older_deploys_is_one_compare_not_one_per_deploy()
     assert len(compares) <= 2
 
 
+def test_a_stale_rerun_deploy_is_skipped_and_the_older_deploy_decides() -> None:
+    # CI of "a" (created 1) and of "b" (created 3, green at 4); then "a"'s CI is rerun (done at 20)
+    ci = [run(3, "b", created=3, updated=4), run(1, "a", created=1, updated=20)]
+    own = {**deploy(8, "b", 5), "conclusion": "failure"}
+    stale = deploy(9, "b", 21)
+    assert shipping.decide([stale, own], "b", "main", gh, ci_runs=ci)[0] == "red"
+    assert shipping.decide([stale], "b", "main", gh, ci_runs=ci)[0] == "pending"
+
+
+def test_a_title_naming_the_asked_commit_counts_when_the_ci_is_stale() -> None:
+    a, b, c = "a" * 40, "b" * 40, "c" * 40
+
+    def long_gh(args: list[str]) -> str:
+        base, _, head = args[1].rpartition("/")[2].partition("...")
+        order = [a, b, c]
+        ahead = order.index(base) <= order.index(head)
+        return json.dumps({"status": "ahead" if ahead else "behind"})
+
+    ci = [run(3, b, created=3, updated=4), run(1, a, created=1, updated=20)]
+    for named, verdict in ((b, "green"), (c, "green"), (a, "pending"), ("short", "pending")):
+        d = {**deploy(9, b, 21), "name": "Deploy " + named}
+        assert shipping.decide([d], b, "main", long_gh, ci_runs=ci)[0] == verdict
+
+
+def test_a_deploy_whose_head_has_no_ci_is_judged_by_the_newest_ci_before_it() -> None:
+    fresh = [run(3, "b", created=3, updated=4)]
+    assert shipping.decide([deploy(9, "c", 6)], "b", "main", gh, ci_runs=fresh)[0] == "green"
+    rerun = [run(3, "b", created=3, updated=4), run(1, "a", created=1, updated=20)]
+    assert shipping.decide([deploy(9, "c", 21)], "b", "main", gh, ci_runs=rerun)[0] == "pending"
+
+
 def test_the_api_full_name_wins_over_the_repo_text() -> None:
     renamed = {**run(1, "a"), "head_repository": {"full_name": "New/Name"}}
 

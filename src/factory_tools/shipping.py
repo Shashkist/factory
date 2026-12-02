@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -102,6 +103,49 @@ def _ci_before(
     return False
 
 
+def _usable_ci(
+    ci_runs: Iterable[dict[str, Any]], branch: str, repo: str | None
+) -> Iterator[dict[str, Any]]:
+    for run in ci_runs:
+        if run.get("head_branch") == branch and run.get("event") not in _PR_EVENTS:
+            if _ours(run, repo):
+                yield run
+
+
+def _last_ci_is_newest(
+    ci_runs: Iterable[dict[str, Any]], deploy: dict[str, Any], branch: str, repo: str | None
+) -> bool:
+    """#180: the CI that completed last before the Deploy is the newest one created for its head.
+
+    A rerun of an older CI run completes last without being the newest created, so the Deploy
+    it fires carries the head of main but deploys nothing new.
+    """
+    created = _parse(deploy["created_at"])
+    usable = list(_usable_ci(ci_runs, branch, repo))
+    done = [
+        r for r in usable if r.get("status") == "completed" and _parse(r["updated_at"]) <= created
+    ]
+    if not done:
+        return False
+    last = max(done, key=lambda r: (_parse(r["updated_at"]), _parse(r["created_at"])))
+    same = [r for r in usable if r.get("head_sha") == deploy.get("head_sha")]
+    if not same:  # no CI ran at the Deploy's head: the newest created before the Deploy stands in
+        same = [r for r in usable if _parse(r["created_at"]) < created]
+    return max(same, key=lambda r: _parse(r["created_at"])) is last
+
+
+_TITLE = re.compile(r"Deploy ([0-9a-f]{40})")
+
+
+def _names_commit(run: dict[str, Any], sha: str, gh: Gh) -> bool:
+    """#180: the run title ``Deploy <full sha>`` names ``sha`` or a descendant of it."""
+    match = _TITLE.fullmatch(str(run.get("name") or run.get("display_title") or "").strip())
+    if not match:
+        return False
+    named = match.group(1)
+    return named == sha or _compare(gh, sha, named) in _AHEAD
+
+
 def decide(
     runs: Iterable[dict[str, Any]],
     sha: str,
@@ -119,7 +163,9 @@ def decide(
     at the first run whose head is older than ``sha``. A run of a later head counts only when it
     was created at or after ``not_before`` (by default any does). With ``repo``, only runs
     whose head repository is ``repo`` count. With ``ci_runs``, a ``workflow_run`` run counts only
-    when the newest of them created before it was green at ``sha`` or later by its creation.
+    when the newest of them created before it was green at ``sha`` or later by its creation, and
+    either the CI that completed last by then is the newest created for its head, or its title
+    is ``Deploy <full sha>`` naming ``sha`` or a descendant (#180: a stale rerun's Deploy).
     """
     for run in runs:
         if run.get("head_branch") != branch or run.get("status") != "completed":
@@ -142,7 +188,13 @@ def decide(
         if (  # last: only a run that passed every stop rule above is worth a CI history lookup
             ci_runs is not None
             and run.get("event") == "workflow_run"
-            and not _ci_before(ci_runs, _parse(run["created_at"]), sha, branch, repo, gh)
+            and not (
+                _ci_before(ci_runs, _parse(run["created_at"]), sha, branch, repo, gh)
+                and (
+                    _names_commit(run, sha, gh)
+                    or _last_ci_is_newest(ci_runs, run, branch, repo)
+                )
+            )
         ):
             continue
         green = run["conclusion"] == "success"
