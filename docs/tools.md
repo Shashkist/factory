@@ -361,7 +361,7 @@ The lessons ledger (D73): one Markdown file per repository, `<folder of the prof
 factory-tools lessons add --cause SLUG --title T --what W --root-cause R --rule RULE --enforced-by E --link L [--link L ...] [--date D] [--file PATH]
 ```
 
-Appends the next `L<n>` (`open`, or `enforced` when `--enforced-by` is not `prose only`; `count: 1`). A known `cause` adds no entry: it adds 1 to `count`, appends the links, reopens a `verified` or `retired` entry and prints `L<n> recurred (count <k>)`. Entries hold no secret, personal data or raw error text (the reviewer checks).
+Appends the next `L<n>` right after the last entry (in a ledger with no entry yet: before the first free block that follows the first `## ` heading's block; the closing block stays last; in a `# Lessons` / `## Summary` shape the first entry goes after the first `## ` block) (`open`, or `enforced` when `--enforced-by` is not `prose only`; `count: 1`). A known `cause` adds no entry: it adds 1 to `count`, appends the links, reopens a `verified` or `retired` entry and prints `L<n> recurred (count <k>)`. A `--link` with a comma, a blank `--rule` or `--enforced-by`, a value with a newline, or a ledger with an unclosed code fence is refused (exit 2, ledger untouched). Lines in a fenced code block (three backticks or tildes, indented at most three spaces) are text, keys included, and `check` reports an unclosed fence: a `## L<n>` there is not an entry for `add`, `list` or `check`. Entries hold no secret, personal data or raw error text (the reviewer checks).
 
 ### `factory-tools lessons list`
 

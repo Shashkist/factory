@@ -47,8 +47,8 @@ def test_recurrence_reopens_and_counts(tmp_path: Path) -> None:
     f = tmp_path / "L.md"
     f.write_text(TEXT.replace("status: open", "status: retired"), encoding="utf-8")
     args = argparse.Namespace(
-        file=str(f), cause="a", link=["#9"], title="", what="", root_cause="", rule="",
-        enforced_by="", date="",
+        file=str(f), cause="a", link=["#9"], title="", what="", root_cause="", rule="r",
+        enforced_by="e", date="",
     )
     assert lessons._add(args) == 0
     e = lessons.entries_of(lessons.parse(f.read_text(encoding="utf-8")))[0]
@@ -174,3 +174,128 @@ def test_bad_link_refused(tmp_path: Path, capsys: pytest.CaptureFixture[str]) ->
     assert lessons._add(_args(f, cause="new-one", link=["nope"])) == 2
     assert "--link" in capsys.readouterr().out
     assert f.read_text(encoding="utf-8") == TEXT
+
+
+def test_comma_link_refused_and_ledger_untouched(tmp_path: Path) -> None:
+    f = tmp_path / "L.md"
+    f.write_text("# Lessons\n", encoding="utf-8")
+    assert lessons._add(_args(f, cause="new-one", link=["#1", "#2,#3"])) == 2
+    assert f.read_text(encoding="utf-8") == "# Lessons\n"
+    assert lessons._add(_args(f, cause="new-one", link=["https://x.io/a,b"])) == 2
+
+
+def test_first_entry_goes_after_the_first_heading_block(tmp_path: Path) -> None:
+    f = tmp_path / "L.md"
+    f.write_text("# Lessons\n\n## How\n\ntext\n\n## Summary\n\nend\n", encoding="utf-8")
+    assert lessons._add(_args(f, cause="one-a")) == 0
+    assert lessons._add(_args(f, cause="two-b")) == 0
+    heads = [ln for ln in f.read_text(encoding="utf-8").splitlines() if ln.startswith("## ")]
+    assert [h.split(" · ")[0] for h in heads] == ["## How", "## L1", "## L2", "## Summary"]
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~", "````"])
+def test_fenced_heading_is_text(fence: str) -> None:
+    text = f"# T\n\n## How\n\n{fence}\n## L7 · x\ncause: a\n{fence}\n\n## L1 · r\ncause: b\n"
+    blocks = lessons.parse(text)
+    assert [e.number for e in lessons.entries_of(blocks)] == [1]
+    assert lessons.render(blocks) == text
+
+
+def test_fence_closes_only_with_a_matching_marker() -> None:
+    text = "# T\n\n```\n~~~\n## L7 · x\n```\n\n## L1 · r\n"
+    assert [e.number for e in lessons.entries_of(lessons.parse(text))] == [1]
+
+
+@pytest.mark.parametrize("closer", ["``` ", "  ```", "   ~~~~  ", "`````"])
+def test_fence_closer_may_have_indent_and_trailing_space(closer: str) -> None:
+    mark = "~~~" if "~" in closer else "```"
+    text = f"# T\n\n## How\n\n{mark}\n## L7 · x\n{closer}\n\n## L1 · r\ncause: b\n"
+    blocks = lessons.parse(text)
+    assert [e.number for e in lessons.entries_of(blocks)] == [1]
+    assert lessons.render(blocks) == text
+
+
+@pytest.mark.parametrize("field", ["what", "title", "rule", "cause", "enforced_by", "root_cause"])
+@pytest.mark.parametrize("sep", ["\n", "\r"])
+def test_add_refuses_a_multi_line_value(tmp_path: Path, field: str, sep: str) -> None:
+    f = tmp_path / "L.md"
+    assert lessons._add(_args(f, **{field: f"a{sep}b"})) == 2
+    assert not f.exists()
+
+
+@pytest.mark.parametrize("link", ["#9\n", "https://example.com/a\rb"])
+def test_add_refuses_a_multi_line_link(tmp_path: Path, link: str) -> None:
+    f = tmp_path / "L.md"
+    assert lessons._add(_args(f, link=[link])) == 2
+    assert not f.exists()
+
+
+@pytest.mark.parametrize("field", ["rule", "enforced_by"])
+def test_add_refuses_a_blank_value(tmp_path: Path, field: str) -> None:
+    f = tmp_path / "L.md"
+    assert lessons._add(_args(f, **{field: "  "})) == 2
+    assert not f.exists()
+
+
+def test_multi_line_value_refused_for_a_known_cause(tmp_path: Path) -> None:
+    f = tmp_path / "L.md"
+    assert lessons._add(_args(f)) == 0
+    before = f.read_text(encoding="utf-8")
+    assert lessons._add(_args(f, what="a\nb")) == 2
+    assert f.read_text(encoding="utf-8") == before
+
+
+def test_unclosed_fence_is_reported_and_blocks_add(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    f = tmp_path / "L.md"
+    text = "# T\n\n## How\n\n```\n## L1 · r\n"
+    f.write_text(text, encoding="utf-8")
+    assert lessons.parse(text).unclosed
+    assert lessons._check(argparse.Namespace(file=str(f))) == 1
+    assert "unclosed code fence" in capsys.readouterr().out
+    assert lessons._add(_args(f)) == 2
+    assert f.read_text(encoding="utf-8") == text
+
+
+@pytest.mark.parametrize("line", ["    ```", "\t```", "```code```", "```a`b"])
+def test_not_a_fence(line: str) -> None:
+    text = f"# T\n\n{line}\n\n## L1 · r\ncause: b\n"
+    blocks = lessons.parse(text)
+    assert not blocks.unclosed
+    assert [e.number for e in lessons.entries_of(blocks)] == [1]
+
+
+def test_keys_in_a_fenced_example_are_ignored() -> None:
+    e = lessons.parse("## L1 · r\ncause: b\n```\nrule: fake\n```\nrule: real\n")[0]
+    assert isinstance(e, lessons.Entry)
+    assert e.get("rule") == "real"
+    e.set("rule", "new")
+    assert e.lines == ["## L1 · r", "cause: b", "```", "rule: fake", "```", "rule: new"]
+
+
+@pytest.mark.parametrize("value", ["2026-01-01\n", "2026 0101", "2026\x850101"])
+def test_add_refuses_a_multi_line_date(tmp_path: Path, value: str) -> None:
+    f = tmp_path / "L.md"
+    assert lessons._add(_args(f, date=value)) == 2
+    assert not f.exists()
+
+
+@pytest.mark.parametrize("value", ["a b", "a\x85b", "a\x0bb"])
+def test_add_refuses_every_line_break_parse_honours(tmp_path: Path, value: str) -> None:
+    f = tmp_path / "L.md"
+    assert lessons._add(_args(f)) == 0
+    before = f.read_text(encoding="utf-8")
+    assert lessons._add(_args(f, what=value)) == 2
+    assert f.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("orient", [False, True])
+def test_list_warns_on_an_unclosed_fence(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], orient: bool
+) -> None:
+    f = tmp_path / "L.md"
+    f.write_text("# T\n\n## How\n\n```\n## L1 · r\n", encoding="utf-8")
+    ns = argparse.Namespace(file=str(f), orient=orient, cap=5)
+    assert lessons._list(ns) == 0
+    assert "unclosed code fence" in capsys.readouterr().err

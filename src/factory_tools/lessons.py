@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -21,9 +22,24 @@ DEFAULT_CAP = 15
 _HEADING = re.compile(r"^## L(\d+)\b")
 _KEY = re.compile(r"^([a-z][a-z ]*?):[ \t]*(.*)$")
 _ANY_HEADING = re.compile(r"^## ")
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_FENCE_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ 	]*$")
 _SLUG = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 _COUNT = re.compile(r"^[1-9]\d*$")
 _LINK = re.compile(r"^(#\d+|[\w.-]+/[\w.-]+#\d+|D\d+|https://\S+)$")
+
+
+def _fence_after(fence: str, line: str) -> str:
+    """The open fence marker after ``line`` ("" when none), given the one open before it."""
+    if fence:
+        c = _FENCE_CLOSE.match(line)
+        if c and c.group(1)[0] == fence[0] and len(c.group(1)) >= len(fence):
+            return ""
+        return fence
+    o = _FENCE.match(line)
+    if o and not (o.group(1)[0] == "`" and "`" in o.group(2)):
+        return o.group(1)
+    return ""
 
 
 @dataclass
@@ -31,17 +47,27 @@ class Entry:
     number: int
     lines: list[str] = field(default_factory=list)  # heading first, then the body, as read
 
+    def _keyed(self) -> list[tuple[int, re.Match[str]]]:
+        """The ``key: value`` lines outside fenced code blocks."""
+        found = []
+        fence = ""
+        for i, line in enumerate(self.lines[1:], 1):
+            was = fence
+            fence = _fence_after(fence, line)
+            m = None if was or fence else _KEY.match(line)
+            if m:
+                found.append((i, m))
+        return found
+
     def get(self, key: str) -> str | None:
-        for line in self.lines[1:]:
-            m = _KEY.match(line)
-            if m and m.group(1) == key:
+        for _, m in self._keyed():
+            if m.group(1) == key:
                 return m.group(2).strip()
         return None
 
     def set(self, key: str, value: str) -> None:
-        for i, line in enumerate(self.lines[1:], 1):
-            m = _KEY.match(line)
-            if m and m.group(1) == key:
+        for i, m in self._keyed():
+            if m.group(1) == key:
                 self.lines[i] = f"{key}: {value}"
                 return
         at = len(self.lines)
@@ -62,23 +88,32 @@ class Entry:
 Block = Entry | list[str]  # an entry, or a free block (preamble, ``## Summary``, ...)
 
 
-def parse(text: str) -> list[Block]:
+class Blocks(list[Block]):
+    unclosed = False  # a code fence is still open at the end of the file
+
+
+def parse(text: str) -> Blocks:
     """The document as ordered blocks.
 
     A ``## L<n>`` heading always starts an entry. Any other ``## `` heading starts a free block
     that lasts until the next ``## `` heading. Text before the first heading is a free block.
+    Lines inside a fenced code block (three or more backticks or tildes, indented at most three
+    spaces) are plain text; ``unclosed`` is set when a fence is still open at the end.
     """
-    blocks: list[Block] = []
+    blocks = Blocks()
+    fence = ""
     for line in text.splitlines():
-        m = _HEADING.match(line)
+        fence = _fence_after(fence, line)
+        m = None if fence else _HEADING.match(line)
         if m:
             blocks.append(Entry(int(m.group(1)), [line]))
-        elif _ANY_HEADING.match(line) or not blocks:
+        elif not blocks or (not fence and _ANY_HEADING.match(line)):
             blocks.append([line])
         elif isinstance(blocks[-1], Entry):
             blocks[-1].lines.append(line)
         else:
             blocks[-1].append(line)
+    blocks.unclosed = bool(fence)
     return blocks
 
 
@@ -94,12 +129,23 @@ def render(blocks: list[Block]) -> str:
 
 
 def insert_entry(blocks: list[Block], entry: Entry) -> None:
-    """Right after the last entry (before any free block that follows it)."""
+    """Right after the last entry (before any free block that follows it).
+
+    With no entry yet: before the first free block after the block of the first ``## `` heading.
+    """
     at = max((i for i, b in enumerate(blocks) if isinstance(b, Entry)), default=-1) + 1
     if at == 0:
         if not blocks:
             blocks.append(["# Lessons"])
-        at = len(blocks)
+        first = next(
+            (
+                i
+                for i, b in enumerate(blocks)
+                if not isinstance(b, Entry) and _ANY_HEADING.match(b[0])
+            ),
+            None,
+        )
+        at = len(blocks) if first is None else first + 1
     prev = blocks[at - 1]
     lines = prev.lines if isinstance(prev, Entry) else prev
     if lines and lines[-1].strip():
@@ -160,9 +206,11 @@ def ledger_path(explicit: str | None) -> Path:
     return Path(prof.owner_files.decisions).parent / "LESSONS.md"
 
 
-def _load(path: Path) -> list[Block]:
+def _load(path: Path) -> Blocks:
     if not path.is_file():
-        return [["# Lessons"]]
+        blocks = Blocks()
+        blocks.append(["# Lessons"])
+        return blocks
     return parse(path.read_text(encoding="utf-8-sig"))
 
 
@@ -188,7 +236,10 @@ def _check(args: argparse.Namespace) -> int:
     if not path.is_file():
         print(f"no ledger at {path}: no lessons yet")
         return 0
-    found = problems(entries_of(_load(path)))
+    blocks = _load(path)
+    found = problems(entries_of(blocks))
+    if blocks.unclosed:
+        found.append("unclosed code fence")
     for line in found:
         print(line)
     return 1 if found else 0
@@ -198,7 +249,10 @@ def _list(args: argparse.Namespace) -> int:
     path = _locate(args)
     if path is None:
         return 2
-    entries = entries_of(_load(path))
+    blocks = _load(path)
+    if blocks.unclosed:
+        print("lessons: warning: unclosed code fence in the ledger", file=sys.stderr)
+    entries = entries_of(blocks)
     if not args.orient:
         for e in entries:
             print(line_of(e))
@@ -216,15 +270,38 @@ def _add(args: argparse.Namespace) -> int:
     path = _locate(args)
     if path is None:
         return 2
+    values = {
+        "what": args.what,
+        "title": args.title,
+        "rule": args.rule,
+        "cause": args.cause,
+        "enforced-by": args.enforced_by,
+        "root-cause": args.root_cause,
+        "date": args.date or datetime.date.today().isoformat(),
+    }
+    for name, value in [*values.items(), *(("link", x) for x in args.link)]:
+        if "".join(value.splitlines()) != value:
+            print(f"lessons: --{name} must be a single line")
+            return 2
+    for name in ("rule", "enforced-by"):
+        if not values[name].strip():
+            print(f"lessons: --{name} must not be blank")
+            return 2
     cause = args.cause.strip().lower()
     if not _SLUG.match(cause):
         print(f"lessons: --cause must be a kebab-case slug (a-z, 0-9, hyphens), got {args.cause!r}")
         return 2
-    bad = [x for x in args.link if not _LINK.match(x.strip())]
+    bad = [x for x in args.link if "," in x or not _LINK.match(x.strip())]
     if bad:
-        print(f"lessons: --link must be #<n>, <owner>/<repo>#<n>, D<n> or https://, got {bad[0]!r}")
+        print(
+            "lessons: --link must be #<n>, <owner>/<repo>#<n>, D<n> or https://, "
+            f"without a comma, got {bad[0]!r}"
+        )
         return 2
     blocks = _load(path)
+    if blocks.unclosed:
+        print(f"lessons: {path} has an unclosed code fence; close it first")
+        return 2
     entries = entries_of(blocks)
     known = next((e for e in entries if (e.get("cause") or "").strip().lower() == cause), None)
     if known is not None:
@@ -240,7 +317,7 @@ def _add(args: argparse.Namespace) -> int:
         n = max((e.number for e in entries), default=0) + 1
         status = "open" if args.enforced_by == PROSE else "enforced"
         fields = [
-            ("date", args.date or datetime.date.today().isoformat()),
+            ("date", values["date"]),
             ("cause", cause),
             ("root cause", args.root_cause),
             ("what happened", args.what),
