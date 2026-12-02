@@ -84,6 +84,14 @@ def _gh(*args: str, cwd: str | Path | None = None) -> str:
     return _run(["gh", *args], cwd)
 
 
+def _login(cwd: Path | None = None) -> str | None:
+    """The login of the account running the command (a login only, never a token), or None."""
+    try:
+        return _gh("api", "user", "--jq", ".login", cwd=cwd).strip() or None
+    except RuntimeError:
+        return None
+
+
 def _show(cwd: Path, ref: str, path: str) -> str | None:
     """A file at a ref, byte for byte, or None when it is not there."""
     p = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=cwd, capture_output=True)
@@ -145,6 +153,8 @@ def _branch_state(cwd: Path, base: str, branch: str, title: str, files: dict[str
     try:
         if _run(["git", "rev-list", "--count", f"origin/{base}..{tip}"], cwd).strip() != "1":
             return "foreign"
+        if len(_run(["git", "rev-list", "--parents", "-n1", tip], cwd).split()) != 2:
+            return "foreign"  # a merge (or root) commit: not the factory's single commit
         if _run(["git", "log", "-1", "--format=%s", tip], cwd).strip() != title:
             return "foreign"
         anc = subprocess.run(
@@ -154,12 +164,19 @@ def _branch_state(cwd: Path, base: str, branch: str, title: str, files: dict[str
         )
         if anc.returncode != 0:
             return "foreign"
-        changed = _run(["git", "diff", "--name-only", "-z", f"{tip}~1", tip], cwd)
+        # what the PR against the base shows (merge-base diff); renames off so a deletion shows
+        changed = _run(
+            ["git", "diff", "--no-renames", "--name-only", "-z", f"origin/{base}...{tip}"], cwd
+        )
     except RuntimeError:  # a root commit, an unreadable ref
         return "foreign"
     if set(changed.split("\0")) - {""} != set(files):
         return "foreign"
-    return "own" if all(_show(cwd, tip, f) == t for f, t in files.items()) else "foreign"
+    for f, t in files.items():  # raw bytes: a file that is not UTF-8 is simply not ours
+        p = subprocess.run(["git", "show", f"{tip}:{f}"], cwd=cwd, capture_output=True)
+        if p.returncode != 0 or p.stdout != t.encode("utf-8"):
+            return "foreign"
+    return "own"
 
 
 def _add(text: str, entry: dict[str, str]) -> str:
@@ -252,7 +269,7 @@ class _Request:
         found = json.loads(
             _gh(
                 *("pr", "list", "-R", repo, "--head", branch),
-                *("--state", "open", "--json", "url,title,isCrossRepository"),
+                *("--state", "open", "--json", "url,title,isCrossRepository,author"),
             )
         )
         # Only the factory's own PR: a fork's PR from a branch of the same name, or (for the
@@ -263,10 +280,20 @@ class _Request:
             if not p.get("isCrossRepository")
             and (not named or self.slug.lower() in str(p.get("title", "")).lower().split())
         ]
-        return found[0] if found else None
+        if not found:
+            return None
+        if not hasattr(self, "_me"):  # read once per run
+            self._me = _login(self.here)
+        pr: dict[str, Any] = found[0]
+        login = str((pr.get("author") or {}).get("login") or "").lower()
+        # Only a PR opened by the account running the command is the factory's own.
+        pr["mine"] = bool(self._me) and login == str(self._me).lower()
+        return pr
 
     def already_requested(self, branch: str) -> bool:
         found = self.open_pr(self.origin, branch)
+        if found and not found["mine"]:  # someone else's (or the account is unknown): taken
+            return self.foreign("foreign", branch)
         url = found["url"] if found else None
         if url:
             self.say(f"Already requested: {url} is open for {self.slug}.", True)
@@ -336,6 +363,9 @@ class _Request:
             return
         title = f"chore(factory): connect {slug}"
         found = self.open_pr(self.origin, branch)
+        if found and not found["mine"]:
+            self.foreign("foreign", branch)
+            return
         if found and found.get("title") != title:  # someone else's request for this repository
             self.say(f"Already requested: {found['url']} is open for {slug}.", True)
             return
@@ -365,7 +395,7 @@ class _Request:
         profile = _profile_files(clone, default, self.ship)
         existing = self.open_pr(slug, PROFILE_BRANCH, False) if profile else None
         ptitle = "chore(factory): starter profile"
-        if existing and existing.get("title") != ptitle:  # not the factory's profile PR
+        if existing and (existing.get("title") != ptitle or not existing["mine"]):
             self.foreign("foreign", PROFILE_BRANCH)
             return
         profile_pr = str(existing["url"]) if existing else None
