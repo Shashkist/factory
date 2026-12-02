@@ -195,6 +195,9 @@ class World:
                 "FAKE_GH_STATE": str(self.state_path),
                 "HOME": str(self.home),
                 "USERPROFILE": str(self.home),
+                # The host label lives in the user's config folder: never the real one (#198).
+                "LOCALAPPDATA": str(self.base / "local-config"),
+                "XDG_CONFIG_HOME": str(self.base / "local-config"),
             }
         )
         e["PYTHONPATH"] = str(self.site) + os.pathsep + e["PYTHONPATH"]
