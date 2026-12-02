@@ -1203,3 +1203,12 @@ Decides: #277 round 3
 **Decision.** Rebase #277 onto main (cherry-pick, never merge main in); the only conflict is the end of this file (D86 now follows D95). `git range-diff fdcc9d6..3bd1a74 origin/main..HEAD`: 12 of 13 commits identical, the D86 commit differs only in its context lines. This entry's commit is the only addition. A fresh reviewer verifies the rebase; the manager posts its verdict as `Review round 3: APPROVE|CHANGES at <new head> (rebase of 3bd1a74...)`, the first use of D95.
 **Alternatives.** Re-sequence to a new PR for a full fresh review (D56); costs a third full review of the same code.
 **Revert.** Close #277 and re-sequence to a new PR.
+
+## D98 · #291: a verdict covers decisions-only commits after it; a same-base rebase re-approval of a round counts once
+in force · factory · 2026-12-02 · revertible
+
+**Context.** #285 (#171) was held for good: after the round 3 rebase verdict (D95) its `Decides:` D-entry (D97) had to be committed to the branch, the head moved, a second round 3 verdict followed, and the gate refuses two verdicts for one round ("was not a CHANGES verdict, more followed", "follows round 3, not strictly after it").
+**Decision.** Both of #291's options. (1) A verdict at commit X counts for the head when every commit after X in the PR's commit list touches only the decisions file (the D89 rule for CI rounds, applied to verdicts). A commit that touches anything else, even together with the decisions file, still needs a new verdict. (2) Two APPROVEs of the same round that both carry `(rebase of <old>)` with the same base, the second at a later commit, count as one re-approval. Any other repeated round still holds (another base, a missing marker, CHANGES then APPROVE, a third verdict of the round). The manager skill says to commit a past-limit round's D-entry before the rebase is reviewed.
+**Why.** Every verdict on #285 was an APPROVE from a fresh reviewer at a green head; the gate refused only the order of a decisions-only commit. (1) avoids the second verdict in future; (2) lets PRs already caught in the sequence (#285) through without rewriting a posted verdict (O36).
+**Alternatives.** Only (1): #285 would still hold, because its second verdict is already posted. Only (2): every future D-entry after a rebase verdict would need another reviewer run.
+**Revert.** Revert #291's commit in `merge_gate.py`; #285-style sequences hold again.
