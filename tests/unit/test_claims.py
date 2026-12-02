@@ -475,6 +475,20 @@ def test_release_with_unreadable_issue_data_adds_nothing() -> None:
     assert gh.edits == [["--remove-label", "status:in-progress"]]
 
 
+@pytest.mark.parametrize("error", ["failed: HTTP 502", "timed out"])
+def test_release_with_a_failed_issue_read_still_removes_in_progress(error: str) -> None:
+    gh = Issue()
+    gh.seed("s")
+
+    def failing(argv: list[str]) -> str:
+        if "state,labels" in argv:
+            raise RuntimeError("gh " + " ".join(argv) + " " + error)
+        return gh(argv)
+
+    assert claims.cmd_release(parse("release", "5", "--session", "s"), failing) == 0
+    assert gh.edits == [["--remove-label", "status:in-progress"]]
+
+
 def test_a_repeated_claim_keeps_stolen_from_and_steal_reason() -> None:
     gh = Issue()
     gh.seed("gone", heartbeat_ago=300)

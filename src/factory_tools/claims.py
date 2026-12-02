@@ -655,7 +655,7 @@ def _release_labels(
 
     Labels change only when no live claim of another session remains. `status:ready` is
     added only to an open issue whose only `status:` label is `status:in-progress`;
-    unreadable data adds nothing.
+    unreadable data or a failed or timed-out read of the issue adds nothing.
     """
     stale = getattr(args, "stale_after", None)
     if stale is None:
@@ -670,7 +670,9 @@ def _release_labels(
             n == CLAIM_LABEL for n in names if n.startswith("status:")
         ):
             edit += ["--add-label", OPEN_LABEL]
-    except (ValueError, AttributeError, TypeError, OSError, subprocess.SubprocessError):
+    except (
+        ValueError, AttributeError, TypeError, OSError, RuntimeError, subprocess.SubprocessError
+    ):
         pass
     run(edit + ["--remove-label", CLAIM_LABEL])
 
