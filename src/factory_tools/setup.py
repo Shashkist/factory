@@ -63,10 +63,12 @@ describe('factory-ready', () => {
 """,
 )
 PY_EXAM = "uv run --with pytest pytest tests/acceptance -q --junitxml=acceptance.xml"
+PY_EXAM_NO_PROJECT = PY_EXAM.replace("uv run ", "uv run --no-project ")
 JS_EXAM = (
     "node --test --test-reporter=junit --test-reporter-destination=acceptance.xml "
     "tests/acceptance/*.test.mjs"
 )
+JS_EXTENSIONS = ("mjs", "js")
 CLAUDE_SECTION = f"""{BEGIN}
 ## Factory
 
@@ -147,9 +149,16 @@ def infer_profile(root: Path) -> dict[str, Any]:
     verify: dict[str, Any] = {}
     py = root / "pyproject.toml"
     if py.is_file():
-        run_py = ["uv run pytest"]
-        if "ruff" in tomllib.loads(py.read_text("utf-8")).get("tool", {}):
-            run_py.append("uv run ruff check .")
+        data = tomllib.loads(py.read_text("utf-8"))
+        # `uv run` needs a [project] table (#162); without one, run the tools outside a project.
+        if "project" in data:
+            run_py = ["uv run pytest"]
+            ruff = "uv run ruff check ."
+        else:
+            run_py = ["uv run --no-project --with pytest pytest"]
+            ruff = "uvx ruff check ."
+        if "ruff" in data.get("tool", {}):
+            run_py.append(ruff)
         verify["python"] = {"run": run_py}
     pkg = root / "package.json"
     if pkg.is_file():
@@ -174,9 +183,16 @@ def quoted(text: str) -> str:
 
 def exam_command(root: Path) -> str:
     """The default exam command for the files found (D58): Node only when only package.json."""
-    if (root / "package.json").is_file() and not (root / "pyproject.toml").is_file():
+    py = root / "pyproject.toml"
+    if (root / "package.json").is_file() and not py.is_file():
         npm_ci = "npm ci && " if (root / "package-lock.json").is_file() else ""
-        return npm_ci + JS_EXAM
+        folder = root / "tests" / "acceptance"
+        found = [e for e in JS_EXTENSIONS if any(folder.glob(f"*.test.{e}"))]
+        exts = found or ["mjs"]
+        globs = " ".join(f"tests/acceptance/*.test.{e}" for e in exts)
+        return npm_ci + JS_EXAM.replace("tests/acceptance/*.test.mjs", globs)
+    if py.is_file() and "project" not in tomllib.loads(py.read_text("utf-8")):
+        return PY_EXAM_NO_PROJECT
     return PY_EXAM
 
 
@@ -295,6 +311,20 @@ def write_kit(wt: Path, branch: str, pin: str, tag: str, test_command: str | Non
     wanted = {".factory/DECISIONS.md": DECISIONS, ".factory/OWNER.md": OWNER}
     test = test_command if test_command is not None else exam_command(wt)
     wanted.update(workflows(branch, exam, test, pin, tag))
+    kept = wt / ".github" / "workflows" / "factory.yml"
+    if kept.exists():
+        try:
+            doc = yaml.safe_load(kept.read_text("utf-8"))
+        except (yaml.YAMLError, UnicodeDecodeError):
+            doc = None
+        found_name = doc.get("name") if isinstance(doc, dict) else None
+        if found_name != "Factory":
+            print(
+                f"warning: kept .github/workflows/factory.yml is named {found_name!r}, not "
+                "'Factory': the required check names (`acceptance / gate`) will not match; "
+                "rename it or change `required_checks` in the profile.",
+                file=sys.stderr,
+            )
     for rel, text in wanted.items():
         if not (wt / rel).exists():
             put(wt, rel, text)
@@ -313,7 +343,7 @@ def write_kit(wt: Path, branch: str, pin: str, tag: str, test_command: str | Non
 
 def starter_test(wt: Path) -> tuple[str, str]:
     """The starter acceptance test for the files found in `wt`."""
-    return STARTER_PY if exam_command(wt) == PY_EXAM else STARTER_JS
+    return STARTER_JS if exam_command(wt).startswith(("node", "npm")) else STARTER_PY
 
 
 def needs_starter(wt: Path, test_command: str | None) -> bool:
@@ -355,15 +385,17 @@ def setup(path: Path, pin: str, tag: str, test_command: str | None = None) -> st
             if changed and needs_starter(wt, test_command):
                 starter, text = starter_test(wt)
                 put(wt, starter, text)
-            labels = create_labels(root, slug)
             if not changed:
+                create_labels(root, slug)
                 return None
             if starter:
                 run(wt, "git", "add", "--", starter)
                 run(wt, "git", "commit", "-m", STARTER_COMMIT)
             run(wt, "git", "add", "--", *changed)
             run(wt, "git", "commit", "-m", "chore(factory): make the repository factory-ready")
-            run(wt, "git", "push", "origin", f"HEAD:refs/heads/{HEAD}")
+            # No open pull request owns the branch (checked above), so a leftover is replaced (D92).
+            run(wt, "git", "push", "--force", "origin", f"HEAD:refs/heads/{HEAD}")
+            labels = create_labels(root, slug)
         finally:
             run(root, "git", "worktree", "remove", "--force", str(wt), check=False)
     files = sorted([*changed, starter] if starter else changed)
