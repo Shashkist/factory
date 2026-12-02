@@ -27,6 +27,8 @@ def test_exam_command_by_files(tmp_path: Path) -> None:
     (tmp_path / "package-lock.json").write_text("{}", "utf-8")
     assert setup.exam_command(tmp_path) == "npm ci && " + setup.JS_EXAM
     (tmp_path / "pyproject.toml").write_text("", "utf-8")
+    assert setup.exam_command(tmp_path) == setup.PY_EXAM_NO_PROJECT
+    (tmp_path / "pyproject.toml").write_text("[project]", "utf-8")
     assert setup.exam_command(tmp_path) == setup.PY_EXAM
 
 
