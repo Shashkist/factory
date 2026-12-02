@@ -98,14 +98,19 @@ def _unquote(value: str) -> str:
 
 
 def _parse_repos_file(path: Path) -> list[dict[str, str]]:
-    """The entries of a repos.yaml; raises OSError or ValueError when unusable.
+    """The entries of a repos.yaml; raises OSError or ValueError when unusable."""
+    return parse_repos_text(path.read_text(encoding="utf-8-sig"))
+
+
+def parse_repos_text(text: str) -> list[dict[str, str]]:
+    """The entries of a repos.yaml text; raises ValueError when unusable.
 
     A tiny parser for the flat list format (`- repo: x` then `  key: value`):
     the tooling job runs with no dependencies, so no PyYAML here.
     """
     entries: list[dict[str, str]] = []
     try:
-        for raw in path.read_text(encoding="utf-8-sig").splitlines():
+        for raw in text.splitlines():
             line = raw.split(" #", 1)[0].rstrip()
             if not line.strip() or line.lstrip().startswith("#"):
                 continue
