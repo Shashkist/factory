@@ -21,6 +21,7 @@ DEFAULT_CAP = 15
 _HEADING = re.compile(r"^## L(\d+)\b")
 _KEY = re.compile(r"^([a-z][a-z ]*?):[ \t]*(.*)$")
 _ANY_HEADING = re.compile(r"^## ")
+_FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 _SLUG = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 _COUNT = re.compile(r"^[1-9]\d*$")
 _LINK = re.compile(r"^(#\d+|[\w.-]+/[\w.-]+#\d+|D\d+|https://\S+)$")
@@ -67,13 +68,27 @@ def parse(text: str) -> list[Block]:
 
     A ``## L<n>`` heading always starts an entry. Any other ``## `` heading starts a free block
     that lasts until the next ``## `` heading. Text before the first heading is a free block.
+    Lines inside a fenced code block (three or more backticks or tildes) are plain text.
     """
     blocks: list[Block] = []
+    fence = ""
     for line in text.splitlines():
-        m = _HEADING.match(line)
-        if m:
+        f = _FENCE.match(line)
+        if f:
+            mark = f.group(1)
+            if not fence:
+                fence = mark
+            elif mark[0] == fence[0] and len(mark) >= len(fence) and not line.strip(mark):
+                fence = ""
+        m = None if fence else _HEADING.match(line)
+        if fence and blocks:
+            if isinstance(blocks[-1], Entry):
+                blocks[-1].lines.append(line)
+            else:
+                blocks[-1].append(line)
+        elif m:
             blocks.append(Entry(int(m.group(1)), [line]))
-        elif _ANY_HEADING.match(line) or not blocks:
+        elif not blocks or _ANY_HEADING.match(line):
             blocks.append([line])
         elif isinstance(blocks[-1], Entry):
             blocks[-1].lines.append(line)
@@ -94,12 +109,23 @@ def render(blocks: list[Block]) -> str:
 
 
 def insert_entry(blocks: list[Block], entry: Entry) -> None:
-    """Right after the last entry (before any free block that follows it)."""
+    """Right after the last entry (before any free block that follows it).
+
+    With no entry yet: before the first free block after the block of the first ``## `` heading.
+    """
     at = max((i for i, b in enumerate(blocks) if isinstance(b, Entry)), default=-1) + 1
     if at == 0:
         if not blocks:
             blocks.append(["# Lessons"])
-        at = len(blocks)
+        first = next(
+            (
+                i
+                for i, b in enumerate(blocks)
+                if not isinstance(b, Entry) and _ANY_HEADING.match(b[0])
+            ),
+            None,
+        )
+        at = len(blocks) if first is None else first + 1
     prev = blocks[at - 1]
     lines = prev.lines if isinstance(prev, Entry) else prev
     if lines and lines[-1].strip():
@@ -220,9 +246,12 @@ def _add(args: argparse.Namespace) -> int:
     if not _SLUG.match(cause):
         print(f"lessons: --cause must be a kebab-case slug (a-z, 0-9, hyphens), got {args.cause!r}")
         return 2
-    bad = [x for x in args.link if not _LINK.match(x.strip())]
+    bad = [x for x in args.link if "," in x or not _LINK.match(x.strip())]
     if bad:
-        print(f"lessons: --link must be #<n>, <owner>/<repo>#<n>, D<n> or https://, got {bad[0]!r}")
+        print(
+            "lessons: --link must be #<n>, <owner>/<repo>#<n>, D<n> or https://, "
+            f"without a comma, got {bad[0]!r}"
+        )
         return 2
     blocks = _load(path)
     entries = entries_of(blocks)
