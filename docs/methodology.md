@@ -1,6 +1,6 @@
 # The methodology
 
-The plugin in `plugin/` is the Factory's working method: one skill that runs a pass, and four role agents that do the work. It is project-neutral. Every project fact comes from two places: the project profile `.factory/factory.yaml` and the project's `CLAUDE.md`.
+The plugin in `plugin/` is the Factory's working method: one skill that runs a pass, and five role agents that do the work. It is project-neutral. Every project fact comes from two places: the project profile `.factory/factory.yaml` and the project's `CLAUDE.md`.
 
 At the start of a pass the manager skill runs `factory-tools methodology render`. It prints a "This project" section filled from the profile, with a documented default for every key it prints. `protected_paths` and `required_checks` print nothing when absent. Where the skill says "the limit", it means the number printed there.
 

@@ -1,5 +1,11 @@
+import argparse
+import json
 from datetime import date
+from pathlib import Path
 
+import pytest
+
+from factory_tools import retro_collect as rc
 from factory_tools import retro_report as rr
 
 
@@ -25,6 +31,26 @@ def test_render_has_nine_ordered_headings_and_the_actions() -> None:
     assert "not working" in items[0]
     assert "not working" not in items[1] and "working" in items[1]
     assert "unknown" in items[2]
+    assert "Verify by:" not in text
+
+
+def test_collect_does_not_reread_item_1_lines_as_actions(tmp_path: Path) -> None:
+    facts = {
+        "previous_retro": {
+            "actions": [
+                {
+                    "issue": 5,
+                    "state": "open",
+                    "verify_by": {"metric": "a.m", "op": "<=", "value": 1, "met": False},
+                }
+            ]
+        }
+    }
+    text = rr.render("o/r", date(2026, 11, 1), facts).replace("unfinished", "complete")
+    folder = tmp_path / "retros"
+    folder.mkdir()
+    (folder / "2026-11-01.md").write_text(text, encoding="utf-8")
+    assert rc._previous(folder, date(2026, 12, 1), {})[1] == []
 
 
 def test_problems_names_missing_heading_and_unlinked_item() -> None:
@@ -55,6 +81,77 @@ def test_parse_candidates_ranks_by_priority_and_reports_bad_ones() -> None:
 def test_with_actions_puts_opened_before_and_watched_last() -> None:
     base = "## 9. X\n\ntext\n"
     out = rr._with_actions(base, ["- #1 (p0) Verify by: a <= 1"], ["- w (p2)"])
-    assert out.index("- #1") < out.index("## Watched") < out.index("- w")
+    assert out.index("## Actions") < out.index("- #1") < out.index("## Watched") < out.index("- w")
     again = rr._with_actions(out, [], ["- w2 (p2)"])
     assert again.count("## Watched") == 1 and again.rstrip().endswith("- w2 (p2)")
+
+
+def _run_actions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cands: list[dict[str, str]],
+    fail: tuple[str, ...] = (),
+) -> tuple[int, str, list[tuple[str, ...]]]:
+    (tmp_path / "c.json").write_text(json.dumps(cands), encoding="utf-8")
+    (tmp_path / "r.md").write_text("## 9. X\n\ntext\n", encoding="utf-8")
+    calls: list[tuple[str, ...]] = []
+
+    def fake(*args: str, stdin: str | None = None) -> str:
+        calls.append(args)
+        if args[:2] != ("issue", "list") and any(f in args for f in fail):
+            raise RuntimeError(f"gh {args[0]} failed: HTTP 403")
+        if args[:2] == ("issue", "list"):
+            return "[]"
+        return f"https://github.com/{args[args.index('-R') + 1]}/issues/{len(calls)}\n"
+
+    monkeypatch.setattr(rr, "_gh", fake)
+    args = argparse.Namespace(
+        repo="o/r", candidates=str(tmp_path / "c.json"), report=str(tmp_path / "r.md"),
+        dry_run=False,
+    )  # fmt: skip
+    code = rr.run_actions(args)
+    return code, (tmp_path / "r.md").read_text(encoding="utf-8"), calls
+
+
+def _cand(title: str, **extra: str) -> dict[str, str]:
+    return {"title": title, "priority": "p1", "verify_by": "a.m <= 1", **extra}
+
+
+def test_two_same_title_candidates_open_one_issue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, _, calls = _run_actions(tmp_path, monkeypatch, [_cand("Same"), _cand("Same")])
+    assert sum(1 for c in calls if c[:2] == ("issue", "create")) == 1
+    listing = next(c for c in calls if c[:2] == ("issue", "list"))
+    assert "--limit" in listing and "1000" in listing
+
+
+def test_cross_repository_action_line_is_under_actions_and_not_reread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, text, _ = _run_actions(tmp_path, monkeypatch, [_cand("X", repo="s/f")])
+    assert "## Actions" in text and "- s/f#" in text and "Verify by:" in text
+    folder = tmp_path / "retros"
+    folder.mkdir()
+    (folder / "2026-11-01.md").write_text("status: complete\n" + text, encoding="utf-8")
+    assert rc._previous(folder, date(2026, 12, 1), {})[1] == []
+
+
+def test_a_failing_label_create_is_a_warning_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, text, calls = _run_actions(tmp_path, monkeypatch, [_cand("A")], fail=("label",))
+    assert code == 0 and "- #" in text and "warning" in capsys.readouterr().err
+    label = next(c for c in calls if c[:2] == ("label", "create"))
+    assert "--force" not in label and "--color" in label
+
+
+def test_a_failing_issue_create_goes_to_watched_and_later_ones_still_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code, text, calls = _run_actions(
+        tmp_path, monkeypatch, [_cand("Bad", repo="x/y"), _cand("Good")], fail=("x/y",)
+    )
+    assert code == 1
+    assert text.index("## Watched") < text.index("Bad") and "- #" in text
+    assert [c for c in calls if c[:2] == ("issue", "create")][-1][5] == "Good"

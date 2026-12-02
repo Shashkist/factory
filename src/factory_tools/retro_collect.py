@@ -352,7 +352,7 @@ def _previous(
         return None, []
     actions = []
     for line in _read(done[-1][2]).splitlines():
-        ref, verify = re.search(r"#(\d+)", line), _ACTION.search(line)
+        ref, verify = re.search(r"(?<![\w/.-])#(\d+)", line), _ACTION.search(line)
         if ref and verify:
             n, text = int(ref.group(1)), verify.group(3)
             actions.append({
