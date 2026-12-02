@@ -89,6 +89,11 @@ class Retro:
 
 
 @dataclass(frozen=True)
+class Flaky:
+    quarantine: str | None = None
+
+
+@dataclass(frozen=True)
 class OwnerFiles:
     decisions: str = ".factory/DECISIONS.md"
     owner: str = ".factory/OWNER.md"
@@ -118,6 +123,7 @@ class ShippingProfile(Profile):
 
     ship: Ship = field(default_factory=Ship)
     retro: Retro = field(default_factory=Retro)
+    flaky: Flaky | None = None
     heavy_check: str | None = None
     changes_check: str | None = None
 
@@ -301,8 +307,17 @@ class _Validator:
             every_days=got.get("every_days") or d.every_days,
         )
 
+    def flaky(self, value: Any, path: str) -> Flaky | None:
+        m = self.mapping(value, path, {"quarantine"})
+        if m is None:
+            return None
+        if "quarantine" not in m:
+            return Flaky()
+        marker = self.string(m["quarantine"], _join(path, "quarantine"), True)
+        return Flaky(quarantine=marker) if marker is not None else None
+
     def profile(self, data: Any) -> ShippingProfile | None:
-        extra = {"ship", "retro", "heavy_check", "changes_check"}
+        extra = {"ship", "retro", "flaky", "heavy_check", "changes_check"}
         names = {f.name for f in fields(Profile)} | extra
         m = self.mapping(data, "", names)
         if m is None:
@@ -333,6 +348,8 @@ class _Validator:
             kw["ship"] = self.ship(m["ship"], "ship")
         if "retro" in m:
             kw["retro"] = self.retro(m["retro"], "retro")
+        if "flaky" in m:
+            kw["flaky"] = self.flaky(m["flaky"], "flaky")
         for key in ("heavy_check", "changes_check"):
             if key in m:
                 kw[key] = self.string(m[key], key, True)

@@ -76,13 +76,31 @@ def _previous_lines(facts: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _flaky_lines(facts: dict[str, Any]) -> list[str]:
+    scan = facts.get("flaky")
+    if not isinstance(scan, dict):
+        return ["Not yet automated."]
+    tests = scan.get("tests") or []
+    if not tests:
+        return ["No flaky tests in the period."]
+    lines = []
+    for t in tests:
+        issue = f", #{t['issue']}" if t.get("issue") else ""
+        lines.append(f"- {t.get('test')}: {t.get('flakes')} flakes{issue}")
+    return lines
+
+
 def render(repo: str, day: date, facts: dict[str, Any]) -> str:
     out = [
         f"# Retro {day.isoformat()}", "", "status: unfinished", f"repo: {repo}",
         f"period: {facts.get('since')} to {facts.get('until')}", "",
     ]  # fmt: skip
     for i, title in enumerate(TITLES, 1):
-        body = _previous_lines(facts) if i == 1 else [_BODY.get(i, "Not yet automated.")]
+        body = (
+            _previous_lines(facts) if i == 1
+            else _flaky_lines(facts) if i == 4
+            else [_BODY.get(i, "Not yet automated.")]
+        )  # fmt: skip
         out += [f"## {i}. {title}", "", *body, ""]
     return "\n".join(out)
 

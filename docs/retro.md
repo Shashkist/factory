@@ -29,7 +29,7 @@ Always the same nine items, in this order:
 1. Previous retro actions: did they work, with the metric before and after.
 2. What went wrong: each item with evidence and a root cause.
 3. Architecture drift.
-4. Flaky tests.
+4. Flaky tests: `factory-tools flaky scan --json FILE` finds them from CI history and opens an issue for each test with 2 or more flakes; the result goes into the facts file under the key `flaky` and the report lists every test with its flake count and issue.
 5. Error triage.
 6. Security review (#173).
 7. Tech debt.
