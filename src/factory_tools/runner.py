@@ -27,13 +27,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from factory_tools import claims, pick, profile
+from factory_tools import claims, pick, profile, progress
 
 TASK = "FactoryRunner"
 LABEL = "dev.factory.runner"
 UNIT = "factory-runner"
 DEFAULT_MAX_MINUTES = 110.0
 BG_WAIT_MS = "3600000"  # headless claude stops background subagents 10 min after the last turn
+STANDBY_GAP_MINUTES = 5.0  # a tick whose wall clock ran this far ahead of the awake clock
 LOG_CAP = 1024 * 1024  # runner.log is rotated above this size
 LOCK_BYTE = 4096  # Windows locks this byte, so the pid in the first bytes stays readable
 AGENTS = ("claude", "opencode")
@@ -372,6 +373,20 @@ class PassInterrupted(SystemExit):
         self.output = output
 
 
+def standby_minutes(wall_gap: float, awake_gap: float) -> float:
+    """Minutes asleep in one tick (0.0 when the wall clock did not run ahead by the threshold)."""
+    asleep = (wall_gap - awake_gap) / 60
+    return asleep if asleep >= STANDBY_GAP_MINUTES else 0.0
+
+
+def record(event: dict[str, Any]) -> None:
+    """Append a progress event; the log is information, so a failure never stops a pass."""
+    try:
+        progress.append(event)
+    except OSError:
+        pass
+
+
 def run_pass(repo_dir: Path, minutes: float, agent: str = "claude") -> tuple[int, str, bool]:
     """(exit code, output, timed out). Everything the pass started is gone on return, also when
     the runner is interrupted or told to stop."""
@@ -427,6 +442,17 @@ def run_pass(repo_dir: Path, minutes: float, agent: str = "claude") -> tuple[int
                 pass
     timed_out = False
     deadline = time.monotonic() + minutes * 60
+    last_wall, last_awake = time.time(), time.monotonic()
+
+    def tick() -> None:
+        nonlocal last_wall, last_awake
+        wall, awake = time.time(), time.monotonic()
+        asleep = standby_minutes(wall - last_wall, awake - last_awake)
+        last_wall, last_awake = wall, awake
+        if asleep:
+            record({"kind": "standby", "at": datetime.now().isoformat(timespec="seconds"),
+                    "asleep_minutes": round(asleep, 2)})
+
     interrupted: SystemExit | None = None
     try:
         if sys.platform == "win32":
@@ -438,8 +464,10 @@ def run_pass(repo_dir: Path, minutes: float, agent: str = "claude") -> tuple[int
         while True:  # short waits: a wait with one long timeout is not interrupted on Windows
             try:
                 proc.wait(timeout=max(0.0, min(0.5, deadline - time.monotonic())))
+                tick()
                 break
             except subprocess.TimeoutExpired:
+                tick()
                 if time.monotonic() >= deadline:
                     timed_out = True
                     break
@@ -487,7 +515,12 @@ def once(a: argparse.Namespace) -> int:
         if not work:
             say(log, "no work: nothing ready, in flight or requested")
             return 0
+        wall0, awake0 = time.time(), time.monotonic()
         code, output, timed_out = run_pass(repo_dir, a.max_minutes, agent)
+        record({"kind": "pass-end", "at": datetime.now().isoformat(timespec="seconds"),
+                "result": "timeout" if timed_out else "done" if code == 0 else "failed",
+                "wall_minutes": round((time.time() - wall0) / 60, 3),
+                "awake_minutes": round((time.monotonic() - awake0) / 60, 3)})
     except PassInterrupted as e:
         release_lock(fd, lock)
         fd = -1
