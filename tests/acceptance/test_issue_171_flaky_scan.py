@@ -10,7 +10,8 @@ Run in the checkout. The profile defaults to `.factory/factory.yaml`; a missing 
 defaults. `--today` replaces the clock (default: today, UTC); the window is `since` to `today`,
 both days whole, UTC dates of the run's `createdAt`. A bad date or a missing `--repo`/`--since`
 is a usage error (exit 2). Exit 0 = the scan ran (flakes found or not). Exit 4 = no verdict (a
-`gh` read failed): reason on stderr, no issue opened. With `--json FILE` the scan result is
+`gh` read failed, or the run listing was TRUNCATED, see below): reason on stderr, no issue
+opened. With `--json FILE` the scan result is
 written to FILE (also with --dry-run).
 
 Detection, job-conclusion path (the profile names no JUnit artifacts here; the JUnit path is not
@@ -18,7 +19,14 @@ part of this exam). The `gh` reads are `run list` (the tool must pass a --limit 
 window), `run view <id> --json jobs`, and `issue list`. A test is named `<workflowName> / <job
 name>`. One FLAKE = one (workflow, head SHA, job name) where a run of the workflow on that SHA in
 the window has the job `failure` and a LATER run (createdAt) of the same workflow on the same SHA
-has the job `success`. Failures on two different SHAs are two failures, not a flake; success then
+has the job `success`. `gh run list` shows a re-run run once, with its latest attempt
+(`attempt: N`); the scan reads the earlier attempts with
+`run view <id> --attempt <k> --json jobs`: a job that failed in an earlier
+attempt of a run and passed in a later attempt of the SAME run is a flake, its runs are that run's
+id. The run listing is date-filtered (`run list --created ">=<since>"`). When the listing is full
+(as many runs as the --limit asked for) and its oldest run is still inside the window, runs may be
+missing: the scan makes no verdict (exit 4, a stderr line with the word `truncated`, no write).
+Failures on two different SHAs are two failures, not a flake; success then
 failure on one SHA is not a flake. A closed issue labelled `type:incident` and `flake`, closed in
 the window, whose body has a line `Test: <test name>` is one more flake of that test.
 
@@ -42,11 +50,14 @@ issue (number or null), quarantined (bool)}.
 
 Retro report. `retro report init --facts FILE` takes the scan result as the facts key `flaky`;
 section "4. Flaky tests" then lists every test of `tests` with its flake count and, where there
-is one, its issue as `#<n>`.
+is one, its issue as `#<n>`. The same result file can be given as `--flaky FILE` instead (the
+retro role passes the scan's `--json` file so). Without a scan section 4 says "Not yet automated".
+The retro role (plugin and OpenCode copy) runs `flaky scan` before `report init`.
 """
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -81,6 +92,7 @@ class Hist:
     def __init__(self) -> None:
         self.runs: list[dict[str, Any]] = []
         self.jobs: dict[str, list[dict[str, Any]]] = {}
+        self.attempt_jobs: dict[str, dict[str, list[dict[str, Any]]]] = {}
 
     def add(
         self, rid: int, wf: str, sha: str, branch: str, at: str, **job_conclusions: str
@@ -88,6 +100,21 @@ class Hist:
         concl = "failure" if "failure" in job_conclusions.values() else "success"
         self.runs.append(mk_run(rid, wf, sha, branch, concl, at))
         self.jobs[str(rid)] = [{"name": n, "conclusion": c} for n, c in job_conclusions.items()]
+
+    def rerun(
+        self, rid: int, wf: str, sha: str, branch: str, at: str, *attempts: dict[str, str]
+    ) -> None:
+        """One run, re-run: `gh run list` shows it once, with its LAST attempt only."""
+        last = attempts[-1]
+        concl = "failure" if "failure" in last.values() else "success"
+        run = mk_run(rid, wf, sha, branch, concl, at)
+        run["attempt"] = len(attempts)
+        self.runs.append(run)
+        self.jobs[str(rid)] = [{"name": n, "conclusion": c} for n, c in last.items()]
+        self.attempt_jobs[str(rid)] = {
+            str(i): [{"name": n, "conclusion": c} for n, c in a.items()]
+            for i, a in enumerate(attempts, 1)
+        }
 
     def pair(self, rid: int, wf: str, job: str, sha: str, branch: str, day: str) -> None:
         """Run `rid` fails the job, run `rid + 1` on the same SHA, later, passes it."""
@@ -132,7 +159,10 @@ class World:
         self.proc: subprocess.CompletedProcess[str] | None = None
 
     def set_repo(self, hist: Hist, issues: list[dict[str, Any]] | None = None) -> None:
-        repo = {"issues": issues or [], "runs": hist.runs, "jobs": hist.jobs}
+        repo = {
+            "issues": issues or [], "runs": hist.runs, "jobs": hist.jobs,
+            "attempt_jobs": hist.attempt_jobs,
+        }  # fmt: skip
         self.state_path.write_text(
             json.dumps({"calls": [], "next": 900, "repos": {REPO: repo}}), encoding="utf-8"
         )
@@ -481,11 +511,14 @@ SCAN_RESULT = {
 }  # fmt: skip
 
 
-def report_section_4(tmp_path: Path, facts: dict[str, Any]) -> str:
+def report_section_4(tmp_path: Path, facts: dict[str, Any], flaky_file: Path | None = None) -> str:
     w = World(tmp_path)
     f = tmp_path / "facts.json"
     f.write_text(json.dumps(facts), encoding="utf-8")
-    p = w.tool("retro", "report", "init", "--repo", REPO, "--date", TODAY, "--facts", str(f))
+    extra = ["--flaky", str(flaky_file)] if flaky_file else []
+    p = w.tool(
+        "retro", "report", "init", "--repo", REPO, "--date", TODAY, "--facts", str(f), *extra
+    )
     assert p.returncode == 0, p.stdout + p.stderr
     text = Path(p.stdout.strip().splitlines()[-1]).read_text("utf-8")
     head = "## 4. Flaky tests"
@@ -512,3 +545,240 @@ def test_report_section_4_with_a_clean_scan_lists_no_test(tmp_path: Path) -> Non
     sec = report_section_4(tmp_path, {"since": SINCE, "until": TODAY, "flaky": clean})
     assert sec.strip() != ""
     assert "CI / test" not in sec
+
+
+# --- round 2: re-run attempts, truncated window, retro role, incident dates ---
+
+
+def rerun_history() -> Hist:
+    h = Hist()
+    # run 301: attempt 1 failed `test`, attempt 2 passed it; `gh run list` shows attempt 2 only
+    h.rerun(301, "CI", "r1", "f/r", z("11-22"), {"test": "failure"}, {"test": "success"})
+    # run 303: the same on another SHA
+    h.rerun(303, "CI", "r2", "f/r", z("11-24"), {"test": "failure"}, {"test": "success"})
+    # run 305: failed twice: a failure, not a flake
+    h.rerun(305, "CI", "r3", "f/r", z("11-25"), {"lint": "failure"}, {"lint": "failure"})
+    # run 306: passed, then failed on the re-run: not a flake
+    h.rerun(306, "CI", "r4", "f/r", z("11-25"), {"docs": "success"}, {"docs": "failure"})
+    # run 307: the job failed in attempt 1 and 2 and passed in 3: one flake
+    h.rerun(
+        307, "CI", "r5", "f/r", z("11-26"),
+        {"unit": "failure"}, {"unit": "failure"}, {"unit": "success"},
+    )  # fmt: skip
+    return h
+
+
+def test_a_job_that_failed_in_an_earlier_attempt_and_passed_in_a_later_one_is_a_flake(
+    tmp_path: Path,
+) -> None:
+    w = World(tmp_path)
+    w.set_repo(rerun_history())
+    p = w.scan()
+    assert p.returncode == 0, p.stdout + p.stderr
+    t = w.by_test()["CI / test"]
+    assert t["flakes"] == 2
+    assert {301, 303} <= set(t["runs"])
+    # the earlier attempts are read with `run view`, per attempt
+    views = [c for c in w.calls() if c[:2] == ["run", "view"]]
+    assert any("--attempt" in c or "-a" in c for c in views), views
+
+
+def test_two_rerun_flakes_of_one_test_open_the_issue_with_the_runs(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    w.set_repo(rerun_history())
+    assert w.scan().returncode == 0
+    issue = created(w)["flaky: CI / test"]
+    assert "type:bug" in issue["labels"] and "priority:p2" in issue["labels"]
+    assert "301" in issue["body"] and "303" in issue["body"]
+    assert w.by_test()["CI / test"]["action"] == "opened"
+
+
+def test_a_failure_in_every_attempt_or_a_pass_then_a_failure_is_not_a_rerun_flake(
+    tmp_path: Path,
+) -> None:
+    w = World(tmp_path)
+    w.set_repo(rerun_history())
+    assert w.scan().returncode == 0
+    assert "CI / lint" not in w.by_test()
+    assert "CI / docs" not in w.by_test()
+
+
+def test_a_job_that_failed_twice_before_passing_on_the_third_attempt_is_one_flake(
+    tmp_path: Path,
+) -> None:
+    w = World(tmp_path)
+    w.set_repo(rerun_history())
+    assert w.scan().returncode == 0
+    assert w.by_test()["CI / unit"]["flakes"] == 1
+    assert "CI / unit" not in {t for t, v in w.by_test().items() if v["action"] != "none"}
+
+
+def filler(h: Hist, count: int, first_day: int = 22) -> None:
+    """`count` green runs, every one inside the window, each on its own SHA."""
+    for k in range(count):
+        at = f"2026-11-{first_day + k % 9:02d}T{(k // 9) % 24:02d}:{(k // 216) % 60:02d}:00Z"
+        h.add(1000 + k, "Docs", f"q{k}", "main", at, x="success")
+
+
+def test_a_full_run_listing_that_reaches_into_the_window_gives_no_verdict(tmp_path: Path) -> None:
+    h = small_history()  # the two flakes are the OLDEST runs of the window: 11-22 and 11-24
+    filler(h, 1200)  # 1200 newer runs: no run list limit of GitHub covers them
+    w = World(tmp_path)
+    w.set_repo(h)
+    p = w.scan()
+    assert p.returncode == 4, p.stdout + p.stderr
+    assert "truncated" in p.stderr.lower()
+    assert w.writes() == []
+    assert w.flaky_issues() == []
+
+
+def test_a_truncated_window_gives_no_verdict_in_a_dry_run_too(tmp_path: Path) -> None:
+    h = small_history()
+    filler(h, 1200)
+    w = World(tmp_path)
+    w.set_repo(h)
+    p = w.scan("--dry-run")
+    assert p.returncode == 4, p.stdout + p.stderr
+    assert "truncated" in p.stderr.lower()
+    assert "would open" not in p.stdout
+
+
+def test_a_full_run_listing_whose_oldest_run_is_before_the_window_is_complete(
+    tmp_path: Path,
+) -> None:
+    h = small_history()
+    for k in range(1100):  # old runs, all before the window
+        at = f"2026-11-{1 + k % 18:02d}T{(k // 18) % 24:02d}:{(k // 432) % 60:02d}:00Z"
+        h.add(5000 + k, "Docs", f"o{k}", "main", at, x="success")
+    w = World(tmp_path)
+    w.set_repo(h)
+    p = w.scan()
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert w.by_test()["CI / test"]["flakes"] == 2
+    assert "flaky: CI / test" in created(w)
+
+
+def test_the_run_listing_is_date_filtered_from_the_window_start(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    w.set_repo(small_history())
+    assert w.scan().returncode == 0
+    listings = [c for c in w.calls() if c[:2] == ["run", "list"]]
+    assert listings
+    for c in listings:
+        assert "--created" in c, c
+        assert SINCE in c[c.index("--created") + 1], c
+
+
+# --- the retro role runs the scan ---
+
+ROLE_FILES = (
+    ROOT / "plugin" / "agents" / "retro.md",
+    ROOT / "plugin" / "opencode" / ".opencode" / "agents" / "retro.md",
+)
+
+
+def scan_step(text: str) -> str:
+    """The command line that runs the scan and the lines after it up to the next numbered step."""
+    lines = text.splitlines()
+    start = next(i for i, ln in enumerate(lines) if "factory-tools flaky scan" in ln)
+    block = [lines[start]]
+    for ln in lines[start + 1 :]:
+        if not ln.strip() or re.match(r"\s*\d+[.)] ", ln):
+            break
+        block.append(ln)
+    return "\n".join(block)
+
+
+@pytest.mark.parametrize("role", ROLE_FILES, ids=["plugin", "opencode"])
+def test_the_retro_role_runs_the_flaky_scan_with_since_repo_and_json(role: Path) -> None:
+    text = role.read_text("utf-8")
+    assert "factory-tools flaky scan" in text, role
+    command = next(ln for ln in text.splitlines() if "factory-tools flaky scan" in ln)
+    for flag in ("--since", "--repo", "--json"):
+        assert flag in command, (flag, command)
+
+
+@pytest.mark.parametrize("role", ROLE_FILES, ids=["plugin", "opencode"])
+def test_the_retro_role_scans_before_it_writes_the_report_skeleton(role: Path) -> None:
+    text = role.read_text("utf-8")
+    scan_at = text.index("factory-tools flaky scan")
+    init_at = text.index("report init")
+    assert scan_at < init_at
+
+
+@pytest.mark.parametrize("role", ROLE_FILES, ids=["plugin", "opencode"])
+def test_the_retro_role_passes_the_dry_run_through_to_the_scan(role: Path) -> None:
+    step = scan_step(role.read_text("utf-8"))
+    assert "--dry-run" in step, step
+
+
+@pytest.mark.parametrize("role", ROLE_FILES, ids=["plugin", "opencode"])
+def test_the_retro_role_feeds_the_scan_result_to_the_report(role: Path) -> None:
+    text = role.read_text("utf-8")
+    init = next(ln for ln in text.splitlines() if "report init" in ln and "--facts" in ln)
+    assert "--flaky" in init, init
+
+
+def test_report_init_flaky_file_fills_section_4_with_the_scan_results(tmp_path: Path) -> None:
+    scan = tmp_path / "scan.json"
+    scan.write_text(json.dumps(SCAN_RESULT), encoding="utf-8")
+    sec = report_section_4(tmp_path / "w", {"since": SINCE, "until": TODAY}, scan)
+    for test in ("CI / test", "Deploy / smoke", "CI / lint"):
+        assert test in sec
+    assert "#901" in sec and "#902" in sec
+    assert "Not yet automated" not in sec
+
+
+def test_report_init_flaky_file_with_a_clean_scan_says_no_flaky_test(tmp_path: Path) -> None:
+    scan = tmp_path / "scan.json"
+    clean = {"repo": REPO, "since": SINCE, "until": TODAY, "tests": []}
+    scan.write_text(json.dumps(clean), encoding="utf-8")
+    sec = report_section_4(tmp_path / "w", {"since": SINCE, "until": TODAY}, scan)
+    assert sec.strip() != "" and "Not yet automated" not in sec
+
+
+def test_report_section_4_without_a_scan_is_not_yet_automated(tmp_path: Path) -> None:
+    sec = report_section_4(tmp_path, {"since": SINCE, "until": TODAY})
+    assert "Not yet automated" in sec
+
+
+def test_the_scan_result_file_feeds_report_init_end_to_end(tmp_path: Path) -> None:
+    w = World(tmp_path / "scan")
+    w.set_repo(small_history())
+    assert w.scan().returncode == 0
+    n = w.by_test()["CI / test"]["issue"]
+    sec = report_section_4(tmp_path / "report", {"since": SINCE, "until": TODAY}, w.result_path)
+    assert "CI / test" in sec and f"#{n}" in sec
+
+
+# --- the incident close date ---
+
+
+def test_an_incident_closed_before_the_window_is_not_a_flake(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    inc = incident(60, ["type:incident", "flake"], "CI / test", z("11-10"))
+    w.set_repo(one_flake_history(), [inc])
+    assert w.scan().returncode == 0
+    assert w.by_test()["CI / test"]["flakes"] == 1
+    assert w.flaky_issues() == []
+
+
+def test_an_incident_closed_after_the_window_is_not_a_flake(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    inc = incident(61, ["type:incident", "flake"], "CI / test", z("12-05"))
+    w.set_repo(one_flake_history(), [inc])
+    assert w.scan().returncode == 0
+    assert w.by_test()["CI / test"]["flakes"] == 1
+    assert w.flaky_issues() == []
+
+
+def test_an_incident_closed_on_the_first_or_last_day_of_the_window_counts(tmp_path: Path) -> None:
+    first = incident(62, ["type:incident", "flake"], "CI / test", z("11-20", "00:00"))
+    last = incident(63, ["type:incident", "flake"], "CI / lint", z("12-01", "23:59"))
+    h = one_flake_history()
+    h.pair(110, "CI", "lint", "l1", "f/l", "11-28")
+    w = World(tmp_path)
+    w.set_repo(h, [first, last])
+    assert w.scan().returncode == 0
+    assert w.by_test()["CI / test"]["flakes"] == 2
+    assert w.by_test()["CI / lint"]["flakes"] == 2

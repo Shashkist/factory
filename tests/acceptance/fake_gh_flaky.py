@@ -8,12 +8,19 @@ Run as: python fake_gh_flaky.py <gh args>, FAKE_GH_STATE pointing at a JSON stat
         "runs": [{"databaseId": 1, "workflowName": "CI", "headSha": "a", "headBranch": "main",
                   "event": "push", "status": "completed", "conclusion": "failure",
                   "createdAt": "...Z", "attempt": 1}],
-        "jobs": {"1": [{"name": "test", "conclusion": "failure"}]}}}}
+        "jobs": {"1": [{"name": "test", "conclusion": "failure"}]},
+        "attempt_jobs": {"1": {"1": [{"name": "test", "conclusion": "failure"}]}}}}}
+
+`jobs` holds the jobs of the LATEST attempt of a run; `attempt_jobs` (optional) holds the jobs of
+every attempt of a re-run run, by attempt number (a string), as GitHub keeps them.
 
 Reads (-R/--repo required): `issue list` (--state open by default, closed, all; --label repeatable,
 every label must be on the issue; --limit default 30), `run list` (newest first; --branch; --limit
-default 20, a smaller limit than the matches truncates as GitHub does), `run view ID --json jobs`
-({"jobs": [...]}), `issue view N`. --json, --jq and --search are ignored, every field is printed
+default 20, a smaller limit than the matches truncates as GitHub does; --created takes `>=D`, `>D`,
+`<=D`, `<D`, `A..B` or `D`, D a date or a datetime, applied to createdAt; a run is listed once,
+with its latest attempt only), `run view ID [--attempt N] --json jobs` ({"jobs": [...]}; no
+--attempt: the latest attempt), `issue view N`. --json, --jq and --search are ignored, every field
+is printed
 (`labels` as [{"name": ...}]). Writes that succeed: `issue create` (--title, --body or --body-file
 (`-` reads stdin), --label repeated; the issue is stored, its URL printed), `label create`,
 `issue comment|edit` (recorded only). Anything else fails. Every call is recorded in `calls`;
@@ -91,6 +98,34 @@ if name is None:
 assert name is not None
 repo = s["repos"][name]
 cmd = args[:2]
+FLAGS_WITH_VALUE = ("-R", "--repo", "--attempt", "-a", "--json", "--jq", "-q")
+
+
+def positional(rest: list[str]) -> list[str]:
+    out, skip = [], False
+    for a in rest:
+        if skip:
+            skip = False
+        elif a in FLAGS_WITH_VALUE:
+            skip = True
+        elif a.isdigit():
+            out.append(a)
+    return out
+
+
+def in_created(created: str, spec: str) -> bool:
+    def cut(v: str) -> str:
+        return created[: len(v)] if len(v) <= 10 else created
+
+    if ".." in spec:
+        lo, hi = spec.split("..", 1)
+        return cut(lo) >= lo and cut(hi) <= hi
+    for op in (">=", "<=", ">", "<"):
+        if spec.startswith(op):
+            v = spec[len(op) :]
+            c = cut(v)
+            return {">=": c >= v, "<=": c <= v, ">": c > v, "<": c < v}[op]
+    return cut(spec) == spec
 
 
 def public(rec: dict) -> dict:
@@ -120,13 +155,25 @@ elif cmd == ["run", "list"]:
     branch = values("--branch", "-b")
     limit = int((values("--limit", "-L") or ["20"])[-1])
     recs = [r for r in repo["runs"] if not branch or r["headBranch"] == branch[-1]]
+    for spec in values("--created"):
+        recs = [r for r in recs if in_created(r["createdAt"], spec)]
     recs.sort(key=lambda r: (r["createdAt"], r["databaseId"]), reverse=True)
     print(json.dumps(recs[:limit]))
 elif cmd == ["run", "view"]:
-    nums = [a for a in args[2:] if a.isdigit()]
+    nums = positional(args[2:])
     if not values("--json") or not nums:
         fail("run view needs an id and --json jobs", 2)
-    print(json.dumps({"jobs": repo.get("jobs", {}).get(nums[0], [])}))
+    rid = nums[0]
+    jobs = repo.get("jobs", {}).get(rid, [])
+    att = values("--attempt", "-a")
+    if att:
+        table = repo.get("attempt_jobs", {}).get(rid, {})
+        latest = next((r.get("attempt", 1) for r in repo["runs"] if str(r["databaseId"]) == rid), 1)
+        if att[-1] in table:
+            jobs = table[att[-1]]
+        elif att[-1] != str(latest):
+            fail("HTTP 404: no attempt " + att[-1] + " of run " + rid, 1)
+    print(json.dumps({"jobs": jobs}))
 elif cmd == ["issue", "create"]:
     body = (values("--body", "-b") or [""])[-1]
     files = values("--body-file", "-F")
