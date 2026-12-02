@@ -401,3 +401,118 @@ def test_c5_an_entry_whose_first_key_is_not_repo_is_refused_with_a_comment_by_di
     w.assert_refused(41)
     assert w.load()["prs"] == [] and w.heads(w.origin) == {"main"}
     assert git(w.work, "status", "--porcelain").strip() == ""
+
+
+# ---------------------------------------------------------------- an open PR is the factory's own only by its author
+# D88 amendment: an open list, disconnect or profile PR counts as the factory's own only when its title matches
+# AND its author login equals the account running the command (`gh api user`). The fake records the author of
+# every PR it creates (the api-user login, lf-bot) and returns `author` from `pr list --json`.
+
+def _set_author(w: W, repo: str, head: str, login: str) -> None:
+    def f(s):
+        for p in s["prs"]:
+            if p["repo"] == repo and p["head"] == head:
+                p["author"] = {"login": login}
+    w.update(f)
+
+
+def _finished_once(w: W, n: int) -> list[dict]:
+    assert w.cmd("connect", n).returncode == 0
+    both = w.load()["prs"]
+    assert len(both) == 2 and all(p["author"] == {"login": "lf-bot"} for p in both), "setup: the fake must record the author"
+    w.reopen(n)
+    return both
+
+
+def _taken_comment(w: W, n: int) -> None:
+    said = "\n".join(w.comments(n))
+    assert said.strip(), "no comment was posted"
+    assert re.search(r"taken|already exists|another account|not (?:ours|the factory)", said, re.I), said
+
+
+def test_c6_the_fake_records_the_account_that_created_a_pr_and_the_resume_cases_use_it(tmp_path):
+    w = W(tmp_path)
+    w.remote(NEW)
+    w.issue(50, "Shashkist", NEW)
+    assert w.cmd("connect", 50).returncode == 0
+    for p in w.load()["prs"]:
+        assert p["author"] == {"login": "lf-bot"}, p
+
+
+def test_c6_an_open_list_pr_with_the_factorys_title_by_another_account_is_not_the_factorys_own(tmp_path):
+    w = W(tmp_path)
+    w.remote(NEW)
+    w.issue(51, "Shashkist", NEW)
+    _finished_once(w, 51)
+    _set_author(w, LF, LIST_BRANCH, "someone-else")
+    before = w.load()["prs"]
+    tip = w.rev(w.origin, LIST_BRANCH)
+    p = w.cmd("connect", 51)
+    assert p.returncode == 0, p.stdout + p.stderr
+    s = w.load()
+    assert s["issues"]["51"]["state"] == "open" and not s["closes"].get("51"), "closed as connected on a stranger's PR"
+    assert s["prs"] == before, "a PR was opened or changed from the taken branch"
+    assert w.rev(w.origin, LIST_BRANCH) == tip, "the branch was rewritten"
+    _taken_comment(w, 51)
+
+
+def test_c6_an_open_profile_pr_with_the_factorys_title_by_another_account_is_not_the_factorys_own(tmp_path):
+    w = W(tmp_path)
+    bare = w.remote(NEW)
+    w.issue(52, "Shashkist", NEW)
+    _finished_once(w, 52)
+    _set_author(w, NEW, PROFILE_BRANCH, "someone-else")
+    before = w.load()["prs"]
+    tip = w.rev(bare, PROFILE_BRANCH)
+    p = w.cmd("connect", 52)
+    assert p.returncode == 0, p.stdout + p.stderr
+    s = w.load()
+    assert s["issues"]["52"]["state"] == "open" and not s["closes"].get("52"), "closed as connected on a stranger's PR"
+    assert s["prs"] == before, "a PR was opened or changed from the taken branch"
+    assert w.rev(bare, PROFILE_BRANCH) == tip, "the branch was rewritten"
+    _taken_comment(w, 52)
+
+
+def test_c6_an_open_list_pr_by_another_account_is_refused_on_the_first_pass_too(tmp_path):
+    w = W(tmp_path)
+    w.remote(NEW)
+    w.issue(53, "Shashkist", NEW)
+    url = "https://example.invalid/Shashkist/Learning_factory/pull/9"
+    w.update(lambda s: s["prs"].append({"repo": LF, "head": LIST_BRANCH, "base": "main", "title": f"connect {NEW}",
+                                        "body": "x", "url": url, "number": 9, "state": "open", "author": "someone-else"}))
+    p = w.cmd("connect", 53)
+    assert p.returncode == 0, p.stdout + p.stderr
+    s = w.load()
+    assert s["issues"]["53"]["state"] == "open" and len(s["prs"]) == 1, s["prs"]
+    assert not s["closes"].get("53"), "closed as connected on a stranger's PR"
+    _taken_comment(w, 53)
+
+
+def test_c6_a_pr_by_another_account_is_not_counted_when_the_author_login_differs_only_in_name(tmp_path):
+    w = W(tmp_path)
+    w.remote(NEW)
+    w.issue(54, "Shashkist", NEW)
+    _finished_once(w, 54)
+    _set_author(w, LF, LIST_BRANCH, "lf-bot-2")
+    before = w.load()["prs"]
+    assert w.cmd("connect", 54).returncode == 0
+    s = w.load()
+    assert s["issues"]["54"]["state"] == "open" and s["prs"] == before
+
+
+def test_c6_when_the_account_cannot_be_read_an_existing_pr_is_never_counted_as_own(tmp_path):
+    w = W(tmp_path)
+    w.remote(NEW)
+    w.issue(55, "Shashkist", NEW)
+    _finished_once(w, 55)
+    w.update(lambda s: s.update(api_user_fails=True))
+    before = w.load()["prs"]
+    p = w.cmd("connect", 55)
+    s = w.load()
+    assert s["issues"]["55"]["state"] == "open" and not s["closes"].get("55"), "closed as connected without knowing the account"
+    assert s["prs"] == before, "a PR was opened or changed"
+    assert "traceback" not in (p.stdout + p.stderr).lower()
+    w.update(lambda s: s.update(api_user_fails=False))
+    again = w.cmd("connect", 55)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert w.load()["issues"]["55"]["state"] == "closed", "the next pass, with the account known, did not finish the request"

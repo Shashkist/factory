@@ -9,7 +9,8 @@ Run as: python fake_gh_connect.py <gh args>, with FAKE_GH_STATE pointing at a JS
      "bares": {"<owner/name>": "<bare repository that pull requests and branches live in>"},
      "remotes": "<dir holding <owner>__<name>.git bare repositories>",
      "comments": {"<n>": [..]}, "closes": {"<n>": ["<closing comment>", ..]},
-     "prs": [{"repo", "head", "base", "title", "body", "url", "number", "state"}],
+     "prs": [{"repo", "head", "base", "title", "body", "url", "number", "state", "author"?}],
+     "api_user": "<login `gh api user` answers with, default lf-bot>", "api_user_fails": <bool, default false>,
      "labels": {"<repo>": [..]}, "calls": [[args], ..]}
 
 Supported (anything else exits 2 with "unsupported", so the command may use only these forms):
@@ -28,12 +29,16 @@ Supported (anything else exits 2 with "unsupported", so the command may use only
   a clone's origin names its repository the way a real one does).
 * `pr create -R <repo> --head <b> [--base <b>] --title <t> --body <t> | --body-file <f|->`: the head branch
   must exist in the bare repository of <repo> (else exit 1, as GitHub refuses); recorded as an open pull
-  request, prints https://example.invalid/<repo>/pull/<k>.
+  request whose author is the api-user login (see below), prints https://example.invalid/<repo>/pull/<k>.
 * `pr list [-R r] [--state open|closed|all] [--head <b>] [--search ..] --json <fields>`: a JSON list of the
-  recorded pull requests of that repository (number, title, body, headRefName, baseRefName, url, state).
+  recorded pull requests of that repository (number, title, body, headRefName, baseRefName, url, state,
+  author {"login"}, isCrossRepository false). A row seeded without "author" is authored by the api-user login;
+  a row may carry "author": "<login>" or {"login": "<login>"} (seeding with another account), and
+  "isCrossRepository": true.
 * `label create <name> -R <repo> [--force] [...]`: recorded under the repository; a label that already exists
   exits 1 with "already exists" unless --force is given (every --force is recorded under "forced").
-* `api user` and `auth status`: {"login": "lf-bot"}.
+* `api user` and `auth status`: {"login": <state "api_user", default "lf-bot">}; `api user --jq .login` prints the
+  bare login. With "api_user_fails": true, `api user` exits 1 with "HTTP 401" (and prints nothing).
 """
 # ruff: noqa: E501
 
@@ -61,6 +66,17 @@ def opt(name: str) -> str | None:
         if a.startswith(name + "="):
             return a.split("=", 1)[1]
     return None
+
+
+def me() -> str:
+    return s.get("api_user", "lf-bot")
+
+
+def author_of(p: dict) -> dict:
+    a = p.get("author")
+    if a is None:
+        return {"login": me()}
+    return a if isinstance(a, dict) else {"login": a}
 
 
 def text() -> str:
@@ -146,7 +162,8 @@ elif args[:2] == ["pr", "create"]:
     k = len(s["prs"]) + 1
     url = f"https://example.invalid/{repo}/pull/{k}"
     s["prs"].append({"repo": repo, "head": head, "base": opt("--base"), "title": opt("--title") or "",
-                     "body": text(), "url": url, "number": k, "state": "open"})
+                     "body": text(), "url": url, "number": k, "state": "open",
+                     "author": {"login": me()}})
     save()
     print(url)
 elif args[:2] == ["pr", "list"]:
@@ -158,7 +175,8 @@ elif args[:2] == ["pr", "list"]:
         if p["repo"] != repo or (want != "all" and p.get("state", "open") != want) or (head and p["head"] != head):
             continue
         row = {"number": p.get("number"), "title": p["title"], "body": p["body"], "headRefName": p["head"],
-               "baseRefName": p["base"], "url": p["url"], "state": p.get("state", "open").upper()}
+               "baseRefName": p["base"], "url": p["url"], "state": p.get("state", "open").upper(),
+               "author": author_of(p), "isCrossRepository": bool(p.get("isCrossRepository", False))}
         found.append({k: row[k] for k in fields if k in row})
     save()
     print(json.dumps(found))
@@ -176,7 +194,13 @@ elif args[:2] == ["label", "create"]:
     save()
 elif args[:2] == ["api", "user"] or args[:2] == ["auth", "status"]:
     save()
-    print(json.dumps({"login": "lf-bot"}))
+    if args[0] == "api" and s.get("api_user_fails"):
+        sys.stderr.write("gh: Bad credentials (HTTP 401)\n")
+        sys.exit(1)
+    if args[0] == "api" and (opt("--jq") or opt("-q")) == ".login":
+        print(me())
+    else:
+        print(json.dumps({"login": me()}))
 else:
     save()
     sys.stderr.write("fake gh: unsupported " + " ".join(args) + "\n")
