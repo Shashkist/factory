@@ -289,7 +289,7 @@ Connect or disconnect a repository from a request issue (the dashboard's Connect
 factory-tools repos connect 12 --repo Shashkist/factory
 ```
 
-The list pull request goes to this checkout's own `origin`. Only an open issue with the label `connect-repo` or `disconnect-repo` is handled, and only when its author is the owner or listed in `docs/factory/members.yaml`. Every handled outcome exits 0. The repository the requests live in must have both labels (`gh label create connect-repo -R <repo>`, the same for `disconnect-repo`): GitHub drops an unknown label from the dashboard's new-issue link, and an unlabelled request is never handled.
+The list pull request goes to this checkout's own `origin`. Only an open issue with the label `connect-repo` or `disconnect-repo` is handled, and only when its author is the owner or listed in `docs/factory/members.yaml`. Every handled outcome exits 0. The repository the requests live in must have both labels (`gh label create connect-repo -R <repo>`, the same for `disconnect-repo`): GitHub drops an unknown label from the dashboard's new-issue link, and members without triage rights lose it too. An unlabelled issue whose title starts with `Connect repository ` (or `Disconnect repository `, case-insensitive) is therefore handled like a labelled one. A re-run resumes a half-done connect: the factory's own open list or profile pull request, or a branch an earlier run pushed (its tip is the factory's commit), is reused, never duplicated; a branch someone else pushed is refused and left alone. A comment equal to the newest comment on the issue is not posted again.
 
 ### `factory-tools repos connect`
 
