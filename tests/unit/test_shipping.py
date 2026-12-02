@@ -285,3 +285,24 @@ def test_budget_bad_input_raises(start: str, now: str) -> None:
 def test_budget_non_finite_minutes_raise(bad: float) -> None:
     with pytest.raises(ValueError):
         shipping.budget(S, at(1), bad, 75, 110)
+
+
+def test_a_title_older_than_the_newest_ci_head_does_not_count() -> None:
+    a, b, c = "a" * 40, "b" * 40, "c" * 40
+
+    def long_gh(args: list[str]) -> str:
+        base, _, head = args[1].rpartition("/")[2].partition("...")
+        order = [a, b, c]
+        ahead = order.index(base) <= order.index(head)
+        return json.dumps({"status": "ahead" if ahead else "behind"})
+
+    ci = [run(3, c, created=3, updated=4), run(1, a, created=1, updated=20)]
+    stale = {**deploy(9, c, 21), "name": "Deploy " + b}  # b is asked, named, but CI had passed c
+    assert shipping.decide([stale], b, "main", long_gh, ci_runs=ci)[0] == "pending"
+    ok = {**deploy(9, c, 21), "name": "Deploy " + c}
+    assert shipping.decide([ok], b, "main", long_gh, ci_runs=ci)[0] == "green"
+
+
+def test_a_ci_run_created_after_the_deploy_does_not_make_it_stale() -> None:
+    ci = [run(9, "b", created=9, updated=9), run(3, "b", created=3, updated=4)]
+    assert shipping.decide([deploy(5, "b", 6)], "b", "main", gh, ci_runs=ci)[0] == "green"

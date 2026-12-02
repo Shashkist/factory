@@ -1077,3 +1077,5 @@ in force · factory · 2026-12-02 · revertible
 **Alternatives.** The literal OR of (a) or (b) alone, without D63's test: rejected, it makes the skipped stale Deploy 46320801834 (title names 6d9994c) green. Reading the Deploy job's steps: one more API call per run and a project-specific step name.
 **Revert.** Drop `_last_ci_is_newest` and `_names_commit` and their call in `decide` (`shipping.py`); D63 applies again.
 Decides: #180
+
+**Amendment 1 (review round 1).** Rule (b) holds only when the named commit is at or after the head of the newest CI run created before the Deploy (the run D63's test picked), not merely at or after the asked commit: a Deploy that skipped as stale for an older commit X it names does not count for X, because X is behind what CI had already passed. In (a) the fallback and the newest-created comparison consider only CI runs created before the Deploy.

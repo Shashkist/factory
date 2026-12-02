@@ -88,19 +88,23 @@ class _Memo:
 def _ci_before(
     ci_runs: Iterable[dict[str, Any]], created: datetime, sha: str, branch: str,
     repo: str | None, gh: Gh,
-) -> bool:
-    """D63: the newest CI run created before ``created`` is at ``sha`` or later and was green."""
+) -> str | None:
+    """D63: the newest CI run created before ``created`` is at ``sha`` or later and was green.
+
+    Returns that run's head, or None when the test fails.
+    """
     for run in ci_runs:
         if run.get("head_branch") != branch or run.get("event") in _PR_EVENTS:
             continue
         if not _ours(run, repo) or _parse(run["created_at"]) >= created:
             continue
         if run.get("status") != "completed" or run.get("conclusion") != "success":
-            return False
+            return None
         if _parse(run["updated_at"]) > created:
-            return False
-        return run["head_sha"] == sha or _compare(gh, sha, run["head_sha"]) in _AHEAD
-    return False
+            return None
+        head = str(run["head_sha"])
+        return head if head == sha or _compare(gh, sha, head) in _AHEAD else None
+    return None
 
 
 def _usable_ci(
@@ -128,22 +132,37 @@ def _last_ci_is_newest(
     if not done:
         return False
     last = max(done, key=lambda r: (_parse(r["updated_at"]), _parse(r["created_at"])))
-    same = [r for r in usable if r.get("head_sha") == deploy.get("head_sha")]
+    before = [r for r in usable if _parse(r["created_at"]) < created]
+    same = [r for r in before if r.get("head_sha") == deploy.get("head_sha")]
     if not same:  # no CI ran at the Deploy's head: the newest created before the Deploy stands in
-        same = [r for r in usable if _parse(r["created_at"]) < created]
+        same = before
     return max(same, key=lambda r: _parse(r["created_at"])) is last
 
 
 _TITLE = re.compile(r"Deploy ([0-9a-f]{40})")
 
 
-def _names_commit(run: dict[str, Any], sha: str, gh: Gh) -> bool:
-    """#180: the run title ``Deploy <full sha>`` names ``sha`` or a descendant of it."""
+def _names_commit(run: dict[str, Any], ci_head: str, gh: Gh) -> bool:
+    """#180: the run title ``Deploy <full sha>`` names ``ci_head`` or a descendant of it.
+
+    ``ci_head`` is the head of the newest CI run created before the Deploy, itself at or after
+    the asked commit: a title naming an older commit is a stale rerun's Deploy.
+    """
     match = _TITLE.fullmatch(str(run.get("name") or run.get("display_title") or "").strip())
     if not match:
         return False
     named = match.group(1)
-    return named == sha or _compare(gh, sha, named) in _AHEAD
+    return named == ci_head or _compare(gh, ci_head, named) in _AHEAD
+
+
+def _counts(
+    ci_runs: Iterable[dict[str, Any]], run: dict[str, Any], sha: str, branch: str,
+    repo: str | None, gh: Gh,
+) -> bool:
+    ci_head = _ci_before(ci_runs, _parse(run["created_at"]), sha, branch, repo, gh)
+    return ci_head is not None and (
+        _names_commit(run, ci_head, gh) or _last_ci_is_newest(ci_runs, run, branch, repo)
+    )
 
 
 def decide(
@@ -165,7 +184,8 @@ def decide(
     whose head repository is ``repo`` count. With ``ci_runs``, a ``workflow_run`` run counts only
     when the newest of them created before it was green at ``sha`` or later by its creation, and
     either the CI that completed last by then is the newest created for its head, or its title
-    is ``Deploy <full sha>`` naming ``sha`` or a descendant (#180: a stale rerun's Deploy).
+    is ``Deploy <full sha>`` naming that CI run's head or a descendant (#180: a stale
+    rerun's Deploy).
     """
     for run in runs:
         if run.get("head_branch") != branch or run.get("status") != "completed":
@@ -188,13 +208,7 @@ def decide(
         if (  # last: only a run that passed every stop rule above is worth a CI history lookup
             ci_runs is not None
             and run.get("event") == "workflow_run"
-            and not (
-                _ci_before(ci_runs, _parse(run["created_at"]), sha, branch, repo, gh)
-                and (
-                    _names_commit(run, sha, gh)
-                    or _last_ci_is_newest(ci_runs, run, branch, repo)
-                )
-            )
+            and not _counts(ci_runs, run, sha, branch, repo, gh)
         ):
             continue
         green = run["conclusion"] == "success"
