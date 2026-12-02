@@ -1028,3 +1028,18 @@ in force · factory · 2026-12-01 · revertible
 3. The exam's fake `gh` is made safe for concurrent calls (a lock around its state file) in an exam-only commit before the code; its answers do not change. No GraphQL: the call shapes stay those the fake serves.
 **Alternatives.** One GraphQL query per page for runs, check runs and timelines (about 25 calls; the fake would need a GraphQL server, a larger exam change for one criterion); jobs for runs on the default branch only (drops the slow PR jobs a retro wants to see); fetch every run's jobs and accept the rate limit (fails on a second run within the hour).
 **Revert.** Read jobs for every run again (drop the 50 bound and `slowest_jobs_runs`) and call `gh` sequentially; the lock in the fake can stay.
+
+## D89 · #214: a CI round is a CI run on a distinct head SHA whose commit is not exam-only
+in force · factory · 2026-12-02 · revertible
+
+**Context.** #214: the merge gate counts every commit that is not exam-only as a CI round, so a branch with decision, code and docs commits holds with "ci round 6" after one or two CI runs (#212, D80; factory PRs #229 and #230, pass lf-k3p9). The #214 exam (c466c7e) pins runs, not commits. The older #75 exam case `test_without_the_option_six_nested_commits_are_over_the_ci_round_limit` holds six nested-exam commits without `--exam-paths` and `test_all_nested_exam_commits_are_not_ci_rounds_with_the_option` lets them through with it; a pure run count cannot satisfy both.
+**Decision.** Keep every older exam as strict as it is:
+1. A CI round is a run of the PR's CI workflow (`ship.ci`, default `CI`) on a distinct head SHA of the PR's branch; re-runs of one SHA are one round; runs of other workflows or branches never count.
+2. A SHA whose commit is exam-only under the gate's exam globs (the default `tests/acceptance/**`, or `--exam-paths`) never counts, even when it has a run: an exam-first push is not a fix round. So the #75 cases keep their meaning: without the option the nested commits are code and their runs count; with it they are exam and do not.
+3. Commits without a run never count (decision-only commits pushed together with code).
+4. Rounds of a PR named in the body as "Replaces #n" are not counted; the review-round limit already follows rounds across PRs through D-entries.
+5. If the runs cannot be read, the gate holds with a reason naming the CI rounds.
+6. The message shape "ci round N is over the limit of 5" stays.
+Exam correction (exam-only commit, before any code): the shared fake's default for older exams gives every commit that is not exam-only under the root `tests/acceptance/**` rule one CI run (today it skips any path containing `tests/acceptance/`, which drops the nested commits' runs), so the #75 case without the option still sees six runs.
+**Alternatives.** Count runs only and rewrite the #75 case with explicit runs (loosens an older exam without a spec reason); keep counting commits but skip decision-only commits (the #212 shape still holds with 2 code commits plus docs commits).
+**Revert.** Count non-exam commits again in `_commit_reasons` and drop the run listing.
