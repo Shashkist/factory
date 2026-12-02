@@ -39,7 +39,7 @@ import yaml
 from helpers import ROOT, env
 
 PLUGIN = ROOT / "plugin"
-ROLES = ["exam-writer", "implementer", "researcher", "reviewer"]
+ROLES = ["exam-writer", "implementer", "researcher", "retro", "reviewer"]
 AGENTS = [*ROLES, "manager"]
 
 

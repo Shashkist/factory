@@ -1,6 +1,6 @@
 # The methodology
 
-The plugin in `plugin/` is the Factory's working method: one skill that runs a pass, and four role agents that do the work. It is project-neutral. Every project fact comes from two places: the project profile `.factory/factory.yaml` and the project's `CLAUDE.md`.
+The plugin in `plugin/` is the Factory's working method: one skill that runs a pass, and five role agents that do the work. It is project-neutral. Every project fact comes from two places: the project profile `.factory/factory.yaml` and the project's `CLAUDE.md`.
 
 At the start of a pass the manager skill runs `factory-tools methodology render`. It prints a "This project" section filled from the profile, with a documented default for every key it prints. `protected_paths` and `required_checks` print nothing when absent. Where the skill says "the limit", it means the number printed there.
 
@@ -59,6 +59,10 @@ Makes a user's repository factory-ready in one pull request: it runs `factory-to
 
 It writes `methodology`, `verify`, `exam` and `required_checks` into a new profile and reads none.
 
+## retro (skill)
+
+`/factory:retro` runs the retrospective of the repository that `factory-tools retro due` found due (spec section 20, [retro.md](retro.md)). It dispatches the `retro` role agent, checks the report with `factory-tools retro report check`, and commits the report and the ledger with the pass's state update. It reads the `retro` profile key only through `retro due`, and the project's CLAUDE.md for the rules the report must respect.
+
 ## exam-writer
 
 Writes the acceptance tests for one issue from the spec and the issue only, before any code exists. It checks observable behaviour, gives every acceptance criterion at least one test, and confirms the tests fail for the right reason before it commits. It lints each exam file and never weakens an existing exam.
@@ -93,6 +97,15 @@ Profile keys it reads:
 - `owner_files.decisions`, for the decisions file.
 
 CLAUDE.md sections it reads: every rule marked as never to be broken (isolation, shared infrastructure, secrets, personal data).
+
+## retro
+
+Runs one retrospective for one repository from recorded facts only: it collects the numbers (`factory-tools retro collect`), writes the report with the nine agenda items of spec section 20, updates the lessons ledger and opens at most 7 action issues labelled `from:retro`, each with a "verify by" metric. It never pushes to the default branch; the manager commits its files.
+
+Profile keys it reads:
+- `owner_files.decisions`, for the decisions file and the retros folder beside it.
+
+CLAUDE.md sections it reads: the guardrails and the privacy rules, so no secret, personal data or raw error text reaches a report or an issue.
 
 ## researcher
 

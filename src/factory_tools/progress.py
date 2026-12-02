@@ -55,10 +55,19 @@ ROLES = (
     "exam-writer",
     "implementer",
     "reviewer",
+    "retro",
     "scribe",
     "runner",
 )
-WORKER_ROLES = ("manager", "researcher", "exam-writer", "implementer", "reviewer", "scribe")
+WORKER_ROLES = (
+    "manager",
+    "researcher",
+    "exam-writer",
+    "implementer",
+    "reviewer",
+    "retro",
+    "scribe",
+)
 TOOL_CATEGORIES = {
     "Bash": "Bash",
     "PowerShell": "Bash",

@@ -421,6 +421,36 @@ Run in the checkout. `--since last` is the date of the newest `status: complete`
 
 Exit codes: 0 facts written, 2 usage error (bad date, missing `--since`), 4 no verdict (gh failed, the profile is invalid, or `--since last` finds no complete report and no README start date; reason on stderr, nothing written).
 
+### `factory-tools retro report`
+
+The retro report (spec section 20, Agenda and Outputs). The retro role writes the prose; these commands hold the structure.
+
+#### `factory-tools retro report init`
+
+```
+factory-tools retro report init --repo OWNER/NAME --date YYYY-MM-DD --facts retro-facts.json [--profile PATH] [--dry-run]
+```
+
+`init` writes the skeleton to `<retros folder>/<date>.md` (`-2`, `-3` when one exists for that day) and prints its path. Header: `status: unfinished`. Then the nine agenda headings (`## 1. Previous retro actions` to `## 9. Improvements to the factory itself`); under item 1 one list line per action of `previous_retro.actions` with `#<issue>`, the metric, its current value, `target: <metric> <op> <value>` and `working`, `not working` or `unknown`. Item 1 says `target:`, never `Verify by:`, so the next `retro collect` does not read these lines again as new actions. Items 3 to 8 say "Not yet automated" until their checks exist. `--dry-run` prints the report and writes nothing. Exit 2 for an unreadable or invalid `--facts`, a bad `--date` or no `--repo`.
+
+#### `factory-tools retro report check`
+
+```
+factory-tools retro report check FILE
+```
+
+`check` exits 0 for a valid report: a `status: complete` or `status: unfinished` line in the first 15 lines, the nine headings in order (any heading level, the text after the number compared case-insensitively), and a link in every list item under heading 2 (`#<n>`, an `http(s)://` URL, `D<n>` or `L<n>`). Exit 1 with every problem on stderr, 2 when the file cannot be read.
+
+### `factory-tools retro actions`
+
+Opens the action issues of a retro (at most 7) and records them in the report.
+
+```
+factory-tools retro actions --repo OWNER/NAME --candidates FILE --report FILE [--dry-run]
+```
+
+`FILE` is a JSON list of `{"title", "priority" (p0|p1|p2), "verify_by" ("<metric> <op> <value>"), "body", "repo"}`; `repo` defaults to `--repo`, a methodology fix names `Shashkist/factory`. Candidates are ranked by priority, ties in file order. A candidate whose exact title is an open `from:retro` issue of its repository (read with `gh issue list --label from:retro --limit 1000`), or an earlier candidate of the same file, is skipped. Of the rest the first 7 are opened with `gh issue create -R <repo> --label from:retro --label priority:<p>`, the body ending in `Verify by: <metric> <op> <value>`; each prints `opened <repo>#<n> <title>`. Before the first create in a repository the label is created with `gh label create from:retro --color 5319e7 --description ...` (no `--force`: an existing label keeps its color); a failure there (the label exists, or no triage access) is only a warning on stderr. The opened issues are listed under an `## Actions` heading after item 9 of the report (one line each: `#<n> (<priority>) Verify by: ...`, so the next `retro collect` finds them; a later run adds to the same heading). An issue of another repository is written `<owner>/<name>#<n>` and `retro collect` does not read it back (D86 amendment 1); the own repository is compared case-insensitively. Candidates over the 7, and a candidate whose `gh issue create` fails, go under a last `## Watched` heading; after a failed create the later candidates are still opened and the command exits 1 (issues may have been opened: read the `opened` lines). The ledger is not touched. Exit 2, nothing posted or written, when a candidate has no valid `verify_by` or priority, a file is unreadable or the duplicate listing fails. `--dry-run` makes no `gh` write and writes no file; it prints `would open <repo> <title>`.
+
 ## `factory-tools runner`
 
 One headless manager pass, started by the operating system's scheduler.

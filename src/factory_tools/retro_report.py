@@ -1,0 +1,330 @@
+"""``factory-tools retro report init|check`` and ``retro actions`` (spec section 20, Outputs).
+
+The deterministic part of a retrospective: the report skeleton with the nine agenda headings, the
+check of a finished report, and the action issues (at most 7, the rest as a Watched list).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from factory_tools import profile as profile_mod
+from factory_tools import retro
+
+TITLES = (
+    "Previous retro actions",
+    "What went wrong",
+    "Architecture drift",
+    "Flaky tests",
+    "Error triage",
+    "Security review",
+    "Tech debt",
+    "Docs and design drift",
+    "Improvements to the factory itself",
+)
+MAX_ACTIONS = 7
+FACTORY_REPO = "Shashkist/factory"
+LABEL = "from:retro"
+LABEL_COLOR = "5319e7"
+LABEL_DESCRIPTION = "Action opened by a retro"
+RANK = {"p0": 0, "p1": 1, "p2": 2}
+_HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*$")
+_AGENDA = re.compile(r"^(\d)\.\s+(.*)$")
+_WATCHED = re.compile(r"^#{1,6}\s+Watched\s*$", re.M)
+_ACTIONS = re.compile(r"^#{1,6}\s+Actions\s*$", re.M)
+_ITEM = re.compile(r"^(?:[-*]|\d+\.)\s+")
+_LINK = re.compile(r"#\d+|https?://\S+|\bD\d+\b|\bL\d+\b")
+_VERIFY = re.compile(r"\s*(\w+(?:\.\w+)*)\s*(<=|>=|==|!=|<|>)\s*(-?\d+(?:\.\d+)?)\s*")
+_ISSUE_URL = re.compile(r"/issues/(\d+)")
+_BODY = {
+    2: "_Write each item with its evidence, root cause and a link._",
+    9: "_Write the improvements to the factory itself, each with a link._",
+}
+
+
+def _usage(msg: str) -> int:
+    print(msg, file=sys.stderr)
+    return 2
+
+
+def _folder(profile: str) -> Path:
+    prof, root, _ = retro.load_context(profile)
+    owned = prof.owner_files if prof else profile_mod.OwnerFiles()
+    return root / Path(owned.decisions).parent / "retros"
+
+
+def _previous_lines(facts: dict[str, Any]) -> list[str]:
+    acts = (facts.get("previous_retro") or {}).get("actions") or []
+    if not acts:
+        return ["No actions from the previous retro."]
+    lines = []
+    for a in acts:
+        v = a.get("verify_by") or {}
+        met = v.get("met")
+        verdict = "unknown" if met is None else "working" if met else "not working"
+        lines.append(
+            f"- #{a.get('issue')} {v.get('metric')} now {v.get('current')} "
+            f"(target: {v.get('metric')} {v.get('op')} {v.get('value')}), "
+            f"{a.get('state')}: {verdict}"
+        )
+    return lines
+
+
+def render(repo: str, day: date, facts: dict[str, Any]) -> str:
+    out = [
+        f"# Retro {day.isoformat()}", "", "status: unfinished", f"repo: {repo}",
+        f"period: {facts.get('since')} to {facts.get('until')}", "",
+    ]  # fmt: skip
+    for i, title in enumerate(TITLES, 1):
+        body = _previous_lines(facts) if i == 1 else [_BODY.get(i, "Not yet automated.")]
+        out += [f"## {i}. {title}", "", *body, ""]
+    return "\n".join(out)
+
+
+def run_init(args: Any) -> int:
+    try:
+        facts = json.loads(Path(args.facts).read_text(encoding="utf-8"))
+        if not isinstance(facts, dict):
+            raise ValueError("not a JSON object")
+    except (OSError, ValueError) as exc:
+        return _usage(f"retro report init: cannot use --facts {args.facts}: {exc}")
+    text = render(args.repo, args.date, facts)
+    if args.dry_run:
+        print(text)
+        return 0
+    folder = _folder(args.profile)
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{args.date.isoformat()}.md"
+    n = 1
+    while path.exists():
+        n += 1
+        path = folder / f"{args.date.isoformat()}-{n}.md"
+    path.write_text(text, encoding="utf-8", newline="\n")
+    print(path)
+    return 0
+
+
+def _unlinked(lines: list[str]) -> list[str]:
+    """The list items of ``lines`` (with their indented continuation) that hold no link."""
+    items: list[list[str]] = []
+    cur: list[str] | None = None
+    for ln in lines:
+        if _ITEM.match(ln):
+            cur = [ln]
+            items.append(cur)
+        elif ln.strip() and ln[0].isspace() and cur is not None:
+            cur.append(ln)
+        elif ln.strip():
+            cur = None
+    texts = [" ".join(s.strip() for s in it) for it in items]
+    return [t for t in texts if not _LINK.search(t)]
+
+
+def problems(text: str) -> list[str]:
+    lines = text.splitlines()
+    found: list[tuple[int, int, str]] = []  # (line index, number, title)
+    for i, ln in enumerate(lines):
+        m = _HEADING.match(ln)
+        a = _AGENDA.match(m.group(1)) if m else None
+        if a:
+            found.append((i, int(a.group(1)), a.group(2).strip().lower()))
+    out = []
+    if retro.status_of(lines) not in ("complete", "unfinished"):
+        out.append("no `status: complete` or `status: unfinished` line in the first 15 lines")
+    at: list[int] = []
+    for n, title in enumerate(TITLES, 1):
+        hit = next((f for f in found if f[1] == n and f[2] == title.lower()), None)
+        if hit:
+            at.append(hit[0])
+        else:
+            out.append(f"missing heading: {n}. {title}")
+    if len(at) == len(TITLES):
+        if at != sorted(at):
+            out.append("the nine agenda headings are out of order")
+        else:
+            for t in _unlinked(lines[at[1] + 1 : at[2]]):
+                out.append(f"item under heading 2 has no link (#n, URL, D<n> or L<n>): {t}")
+    return out
+
+
+def run_check(args: Any) -> int:
+    try:
+        text = Path(args.file).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return _usage(f"retro report check: cannot read {args.file}: {exc}")
+    found = problems(text)
+    for p in found:
+        print(p, file=sys.stderr)
+    return 1 if found else 0
+
+
+# ------------------------------------------------------------------------------ actions
+
+
+def _gh(*args: str, stdin: str | None = None) -> str:
+    r = subprocess.run(
+        ["gh", *args], input=stdin, capture_output=True, text=True, encoding="utf-8",
+        errors="replace",
+    )  # fmt: skip
+    if r.returncode != 0:
+        raise RuntimeError(f"gh {' '.join(args[:2])} failed: {(r.stderr or '').strip()}")
+    return r.stdout
+
+
+def parse_candidates(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
+    """The candidates ranked (p0 first, ties in file order), and the problems found."""
+    if not isinstance(raw, list):
+        return [], ["the candidates file is not a JSON list"]
+    bad, good = [], []
+    for i, c in enumerate(raw):
+        title = str(c.get("title", "")).strip() if isinstance(c, dict) else ""
+        name = title or f"candidate {i + 1}"
+        if not title:
+            bad.append(f"{name}: no title")
+        elif c.get("priority") not in RANK:
+            bad.append(f"{name}: priority is not p0, p1 or p2")
+        elif not isinstance(c.get("verify_by"), str) or not _VERIFY.fullmatch(c["verify_by"]):
+            bad.append(f"{name}: verify_by is not '<metric> <op> <value>'")
+        else:
+            good.append(c)
+    return sorted(good, key=lambda c: RANK[c["priority"]]), bad
+
+
+def _with_actions(text: str, opened: list[str], watched: list[str]) -> str:
+    """``text`` with the opened actions after item 9 and the Watched list as the last heading."""
+    m = _WATCHED.search(text)
+    head, tail = (text[: m.start()], text[m.start() :]) if m else (text, "")
+    if opened:
+        if _ACTIONS.search(head):
+            head = head.rstrip("\n") + "\n" + "\n".join(opened) + "\n\n"
+        else:
+            head = head.rstrip("\n") + "\n\n## Actions\n\n" + "\n".join(opened) + "\n\n"
+    if watched:
+        tail = tail.rstrip("\n") + "\n" if tail else "## Watched\n\n"
+        tail += "\n".join(watched) + "\n"
+    return head + tail
+
+
+def _section(text: str, heading: re.Pattern[str]) -> list[str]:
+    m = heading.search(text)
+    if not m:
+        return []
+    rest = text[m.end() :]
+    nxt = re.search(r"^#{1,6}\s", rest, re.M)
+    return (rest[: nxt.start()] if nxt else rest).splitlines()
+
+
+def _listed_actions(text: str) -> int:
+    """How many action items the report already lists under its Actions heading."""
+    return sum(1 for ln in _section(text, _ACTIONS) if _ITEM.match(ln))
+
+
+def _watched_titles(text: str) -> set[str]:
+    titles = set()
+    for ln in _section(text, _WATCHED):
+        m = re.match(r"^[-*]\s+(.*?) \(p\d", ln)
+        if m:
+            titles.add(m.group(1))
+    return titles
+
+
+def run_actions(args: Any) -> int:
+    try:
+        raw = json.loads(Path(args.candidates).read_text(encoding="utf-8"))
+        report = Path(args.report)
+        text = report.read_text(encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        return _usage(f"retro actions: cannot read the input: {exc}")
+    ranked, bad = parse_candidates(raw)
+    if bad:
+        return _usage("retro actions: nothing posted. " + "; ".join(bad))
+    known: dict[str, set[str]] = {}
+    todo = []
+    already = _listed_actions(text)
+    watched_before = _watched_titles(text)
+    try:
+        for c in ranked:
+            repo = c.get("repo") or args.repo
+            if repo.lower() not in (args.repo.lower(), FACTORY_REPO.lower()):
+                print(f"retro actions: refused {repo}: not the reviewed repo", file=sys.stderr)
+                continue
+            if c["title"] in watched_before:
+                continue
+            if repo not in known:
+                out = _gh(
+                    "issue", "list", "-R", repo, "--label", LABEL, "--limit", "1000",
+                    "--json", "number,title",
+                )  # fmt: skip
+                known[repo] = {str(i.get("title")) for i in json.loads(out or "[]")}
+            if c["title"] not in known[repo]:
+                known[repo].add(c["title"])
+                todo.append((repo, c))
+    except (RuntimeError, ValueError) as exc:
+        return _usage(f"retro actions: {exc}")
+    opened, watched = [], []
+    room = max(MAX_ACTIONS - already, 0)
+    for repo, c in todo[room:]:
+        watched.append(f"- {c['title']} ({c['priority']}, {repo}; {c['verify_by'].strip()})")
+    code = 0
+    labelled: set[str] = set()
+    for repo, c in todo[:room]:
+        if args.dry_run:
+            print(f"would open {repo} {c['title']}")
+            continue
+        verify = " ".join(c["verify_by"].split())
+        body = f"{c.get('body') or ''}\n\nVerify by: {verify}\n".lstrip("\n")
+        if repo not in labelled:
+            labelled.add(repo)
+            try:
+                _gh(
+                    "label", "create", LABEL, "-R", repo, "--color", LABEL_COLOR,
+                    "--description", LABEL_DESCRIPTION,
+                )  # fmt: skip
+            except RuntimeError as exc:
+                if "already exists" not in str(exc):
+                    print(f"retro actions: warning: {exc}", file=sys.stderr)
+        try:
+            url = _gh(
+                "issue", "create", "-R", repo, "--title", c["title"], "--label", LABEL,
+                "--label", f"priority:{c['priority']}", "--body-file", "-", stdin=body,
+            )  # fmt: skip
+        except RuntimeError as exc:
+            print(f"retro actions: {exc}", file=sys.stderr)
+            code = 1
+            watched.append(f"- {c['title']} ({c['priority']}, {repo}; {verify})")
+            continue
+        m = _ISSUE_URL.search(url)
+        ref = f"{repo}#{m.group(1)}" if m else repo
+        print(f"opened {ref} {c['title']}")
+        mine = "" if repo.lower() == args.repo.lower() else repo
+        opened.append(f"- {mine}#{m.group(1) if m else '?'} ({c['priority']}) Verify by: {verify}")
+    if not args.dry_run and (opened or watched):
+        report.write_text(_with_actions(text, opened, watched), encoding="utf-8", newline="\n")
+    return code
+
+
+def add_parsers(cmds: Any) -> None:
+    r = cmds.add_parser("report", help="the retro report: init a skeleton, check a finished one")
+    sub = r.add_subparsers(dest="report_command", required=True)
+    i = sub.add_parser("init", help="write the report skeleton with the nine agenda headings")
+    i.add_argument("--repo", required=True, help="owner/name")
+    i.add_argument("--date", type=retro._iso_date, required=True, help="YYYY-MM-DD")
+    i.add_argument("--facts", required=True, help="retro-facts.json of `retro collect`")
+    i.add_argument("--profile", default=profile_mod.DEFAULT_PATH)
+    i.add_argument("--dry-run", action="store_true", help="print the report, write nothing")
+    i.set_defaults(func=run_init)
+    c = sub.add_parser("check", help="exit 0 when the report is valid, 1 when not")
+    c.add_argument("file")
+    c.set_defaults(func=run_check)
+    a = cmds.add_parser("actions", help="open the action issues (at most 7), list the rest")
+    a.add_argument("--repo", required=True, help="owner/name, the default repository")
+    a.add_argument("--candidates", required=True, help="JSON list of candidate actions")
+    a.add_argument("--report", required=True, help="the report the actions are recorded in")
+    a.add_argument("--dry-run", action="store_true", help="post and write nothing")
+    a.set_defaults(func=run_actions)

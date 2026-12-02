@@ -37,16 +37,20 @@ def _reports(folder: Path) -> list[tuple[date, int, Path]]:
     return sorted(out)
 
 
-def _status(path: Path) -> str | None:
-    try:
-        head = path.read_text(encoding="utf-8").splitlines()[:15]
-    except (OSError, UnicodeDecodeError):
-        return None
-    for line in head:
+def status_of(lines: list[str]) -> str | None:
+    """The ``status:`` word in the first 15 lines of a report, lower case."""
+    for line in lines[:15]:
         m = re.match(r"\s*status:\s*(\w+)", line)
         if m:
             return m.group(1).lower()
     return None
+
+
+def _status(path: Path) -> str | None:
+    try:
+        return status_of(path.read_text(encoding="utf-8").splitlines())
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def _closed_dates(repo: str, since: date) -> list[date]:
@@ -155,3 +159,6 @@ def add_commands(groups: Any) -> None:
     from factory_tools import retro_collect  # imports this module
 
     retro_collect.add_parser(cmds)
+    from factory_tools import retro_report
+
+    retro_report.add_parsers(cmds)

@@ -1176,3 +1176,30 @@ in force · factory · 2026-12-02 · revertible
 4. The skill's ship step says what to do when a reviewed PR conflicts after another merge: rebase (never merge main in), wait for green CI, a fresh reviewer verifies the rebase and the manager posts its verdict with the marker; or re-sequence to a new PR (D56) when the conflict changes the PR's own code.
 **Alternatives.** Compare patch-ids or a range-diff in the gate (needs a local clone of both heads; the gate is API-only); only document re-sequencing to a new PR (D56; costs a full fresh review and a new PR each time).
 **Revert.** Drop the marker from `VERDICT` and the exemption in `_review_reasons`; correct the #154 exam cases; the skill's ship step points to D56 again.
+
+## D86 · #170: the retro role is a fifth plugin agent; its tool contract and the older exams it extends
+in force · factory · 2026-12-02 · revertible
+
+**Context.** #170 adds `/factory:retro` and a role agent `retro` (`plugin/agents/retro.md`, exported to OpenCode through #140's single source). Older exams pinned exactly four role agents (#27 `test_plugin_has_exactly_the_four_role_agents`, #28 `test_the_four_agents_still_validate`, the `ROLES` lists of the #140 and #193 export exams). The issue text says leftover actions become "watched ledger entries"; spec section 20 and D68 item 5 say a "Watched" list inside the report, not the ledger.
+**Decision.**
+1. The deterministic part of the retro is `factory-tools retro report init|check` and `factory-tools retro actions` as pinned in the docstring of `tests/acceptance/test_issue_170_retro_role.py` (report with the nine agenda headings of section 20 in order; "went wrong" items carry a link; at most 7 `from:retro` issues each with a `Verify by:` line; the rest under a final `Watched` heading of the report; `--dry-run` writes and posts nothing). The prose is written by the `retro` agent.
+2. Leftover actions go to the report's `Watched` list, not the ledger (spec section 20 and D68 item 5 win over the issue wording); the exam asserts no ledger write.
+3. Older exams are extended exam-first (in #230 and #277, exam before any code), not loosened: every exact four-role set becomes the exact five-role set (`exam-writer`, `implementer`, `researcher`, `retro`, `reviewer`); per-role checks that enumerate roles (frontmatter, CLAUDE.md read, profile file, progress call, verbatim export, the OpenCode permission cases including "push to main denied") now cover `retro` too. Cases about properties only the build roles have (reviewer/researcher tool lists, implementer/exam-writer edit permission) stay limited to them. No case was loosened.
+4. The `retro` agent never pushes to the default branch: it writes the report and ledger files; the manager running `/factory:retro` commits them with the pass's state update. So the strict "push to main denied" case holds for it.
+5. The manager skill drops D82's guard "If the retro skill is not installed, note it and claim as usual" now that the skill ships.
+**Alternatives.** "At least these four" agent checks (weakens #27); ledger entries for leftovers (contradicts D68 item 5); letting `retro` push its report to main (needs a permission exemption in the export exams).
+**Revert.** Remove `plugin/agents/retro.md`, `plugin/skills/retro/`, the `retro report`/`retro actions` subcommands and their OpenCode export; restore the four-role sets in the #27, #28, #140 and #193 exams in an exam-only commit; restore D82's guard line.
+
+**Amendment 1 (review round 1 of #230).** Two additions to D86 were decided and are recorded here. (a) The report lists each opened action as a line under its own `## Actions` heading after item 9 (`- #n (p) Verify by: ...`, or `- owner/name#n ...` for another repository), so the next retro can read it back; `retro collect` takes only a bare `#n` as an action, so a line of another repository is skipped (the simpler of skipping or resolving it there), and item 1 of the report no longer writes `Verify by:` (it says `target:`), so old actions are not re-read for ever. (b) `retro actions` creates the `from:retro` label without `--force`, with a fixed colour and description; a failed label create is a warning only, and a candidate whose issue create fails is listed under `Watched` while the later candidates are still opened (exit 1). The duplicate check lists up to 1000 issues, and two candidates with the same title open one issue.
+
+**Amendment 1 (#277 round 1).** The `retro` role is a progress role (`ROLES`, `WORKER_ROLES`, the hook mapping and the dashboard plan crew), so its `progress add` calls and subagent events are kept. `retro actions` counts the action items already under `## Actions` and opens at most 7 minus that count, so a resumed run keeps the cap of one retro; a candidate already under `## Watched` is not reopened. A candidate whose `repo` is neither the reviewed repository nor `Shashkist/factory` is refused (a stderr line, not opened).
+
+## D96 · #277 (#170) rebased onto #278 after its last-round APPROVE: round 3 re-approves the rebase (D95)
+in force · factory · 2026-12-02 · revertible
+
+Decides: #277 round 3
+
+**Context.** #277 was approved in review round 2 (the last) at 3bd1a74. #278 (#154, D95) merged first and appended D95 at the end of this file, so #277 conflicted there.
+**Decision.** Rebase #277 onto main (cherry-pick, never merge main in); the only conflict is the end of this file (D86 now follows D95). `git range-diff fdcc9d6..3bd1a74 origin/main..HEAD`: 12 of 13 commits identical, the D86 commit differs only in its context lines. This entry's commit is the only addition. A fresh reviewer verifies the rebase; the manager posts its verdict as `Review round 3: APPROVE|CHANGES at <new head> (rebase of 3bd1a74...)`, the first use of D95.
+**Alternatives.** Re-sequence to a new PR for a full fresh review (D56); costs a third full review of the same code.
+**Revert.** Close #277 and re-sequence to a new PR.

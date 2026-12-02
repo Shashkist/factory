@@ -582,7 +582,7 @@ function laneDetail(l, st) {
     ul.appendChild(li);
   });
   box.appendChild(ul);
-  var roles = { plan: ["manager", "researcher", "planner"], exam: ["exam-writer"], build: ["implementer"],
+  var roles = { plan: ["manager", "researcher", "planner", "retro"], exam: ["exam-writer"], build: ["implementer"],
     check: ["reviewer", "implementer"], ship: ["manager"] }[st] || [];
   var who = l.crew.filter(function (n) { return roles.indexOf(S(n.type)) >= 0; });
   if (who.length) {

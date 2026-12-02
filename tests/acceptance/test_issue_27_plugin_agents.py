@@ -1,4 +1,4 @@
-"""Issue #27: methodology plugin, slice 1 (plugin manifest and the four role agents).
+"""Issue #27: methodology plugin, slice 1 (plugin manifest and the role agents; five since #170).
 
 Profile keys each agent must name (in backticks, e.g. `exam`), real keys of the profile loader:
   exam-writer: exam, planning
@@ -17,7 +17,8 @@ from helpers import ROOT
 
 PLUGIN = ROOT / "plugin"
 MANIFEST = PLUGIN / ".claude-plugin" / "plugin.json"
-AGENTS = ["exam-writer", "implementer", "reviewer", "researcher"]
+# #170: retro is the fifth role
+AGENTS = ["exam-writer", "implementer", "reviewer", "researcher", "retro"]
 FORBIDDEN = [
     "labs.shashkist.com",
     "207.154.193.238",
@@ -84,7 +85,7 @@ def test_agent_frontmatter_has_name_description_and_tools(name: str) -> None:
             assert value.strip(), f"{name}.md frontmatter {key} is blank"
 
 
-def test_plugin_has_exactly_the_four_role_agents() -> None:
+def test_plugin_has_exactly_the_five_role_agents() -> None:
     assert PLUGIN.is_dir(), "plugin/ directory does not exist"
     found = sorted(p.stem for p in (PLUGIN / "agents").glob("*.md"))
     assert found == sorted(AGENTS)
