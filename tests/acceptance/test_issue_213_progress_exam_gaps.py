@@ -26,6 +26,8 @@ from pathlib import Path
 import pytest
 from helpers import env
 
+from factory_tools.progress import content_hash
+
 ALLOWED = "https://github.com/Shashkist/factory/pull/7"
 LEAK = "leakmark"
 
@@ -49,6 +51,7 @@ def add(tmp_path: Path, *, title: str = "T", agent: str = "impl-7", substep: str
     r = cli(tmp_path, "add", "--issue", str(issue), "--title", title, "--agent", agent, "--role", "implementer",
             "--station", "build", "--substep", substep, "--status", status, "--detail-file", "-", e=e, stdin=detail)
     assert r.returncode == 0, r.stderr
+    assert "factory_progress:" not in r.stderr, r.stderr  # main() always exits 0: an error shows only here
 
 
 def render(tmp_path: Path, e: dict[str, str] | None = None) -> tuple[dict, str]:
@@ -79,7 +82,7 @@ def test_uppercase_scheme_url_is_redacted(tmp_path):
 
 
 def test_mixed_case_scheme_url_is_redacted(tmp_path):
-    _assert_redacted_everywhere(tmp_path, "Https://github.com/someone/else/pull/1/" + LEAK)
+    _assert_redacted_everywhere(tmp_path, "Https://evil.example/x/" + LEAK)
 
 
 def test_encoded_backslash_lower_case_url_is_redacted(tmp_path):
@@ -132,7 +135,10 @@ def stand_in_ssh(tmp_path: Path) -> tuple[dict[str, str], Path]:
 
 
 def publish(tmp_path: Path, e: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    return cli(tmp_path, "publish", "--key", str(tmp_path / "key"), "--host", "nobody@127.0.0.1", "--force", e=e)
+    r = cli(tmp_path, "publish", "--key", str(tmp_path / "key"), "--host", "nobody@127.0.0.1", "--force", e=e)
+    assert r.returncode == 0, r.stderr
+    assert "factory_progress:" not in r.stderr, r.stderr
+    return r
 
 
 def recorded_hash(tmp_path: Path) -> str:
@@ -151,26 +157,35 @@ def without_clock(d: dict) -> dict:
 def test_successful_publish_receives_the_rendered_json_and_records_the_content_hash(tmp_path):
     e, got = stand_in_ssh(tmp_path)
     assert cli(tmp_path, "pass-start", "--pass-no", "1", "--budget", "2", e=e).returncode == 0
-    add(tmp_path, title="see " + ALLOWED, e=e)
-    r = publish(tmp_path, e)
-    assert r.returncode == 0, r.stderr
+    # the event carries a form redaction changes: the receiver must not get the secret
+    add(tmp_path, title="see " + ALLOWED, detail="PR HTTPS://evil.example/" + LEAK, e=e)
+    publish(tmp_path, e)
     assert got.exists(), "the receiver got nothing"
-    received = json.loads(got.read_text(encoding="utf-8"))
+    text = got.read_text(encoding="utf-8")
+    assert LEAK not in text and "evil.example" not in text, text
+    received = json.loads(text)
     rendered, _ = render(tmp_path, e)
     # the clock fields move between two runs; everything else is the same view
     assert without_clock(received) == without_clock(rendered)
     assert received["schema"] == 1 and received["issues"] and received["runner"]["pass_no"] == 1
+    # the recorded hash is the content hash of the received view (the view minus its clock fields)
     h1 = recorded_hash(tmp_path)
     assert re.fullmatch(r"[0-9a-f]{16,}", h1), h1
-    # the hash is of the content: a re-publish of the same events (a later clock) records the same hash ...
+    assert h1 == content_hash(received)
+    # a re-publish of the same events (a later clock) records the same hash ...
     time.sleep(1.1)
-    assert publish(tmp_path, e).returncode == 0
+    publish(tmp_path, e)
     assert recorded_hash(tmp_path) == h1
-    # ... and a change of the content records another one, with the new content received
-    add(tmp_path, title="another title", issue=8, e=e)
-    assert publish(tmp_path, e).returncode == 0
-    assert recorded_hash(tmp_path) != h1
-    assert {i["issue"] for i in json.loads(got.read_text(encoding="utf-8"))["issues"]} == {7, 8}
+    # ... and a change that keeps the same issue (a new sub-step on issue 7) records another one, and the
+    # receiver gets it
+    add(tmp_path, substep="a brand new substep", issue=7, e=e)
+    publish(tmp_path, e)
+    received2 = json.loads(got.read_text(encoding="utf-8"))
+    assert {i["issue"] for i in received2["issues"]} == {i["issue"] for i in received["issues"]}
+    assert "a brand new substep" in json.dumps(received2)
+    h2 = recorded_hash(tmp_path)
+    assert h2 != h1
+    assert h2 == content_hash(received2)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in ssh is a shell script")
@@ -178,7 +193,8 @@ def test_failed_publish_records_no_content_hash_and_does_not_fail_the_caller(tmp
     e, _ = stand_in_ssh(tmp_path)
     (tmp_path / "bin" / "ssh").write_text("#!/bin/sh\ncat > /dev/null\nexit 255\n", encoding="utf-8")
     assert cli(tmp_path, "pass-start", "--pass-no", "1", "--budget", "2", e=e).returncode == 0
-    r = publish(tmp_path, e)
+    r = cli(tmp_path, "publish", "--key", str(tmp_path / "key"), "--host", "nobody@127.0.0.1", "--force", e=e)
     assert r.returncode == 0, "nothing in progress fails the caller"
     state = tmp_path / "key.last"
-    assert not state.exists() or state.read_text(encoding="utf-8").split()[0] == "fail"
+    assert state.exists(), "a failed push leaves its state beside the key"
+    assert state.read_text(encoding="utf-8").split()[0] == "fail"
