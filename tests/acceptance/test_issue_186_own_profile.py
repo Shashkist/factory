@@ -39,7 +39,7 @@ PRE_161_SHAS = {V010_SHA, V020_SHA}
 FIX_161_SHA = "81c1e44c9a8a352b606d7ebca98a9e004405457a"
 UNKNOWN_SHA = "0123456789abcdef0123456789abcdef01234567"
 PIN_RE = re.compile(
-    r"Shashkist/factory/\.github/workflows/exam-integrity\.yml@(?P<ref>\S+)"
+    r"(?i:Shashkist/factory)/\.github/workflows/exam-integrity\.yml@(?P<ref>\S+)"
     r"(?:[ \t]+#[ \t]*(?P<tag>v\d+\.\d+\.\d+))?"
 )
 SHA_RE = re.compile(r"[0-9a-f]{40}")
@@ -204,6 +204,29 @@ def test_synthetic_ref_pins_follow_the_tag_rule() -> None:
     assert pin_problem(ci_with_pin("v0.3.0"), profile_present=False)
     assert pin_problem(ci_with_pin("v0.2.0"), profile_present=False) is None
     assert pin_problem(ci_with_pin("main"), profile_present=False)
+
+
+def test_synthetic_a_differently_cased_second_pin_past_161_fails() -> None:
+    good = ci_with_pin(V020_SHA, "v0.2.0")
+    base = "    uses: {}/.github/workflows/exam-integrity.yml@{}\n"
+    for owner_repo, ref in (
+        ("shashkist/factory", FIX_161_SHA),
+        ("SHASHKIST/Factory", UNKNOWN_SHA),
+        ("shashkist/factory", "v0.3.0"),
+        ("SHASHKIST/FACTORY", "main"),
+    ):
+        stale = base.format(owner_repo, ref)
+        assert pin_problem(good + stale, profile_present=False), stale
+        assert pin_problem(stale + good, profile_present=False), stale
+        assert pin_problem(good + stale, profile_present=True) is None
+
+
+def test_synthetic_a_differently_cased_pre_161_pin_still_passes() -> None:
+    text = (
+        "    uses: shashkist/factory/.github/workflows/exam-integrity.yml"
+        f"@{V020_SHA} # v0.2.0\n"
+    )
+    assert pin_problem(text, profile_present=False) is None
 
 
 def test_synthetic_a_present_profile_always_passes() -> None:
