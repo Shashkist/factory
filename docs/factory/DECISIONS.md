@@ -1193,3 +1193,13 @@ in force · factory · 2026-12-02 · revertible
 **Amendment 1 (review round 1 of #230).** Two additions to D86 were decided and are recorded here. (a) The report lists each opened action as a line under its own `## Actions` heading after item 9 (`- #n (p) Verify by: ...`, or `- owner/name#n ...` for another repository), so the next retro can read it back; `retro collect` takes only a bare `#n` as an action, so a line of another repository is skipped (the simpler of skipping or resolving it there), and item 1 of the report no longer writes `Verify by:` (it says `target:`), so old actions are not re-read for ever. (b) `retro actions` creates the `from:retro` label without `--force`, with a fixed colour and description; a failed label create is a warning only, and a candidate whose issue create fails is listed under `Watched` while the later candidates are still opened (exit 1). The duplicate check lists up to 1000 issues, and two candidates with the same title open one issue.
 
 **Amendment 1 (#277 round 1).** The `retro` role is a progress role (`ROLES`, `WORKER_ROLES`, the hook mapping and the dashboard plan crew), so its `progress add` calls and subagent events are kept. `retro actions` counts the action items already under `## Actions` and opens at most 7 minus that count, so a resumed run keeps the cap of one retro; a candidate already under `## Watched` is not reopened. A candidate whose `repo` is neither the reviewed repository nor `Shashkist/factory` is refused (a stderr line, not opened).
+
+## D96 · #277 (#170) rebased onto #278 after its last-round APPROVE: round 3 re-approves the rebase (D95)
+in force · factory · 2026-12-02 · revertible
+
+Decides: #277 round 3
+
+**Context.** #277 was approved in review round 2 (the last) at 3bd1a74. #278 (#154, D95) merged first and appended D95 at the end of this file, so #277 conflicted there.
+**Decision.** Rebase #277 onto main (cherry-pick, never merge main in); the only conflict is the end of this file (D86 now follows D95). `git range-diff fdcc9d6..3bd1a74 origin/main..HEAD`: 12 of 13 commits identical, the D86 commit differs only in its context lines. This entry's commit is the only addition. A fresh reviewer verifies the rebase; the manager posts its verdict as `Review round 3: APPROVE|CHANGES at <new head> (rebase of 3bd1a74...)`, the first use of D95.
+**Alternatives.** Re-sequence to a new PR for a full fresh review (D56); costs a third full review of the same code.
+**Revert.** Close #277 and re-sequence to a new PR.
