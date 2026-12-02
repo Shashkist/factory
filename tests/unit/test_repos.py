@@ -44,7 +44,8 @@ def test_only_the_factorys_own_list_pr_counts_as_already_requested(
     import json
 
     req = object.__new__(repos._Request)
-    req.slug, req.origin = "acme/app", "o/factory"
+    req.slug, req.origin, req.here = "acme/app", "o/factory", None
+    req._me = "lf-bot"  # type: ignore[attr-defined]
     said: list[str] = []
     req.say = lambda text, close: said.append(text)  # type: ignore[method-assign]
     prs = [
@@ -53,6 +54,33 @@ def test_only_the_factorys_own_list_pr_counts_as_already_requested(
     ]
     monkeypatch.setattr(repos, "_gh", lambda *a: json.dumps(prs))
     assert not req.already_requested("f/connect-app") and not said
-    own = {"url": "u/own", "title": "chore(factory): connect ACME/app", "isCrossRepository": False}
+    own = {"url": "u/own", "title": "chore(factory): connect ACME/app", "isCrossRepository": False,
+           "author": {"login": "LF-bot"}}
     prs.append(own)
     assert req.already_requested("f/connect-app") and "u/own" in said[0]
+
+
+def test_say_skips_a_comment_equal_to_the_newest_one(
+    monkeypatch,  # type: ignore[no-untyped-def]
+) -> None:
+    import json
+
+    calls: list[tuple[str, ...]] = []
+    comments = [{"body": "older"}, {"body": "same text\n"}]
+
+    def gh(*a: str) -> str:
+        calls.append(a)
+        return json.dumps({"comments": comments}) if a[1] == "view" else ""
+
+    monkeypatch.setattr(repos, "_gh", gh)
+    repos._say(5, "o/f", "same text", True)
+    assert [c[1] for c in calls] == ["view", "close"]
+    calls.clear()
+    repos._say(5, "o/f", "older", False)
+    assert [c[1] for c in calls] == ["view", "comment"]
+
+
+def test_parse_repos_text_reads_text_like_the_file() -> None:
+    from factory_tools import claims
+
+    assert [e["repo"] for e in claims.parse_repos_text(LISTED)] == ["a/one", "a/two", "a/three"]
