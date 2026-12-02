@@ -25,6 +25,10 @@ calls made so far (so every later call has an index >= fired_at):
         stands for a write the server ordered first); it still shows up behind ours in the list.
         Optional "hidden": true keeps it out of every read until the test moves it from
         `pending` into the issue's comments (a write the other side's read-back did not see).
+
+A state key `"lag_once": [<comment id>, ...]` makes the first `issue view` that would show one of
+those comments leave it out (a read that lags behind the write); the key is then cleared, so
+every later read shows it.
 """
 
 import json
@@ -165,7 +169,13 @@ elif args[:2] == ["issue", "view"]:
     it = issues_of(repo).get(args[2].lstrip("#"))
     if it is None:
         fail("issue not found")
-    print(json.dumps(shaped(args[2].lstrip("#"), it)))
+    view = shaped(args[2].lstrip("#"), it)
+    lag = s.get("lag_once") or []
+    if any(c["id"] in lag for c in view["comments"]):
+        view["comments"] = [c for c in view["comments"] if c["id"] not in lag]
+        s["lag_once"] = []
+        save(s)
+    print(json.dumps(view))
 elif args[:2] == ["issue", "list"]:
     state = (values("--state", "-s") or ["open"])[-1].lower()
     wanted = values("--label", "-l")
