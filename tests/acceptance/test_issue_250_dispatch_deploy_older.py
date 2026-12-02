@@ -6,9 +6,13 @@ freshness block of `deploy-status`. A manual rollback dispatch of an older commi
 X. Contract (exit codes: green 0, red 1, pending 3):
 
 1. A dispatched Deploy counts for a commit only when it deployed that commit or a descendant.
-   What it deployed is named in the run title (`Deploy <full sha>`). A dispatch Deploy whose
-   title names an older commit X than the asked one does not count for the asked one: it is
-   skipped like a cancelled run, and with no other Deploy the answer is pending, never green.
+   What it deployed is named in the run title (`Deploy <sha>`, 7 to 40 hex characters). A
+   dispatch Deploy whose title names a commit that is not the asked one or a descendant of it
+   (an older one, a diverged one, or one the compare call does not know) does not count, and
+   it also stops the scan (D94): the server may run that commit, so no older green Deploy
+   below it may decide. The answer is pending, never green and never exit 4. The stop holds
+   wherever the dispatch sits in the list, even when it was created before the head's CI
+   ended (the freshness floor must not skip it).
 2. A dispatch Deploy of main's head (the title names it) or one with no way to tell (no commit
    in the title) keeps today's answer: green when CI is green too. A `workflow_run` Deploy
    behaves as before.
@@ -22,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from deploy_status_world import S1, S2, S3, World
+from deploy_status_world import S1, S2, S3, SIDE, World
 from test_issue_138_wait_budget import expect, verdict
 
 
@@ -211,3 +215,49 @@ def test_rollback_dispatch_naming_an_unknown_short_sha_gives_a_verdict_not_green
     r = world.status(S3)
     assert r.returncode != 4, "exit 4 (error) for an unresolvable title: " + r.stdout + r.stderr
     expect(world.status(S3), "pending", 3)
+
+
+# ------------------------------------------------ 4: a rollback created before the head's CI ended
+
+
+def rollback_before_the_head_ci_ended(w: World, automatic: dict[str, Any]) -> None:
+    """S2 deployed at 10:04, a rollback to S1 at 10:10, the CI of S3 ends at 10:20."""
+    w.run_on("CI", S2, created=1, completed=2)
+    w.run_on("Deploy", S2, event="workflow_run", run_name="Deploy " + S2, created=4, completed=4.5)
+    w.run_on("CI", S3, created=5, completed=20)
+    dispatch(w, S3, S1, created=10, completed=11)  # head_sha S3, deployed S1 (older than S2)
+    w.run_on("Deploy", S3, event="workflow_run", run_name="Deploy " + S3, created=21, **automatic)
+
+
+def test_rollback_created_before_the_head_ci_ended_stops_the_scan_while_the_deploy_runs(
+    world: World,
+) -> None:
+    rollback_before_the_head_ci_ended(world, {"status": "in_progress"})
+    not_green(world, S2)
+    expect(world.status(S2), "pending", 3)
+
+
+def test_rollback_created_before_the_head_ci_ended_stops_the_scan_when_the_deploy_was_cancelled(
+    world: World,
+) -> None:
+    rollback_before_the_head_ci_ended(world, {"conclusion": "cancelled", "completed": 22})
+    not_green(world, S2)
+    expect(world.status(S2), "pending", 3)
+
+
+# ------------------------------------------------ 5: a dispatch naming a diverged commit
+
+
+def test_dispatch_naming_a_diverged_commit_is_not_green_and_stops_the_scan(world: World) -> None:
+    ci_green_at_head(world)
+    green_deploy_of_head(world)
+    dispatch(world, S3, SIDE, created=5, completed=6)  # SIDE is neither ahead nor behind main
+    not_green(world, S3)
+    expect(world.status(S3), "pending", 3)
+
+
+def test_dispatch_naming_a_diverged_short_sha_is_not_green(world: World) -> None:
+    ci_green_at_head(world)
+    green_deploy_of_head(world)
+    dispatch(world, S3, SIDE[:7], created=5, completed=6)
+    not_green(world, S3)
