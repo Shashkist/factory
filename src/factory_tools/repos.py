@@ -115,18 +115,33 @@ def _branch_pr(
         _run(["git", "add", "--", *files], wt)
         _run(["git", "commit", "-q", "-m", title], wt)
         _run(["git", "push", "-q", "origin", f"HEAD:refs/heads/{branch}"], wt)
-        url = _gh(
-            *("pr", "create", "-R", repo, "--head", branch, "--base", base),
-            *("--title", title, "--body", body),
-            cwd=cwd,
-        )
+        url = _open_pr(cwd, base, branch, title, body, repo)
     finally:
         subprocess.run(
             ["git", "worktree", "remove", "--force", str(wt)], cwd=cwd, capture_output=True
         )
         subprocess.run(["git", "worktree", "prune"], cwd=cwd, capture_output=True)
         shutil.rmtree(tmp, ignore_errors=True)
+    return url
+
+
+def _open_pr(cwd: Path, base: str, branch: str, title: str, body: str, repo: str) -> str:
+    url = _gh(
+        *("pr", "create", "-R", repo, "--head", branch, "--base", base),
+        *("--title", title, "--body", body),
+        cwd=cwd,
+    )
     return url.strip().splitlines()[-1]
+
+
+def _branch_state(cwd: Path, branch: str, title: str) -> str:
+    """`none` when the branch is not on origin, `own` when its tip is the factory's commit
+    (an earlier run pushed it), else `foreign`."""
+    if not _on_remote(cwd, branch):
+        return "none"
+    _fetch(cwd, branch)
+    subject = _run(["git", "log", "-1", "--format=%s", f"origin/{branch}"], cwd).strip()
+    return "own" if subject == title else "foreign"
 
 
 def _add(text: str, entry: dict[str, str]) -> str:
@@ -155,16 +170,14 @@ def _remove(text: str, slug: str) -> str:
 
 def _entries(text: str) -> list[dict[str, str]]:
     """The entries of a list text, read by the factory's own reader."""
-    tmp = Path(tempfile.mkdtemp(prefix="factory-repos-"))
-    try:
-        (tmp / "repos.yaml").write_text(text, encoding="utf-8")
-        return claims._parse_repos_file(tmp / "repos.yaml")
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+    return claims.parse_repos_text(text)
 
 
 def _say(n: int, factory: str, text: str, close: bool) -> None:
-    _gh("issue", "comment", str(n), "-R", factory, "--body", text)
+    seen = json.loads(_gh("issue", "view", str(n), "-R", factory, "--json", "comments"))
+    last = (seen.get("comments") or [{}])[-1].get("body")
+    if last is None or str(last).strip() != text.strip():
+        _gh("issue", "comment", str(n), "-R", factory, "--body", text)
     if close:
         _gh("issue", "close", str(n), "-R", factory)
     print(("closed: " if close else "left open: ") + text.splitlines()[0])
@@ -198,7 +211,9 @@ class _Request:
         self.a, self.here, self.slug, self.ship = a, here, slug, ship
         self.visibility = "public"  # set by refusal() from `gh repo view`
         self.name = slug.split("/")[1]
-        view = json.loads(_gh("repo", "view", "--json", "nameWithOwner,defaultBranchRef"))
+        view = json.loads(
+            _gh("repo", "view", _origin_slug(here), "--json", "nameWithOwner,defaultBranchRef")
+        )
         self.origin = view["nameWithOwner"]
         self.base = view["defaultBranchRef"]["name"]
         _fetch(here, self.base)
@@ -214,24 +229,39 @@ class _Request:
     def ref(self) -> str:
         return f"{self.a.repo}#{self.a.issue}"
 
-    def already_requested(self, branch: str) -> bool:
+    def open_pr(self, repo: str, branch: str, named: bool = True) -> dict[str, Any] | None:
+        """The factory's own open PR (url, title) from `branch` on `repo`, or None."""
         found = json.loads(
             _gh(
-                *("pr", "list", "-R", self.origin, "--head", branch),
+                *("pr", "list", "-R", repo, "--head", branch),
                 *("--state", "open", "--json", "url,title,isCrossRepository"),
             )
         )
-        # Only the factory's own PR for this very repository: a fork's PR from a branch of the
-        # same name, or the PR of another owner's repository with the same name, is not one.
+        # Only the factory's own PR: a fork's PR from a branch of the same name, or (for the
+        # list) the PR of another owner's repository with the same name, is not one.
         found = [
             p
             for p in found
             if not p.get("isCrossRepository")
-            and self.slug.lower() in str(p.get("title", "")).lower().split()
+            and (not named or self.slug.lower() in str(p.get("title", "")).lower().split())
         ]
-        if found:
-            self.say(f"Already requested: {found[0]['url']} is open for {self.slug}.", True)
-        return bool(found)
+        return found[0] if found else None
+
+    def already_requested(self, branch: str) -> bool:
+        found = self.open_pr(self.origin, branch)
+        url = found["url"] if found else None
+        if url:
+            self.say(f"Already requested: {url} is open for {self.slug}.", True)
+        return bool(url)
+
+    def foreign(self, state: str, branch: str) -> bool:
+        if state == "foreign":
+            self.say(
+                f"The branch {branch} already exists and was left as it is. "
+                "Remove it, then comment here.",
+                False,
+            )
+        return state == "foreign"
 
     def branch_taken(self, cwd: Path, branch: str) -> bool:
         taken = _on_remote(cwd, branch)
@@ -247,8 +277,14 @@ class _Request:
         e, slug, branch = self.entry, self.slug, f"f/disconnect-{self.name}"
         if e is None:
             self.say(f"{slug} is not connected; nothing to remove.", True)
-        elif e.get("default", "").lower() == "true":
+        elif e.get("default", "").lower() in ("true", "yes"):
             self.say(f"{slug} is the default repository and is not disconnected here.", False)
+        elif _remove(self.text, slug) == self.text:
+            self.say(
+                f"The entry of {slug} in the repositories list does not start with `repo:`; "
+                "edit the list by hand.",
+                False,
+            )
         elif not (self.already_requested(branch) or self.branch_taken(self.here, branch)):
             folder = Path(e.get("clone", self.name)).name
             pr = _branch_pr(
@@ -289,8 +325,12 @@ class _Request:
         if self.entry:
             self.say(f"{slug} is already connected; no change.", True)
             return
-        if self.already_requested(branch):
+        title = f"chore(factory): connect {slug}"
+        found = self.open_pr(self.origin, branch)
+        if found and found.get("title") != title:  # someone else's request for this repository
+            self.say(f"Already requested: {found['url']} is open for {slug}.", True)
             return
+        entry_pr = str(found["url"]) if found else None
         reason = self.refusal()
         if reason:
             self.say(reason, False)
@@ -300,12 +340,11 @@ class _Request:
         if any(_norm(e["clone"]) == _norm(path) for e in self.entries if e.get("clone")):
             self.say(f"The clone folder {name} is already used by a listed repository.", False)
             return
-        if clone.exists() and (
-            not (clone / ".git").exists() or _origin_slug(clone).lower() != slug.lower()
-        ):
+        if clone.exists() and not self.is_clone(clone):
             self.say(f"The folder {name} exists and is not a clone of {slug}.", False)
             return
-        if self.branch_taken(self.here, branch):
+        state = "none" if entry_pr else _branch_state(self.here, branch, title)
+        if self.foreign(state, branch):
             return
         if not clone.exists():
             _gh("repo", "clone", slug, path)
@@ -313,29 +352,30 @@ class _Request:
         default = view["defaultBranchRef"]["name"]
         _fetch(clone, default)
         profile = _profile_files(clone, default, self.ship)
-        if profile and self.branch_taken(clone, PROFILE_BRANCH):
-            return
-        new = {"repo": slug, "clone": path, "ship": self.ship, "visibility": self.visibility}
-        entry_pr = _branch_pr(
-            self.here,
-            self.base,
-            branch,
-            {REPOS: _add(self.text, new)},
-            f"chore(factory): connect {slug}",
-            f"Connects {slug} ({self.ship}). Requested in {self.ref()}.",
-            self.origin,
-        )
-        profile_pr = None
-        if profile:
-            profile_pr = _branch_pr(
-                clone,
-                default,
-                PROFILE_BRANCH,
-                profile,
-                "chore(factory): starter profile",
-                "A starter profile and the rules section. Edit the verify commands and areas.",
-                slug,
-            )
+        existing = self.open_pr(slug, PROFILE_BRANCH, False) if profile else None
+        profile_pr = str(existing["url"]) if existing else None
+        ptitle = "chore(factory): starter profile"
+        pstate = "none"
+        if profile and not profile_pr:
+            pstate = _branch_state(clone, PROFILE_BRANCH, ptitle)
+            if self.foreign(pstate, PROFILE_BRANCH):
+                return
+        if not entry_pr:
+            new = {"repo": slug, "clone": path, "ship": self.ship, "visibility": self.visibility}
+            body = f"Connects {slug} ({self.ship}). Requested in {self.ref()}."
+            files = {REPOS: _add(self.text, new)}
+            if state == "own":
+                entry_pr = _open_pr(self.here, self.base, branch, title, body, self.origin)
+            else:
+                entry_pr = _branch_pr(self.here, self.base, branch, files, title, body, self.origin)
+        if profile and not profile_pr:
+            pbody = "A starter profile and the rules section. Edit the verify commands and areas."
+            if pstate == "own":
+                profile_pr = _open_pr(clone, default, PROFILE_BRANCH, ptitle, pbody, slug)
+            else:
+                profile_pr = _branch_pr(
+                    clone, default, PROFILE_BRANCH, profile, ptitle, pbody, slug
+                )
         for label in LABELS:
             try:
                 _gh("label", "create", label, "-R", slug)
@@ -357,6 +397,12 @@ class _Request:
             True,
         )
 
+    def is_clone(self, clone: Path) -> bool:
+        try:
+            return (clone / ".git").exists() and _origin_slug(clone).lower() == self.slug.lower()
+        except RuntimeError:  # no `origin` remote
+            return False
+
 
 def run(a: argparse.Namespace) -> int:
     here = Path.cwd()
@@ -364,7 +410,9 @@ def run(a: argparse.Namespace) -> int:
         fields = "number,title,body,state,labels,author"
         it = json.loads(_gh("issue", "view", str(a.issue), "-R", a.repo, "--json", fields))
         labels = [x["name"] for x in it["labels"]]
-        if str(it["state"]).upper() != "OPEN" or f"{a.verb}-repo" not in labels:
+        # Members without triage rights lose the label from the new-issue link: the title counts.
+        titled = str(it.get("title", "")).lower().startswith(f"{a.verb} repository ")
+        if str(it["state"]).upper() != "OPEN" or not (f"{a.verb}-repo" in labels or titled):
             return 0
         members: list[Any] = []
         if (here / MEMBERS).exists():
