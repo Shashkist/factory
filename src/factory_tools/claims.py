@@ -512,6 +512,11 @@ def cmd_claim(args: Any, run: Run = _run) -> int:
     if steals and target is not None:
         claim["stolen_from"] = target.get("session")
         claim["steal_reason"] = args.reason
+    elif own is not None and own in live and not steals:
+        # Editing the own live comment keeps what it already says.
+        for key in ("stolen_from", "steal_reason"):
+            if own[0].get(key):
+                claim[key] = own[0][key]
     elif replaced:
         claim["stolen_from"] = replaced
     elif own is not None and own[0].get("stolen_from"):
@@ -643,6 +648,33 @@ def cmd_heartbeat(args: Any, run: Run = _run) -> int:
     return 0
 
 
+def _release_labels(
+    number: int, read: list[tuple[Claim, int | None]], mine: set[str], args: Any, run: Run
+) -> None:
+    """Put the issue back in the pool, but only when nobody else still holds it.
+
+    Labels change only when no live claim of another session remains. `status:ready` is
+    added only to an open issue whose only `status:` label is `status:in-progress`;
+    unreadable data adds nothing.
+    """
+    stale = getattr(args, "stale_after", None)
+    if stale is None:
+        stale = DEFAULT_STALE_AFTER.total_seconds() / 60
+    if any(c.get("session") not in mine for c, _ in _live(read, stale)):
+        return
+    edit = ["issue", "edit", str(number)]
+    try:
+        info = json.loads(run(["issue", "view", str(number), "--json", "state,labels"]))
+        names = [lb.get("name", "") for lb in info.get("labels", [])]
+        if info.get("state") == "OPEN" and all(
+            n == CLAIM_LABEL for n in names if n.startswith("status:")
+        ):
+            edit += ["--add-label", OPEN_LABEL]
+    except (ValueError, AttributeError, TypeError, OSError, subprocess.SubprocessError):
+        pass
+    run(edit + ["--remove-label", CLAIM_LABEL])
+
+
 def cmd_release(args: Any, run: Run = _run) -> int:
     run = scoped(run, getattr(args, "repo", None))
     read = find_all_claims(args.number, run)
@@ -669,8 +701,7 @@ def cmd_release(args: Any, run: Run = _run) -> int:
     if own:
         _retract_older(args.number, read, args.session, comment_id, args.reason or "", run)
     # The inverse of `claim`: the issue goes back to the pool (`pick` lists ready issues).
-    run(["issue", "edit", str(args.number), "--add-label", OPEN_LABEL,
-         "--remove-label", CLAIM_LABEL])
+    _release_labels(args.number, read, {args.session, str(existing.get("session"))}, args, run)
     print("#" + str(args.number) + " released")
     return 0
 
