@@ -39,17 +39,21 @@ Rules for the template:
 
 Create the issues that depend on nothing first, so the `#n` numbers of the later ones exist when you write their `Depends on` line. Note each number as `gh` prints it.
 
+Write the body from a heredoc on standard input, so no file is left in the repository:
+
 ```
-gh issue create --title "Storage layer" --body-file body.md \
-  --label status:ready --label priority:p1 --label type:feature
+gh issue create --title "Storage layer" --body-file - \
+  --label status:ready --label priority:p1 --label type:feature <<'EOF'
+**Goal.** ...
+EOF
 ```
 
-Those are the Factory's default label names (`status:ready`, `priority:p0` to `priority:p3`, `type:feature`, `type:bug`, `type:chore`). A profile's `labels` map renames them (see `docs/profile.md`): use the project's names when the profile has them. Create a label that does not exist yet with `gh label create` before using it.
+The default label names are `status:ready`, `priority:p0` to `priority:p3` and `type:feature`, `type:bug`, `type:incident` (`/factory:setup` creates `status:*`, `priority:p0` to `priority:p2`, `type:feature`, `type:bug` and `type:incident`). A profile's `labels` map renames them; its keys are `ready`, `p0`, `p1`, `p2`, `p3` and `incident` (see `docs/profile.md`): use the project's names when the profile has them. Create a label that does not exist yet (`priority:p3`, for one) with `gh label create` before using it.
 
 ## 4. Record assumptions
 
-Every slicing choice you made without asking (an order, a split, a priority, a scope you left out) goes into `.factory/DECISIONS.md` (the profile's decisions file) as an assumption: what, why, alternatives, how to revert. Ask the user only about a gap in the design that changes what gets built.
+Every slicing choice you made without asking (an order, a split, a priority, a scope you left out) goes into `.factory/DECISIONS.md` (the profile's decisions file) as an assumption: what, why, alternatives, how to revert. Commit that file by explicit path (`git add .factory/DECISIONS.md`, never `git add -A`). Ask the user only about a gap in the design that changes what gets built.
 
 ## 5. Check
 
-Run `factory-tools pick`. It should list the first slices, the ones without an open dependency, best priority first. If one is missing, check its labels and its `Depends on` line. Then tell the user how many issues you created and that the loop can start (`/factory:run`).
+Run `factory-tools pick --repo <owner/name>`, with the name from `gh repo view --json nameWithOwner` (a repository set up by `/factory:setup` has no `docs/factory/repos.yaml`, so a bare `pick` exits 1 with `no repository: pass --repo owner/name`). It should list the first slices, the ones without an open dependency, best priority first. If one is missing, check its labels and its `Depends on` line. Then tell the user how many issues you created and that the loop can start (`/factory:run`).

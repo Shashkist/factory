@@ -1,6 +1,6 @@
 # The methodology
 
-The plugin in `plugin/` is the Factory's working method: one skill that runs a pass, and five role agents that do the work. It is project-neutral. Every project fact comes from two places: the project profile `.factory/factory.yaml` and the project's `CLAUDE.md`.
+The plugin in `plugin/` is the Factory's working method: six skills (`design`, `plan`, `factory`, `run`, `retro`, `setup`) and five role agents that do the work. It is project-neutral. Every project fact comes from two places: the project profile `.factory/factory.yaml` and the project's `CLAUDE.md`.
 
 At the start of a pass the manager skill runs `factory-tools methodology render`. It prints a "This project" section filled from the profile, with a documented default for every key it prints. `protected_paths` and `required_checks` print nothing when absent. Where the skill says "the limit", it means the number printed there.
 
@@ -42,7 +42,7 @@ One pass is one run of the manager skill. It works over every repository in the 
 
 ## plan (skill)
 
-`/factory:plan` follows `design`. It reads `docs/design.md` and slices it into GitHub issues with `gh issue create`, in dependency order so the `#n` numbers exist. Each issue has a goal, testable acceptance criteria, one `Depends on #n` (or `Depends on none`) line, the labels `status:ready`, `priority:p<k>` and `type:...`, and fits one PR of about 400 lines or less. Label names follow the profile's `labels` map. It records its assumptions in the decisions file and ends with `factory-tools pick` to show the first slices.
+`/factory:plan` follows `design`. It reads `docs/design.md` and slices it into GitHub issues with `gh issue create`, in dependency order so the `#n` numbers exist. Each issue has a goal, testable acceptance criteria, one `Depends on #n` (or `Depends on none`) line, the labels `status:ready`, `priority:p<k>` and `type:...` (the `labels` keys `ready`, `p0` to `p3`, `incident`), and fits one PR of about 400 lines or less. Label names follow the profile's `labels` map. It records its assumptions in the decisions file and ends with `factory-tools pick --repo <owner/name>` (the name from `gh repo view --json nameWithOwner`) to show the first slices.
 
 ## factory (skill)
 
