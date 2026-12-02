@@ -282,3 +282,28 @@ def test_take_over_line_uses_the_factory_tools_command(
     assert claims.cmd_stale(args, Gh()) == 0
     out = capsys.readouterr().out
     assert "python -m factory_tools claim 5" in out and "--repo " + A in out
+
+
+def _c(session: str, **extra: Any) -> dict[str, Any]:
+    return {"session": session, "heartbeat": datetime.now(UTC).isoformat(), **extra}
+
+
+def test_a_steal_hides_only_older_claims_of_the_stolen_session() -> None:
+    a1, b2 = _c("a"), _c("b", stolen_from="a")
+    a3 = _c("a", stolen_from="b")
+    live = claims._live([(a1, 1), (b2, 2), (a3, 3)], 60)
+    assert [cid for _, cid in live] == [3]
+
+
+def test_a_claim_without_a_comment_id_sorts_last() -> None:
+    live = claims._live([(_c("x"), None), (_c("y"), 7)], 60)
+    assert [c["session"] for c, _ in live] == ["y", "x"]
+
+
+def test_the_host_label_is_created_once_and_reread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(claims, "_config_dir", lambda: tmp_path)
+    first = claims.default_host()
+    assert claims.default_host() == first
+    assert (tmp_path / "host-label").read_text(encoding="utf-8").strip() == first
