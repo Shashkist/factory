@@ -13,6 +13,12 @@ exam:
   - "tests/fixtures/**"
   - "pytest.ini"
   - "conftest.py"
+  - "tests/conftest.py"
+  - "tox.ini"
+  - "setup.cfg"
+  - ".pytest.ini"
+  - "pytest.toml"
+  - ".pytest.toml"
 limits:
   ci_rounds: 5
   review_rounds: 2

@@ -1093,3 +1093,12 @@ in force · factory · 2026-12-02 · revertible
 **Revert.** Plain push, bare `uv run`, `.test.mjs` only, no warning.
 
 **D92 amendment 1 (review round 1).** A leftover remote `factory/setup` is replaced only when every commit on it that is not on the default branch carries one of setup's own commit messages (the starter commit and `chore(factory): make the repository factory-ready`); setup reads its tip with `git ls-remote`, fetches it, and pushes with `--force-with-lease=refs/heads/factory/setup:<tip>`, never a bare `--force`. Any other commit on it makes setup stop (exit 2, one line naming `factory/setup` and `git push origin --delete factory/setup`), with no pull request, no labels and the remote unchanged. Reason: "no open PR has it as head" does not mean the branch holds only our work. The kept-workflow warning names the real consequence (`factory-incident.yml` listens on `workflows: ["Factory"]`), with separate wording for an unreadable file and one without `name:`; an invalid or non-UTF-8 `pyproject.toml` stops with one line. Revert: the plain `--force` of D92 (loses foreign commits).
+
+## D93 · #209: profile exam globs as wide as the judge
+in force · factory · 2026-12-02 · revertible
+
+**Context.** This repository's own profile (`.factory/factory.yaml`, #186) listed only `pytest.ini` and `conftest.py` among the pytest configuration files, while the exam-integrity judge also treats `tox.ini`, `setup.cfg`, `.pytest.ini`, `pytest.toml`, `.pytest.toml` and `tests/conftest.py` as exam. A reader of the profile alone would think an implementer may edit them.
+**Decision.** The profile `exam` list gains `tests/conftest.py`, `tox.ini`, `setup.cfg`, `.pytest.ini`, `pytest.toml` and `.pytest.toml`. It does not gain `tests/**` or `**/conftest.py`: `tests/unit/` and `tests/unit/conftest.py` stay non-exam, and new top-level `tests/` folders stay exam through the judge only (a glob cannot express "tests/** except tests/unit/"). The case-insensitive match of a pinned plugin or tool name (criterion 2 of #209) is checked by the exam only; no code changed for it.
+**Alternatives.** `tests/**` (makes `tests/unit/` exam, the implementer could not write unit tests); `**/conftest.py` (same for `tests/unit/conftest.py`).
+**Revert.** Remove the six added globs from the profile.
+Decides: #209
