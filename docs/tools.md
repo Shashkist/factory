@@ -421,12 +421,19 @@ Exit codes: 0 facts written, 2 usage error (bad date, missing `--since`), 4 no v
 
 The retro report (spec section 20, Agenda and Outputs). The retro role writes the prose; these commands hold the structure.
 
+#### `factory-tools retro report init`
+
 ```
 factory-tools retro report init --repo OWNER/NAME --date YYYY-MM-DD --facts retro-facts.json [--profile PATH] [--dry-run]
-factory-tools retro report check FILE
 ```
 
 `init` writes the skeleton to `<retros folder>/<date>.md` (`-2`, `-3` when one exists for that day) and prints its path. Header: `status: unfinished`. Then the nine agenda headings (`## 1. Previous retro actions` to `## 9. Improvements to the factory itself`); under item 1 one list line per action of `previous_retro.actions` with `#<issue>`, the metric, its current value, its `Verify by:` text and `working`, `not working` or `unknown`. Items 3 to 8 say "Not yet automated" until their checks exist. `--dry-run` prints the report and writes nothing. Exit 2 for an unreadable or invalid `--facts`, a bad `--date` or no `--repo`.
+
+#### `factory-tools retro report check`
+
+```
+factory-tools retro report check FILE
+```
 
 `check` exits 0 for a valid report: a `status: complete` or `status: unfinished` line in the first 15 lines, the nine headings in order (any heading level, the text after the number compared case-insensitively), and a link in every list item under heading 2 (`#<n>`, an `http(s)://` URL, `D<n>` or `L<n>`). Exit 1 with every problem on stderr, 2 when the file cannot be read.
 
