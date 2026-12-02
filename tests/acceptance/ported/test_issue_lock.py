@@ -3,7 +3,9 @@
 #     (the script moved into the package as factory_tools.claims).
 #   - lint: a file-level ruff noqa comment for E501 and UP017 (LF code is not held to this
 #     repo's ruff rules: long lines, timezone.utc). A comment only; no code line altered.
-#   Nothing else changed: every case and assertion is as in LF.
+#   Nothing else changed: every case and assertion is as in LF, except two cases rewritten under
+#   D90 amendment 1 (#198): test_the_earlier_claimant_proceeds (now decided by comment id) and
+#   test_a_steal_records_who_it_was_taken_from (reads the new comment a steal posts, not a PATCH).
 # ruff: noqa: E501, UP017
 """Tests for the advisory issue lock.
 
@@ -154,8 +156,10 @@ class TestClaiming:
     def test_a_steal_records_who_it_was_taken_from(self):
         gh = FakeGh(comments=[claim_comment(session="e-sign-e4", heartbeat_min=2)])
         assert issue_lock.cmd_claim(args(steal=True, reason="session gone"), gh) == 0
-        patched = gh.did("PATCH")[0]
-        written = issue_lock.parse_claim(patched[-1].split("body=", 1)[1])
+        # D90: a steal posts a new comment; the stolen comment is left as it is.
+        assert not gh.did("PATCH")
+        posted = gh.did("issue", "comment")[0]
+        written = issue_lock.parse_claim(posted[posted.index("--body") + 1])
         assert written["stolen_from"] == "e-sign-e4"
         assert written["steal_reason"] == "session gone"
 
@@ -265,7 +269,7 @@ class TestTheRaceTheLabelIndexCannotSee:
     THEIRS_ID = 111
     MINE_ID = 222
 
-    def _both_claimed(self, mine_at, theirs_at):
+    def _both_claimed(self, mine_at, theirs_at, mine_id=None, theirs_id=None):
         """An issue that already carries two live claims."""
 
         def c(session, branch, claimed, cid):
@@ -285,8 +289,8 @@ class TestTheRaceTheLabelIndexCannotSee:
         # Theirs FIRST, so a naive "release the first live claim" unlocks the
         # winner -- which is the bug this class exists to keep out.
         return [
-            c("e-sign-e4", "feat/theirs", theirs_at, self.THEIRS_ID),
-            c("e-sign-65", "feat/mine", mine_at, self.MINE_ID),
+            c("e-sign-e4", "feat/theirs", theirs_at, theirs_id or self.THEIRS_ID),
+            c("e-sign-65", "feat/mine", mine_at, mine_id or self.MINE_ID),
         ]
 
     def test_the_later_claimant_stands_down(self, capsys):
@@ -312,8 +316,17 @@ class TestTheRaceTheLabelIndexCannotSee:
 
         assert "e-sign-e4" in capsys.readouterr().err
 
-    def test_the_earlier_claimant_proceeds(self):
-        gh = FakeGh(comments=[], then=self._both_claimed(mine_at=iso(2), theirs_at=iso(0)))
+    def test_the_claimant_whose_comment_has_the_lower_id_proceeds_though_its_claimed_time_is_later(
+        self,
+    ):
+        # D90: the server-assigned comment id decides, not the client clock. Mine carries the
+        # LATER claimed time and the LOWER id.
+        gh = FakeGh(
+            comments=[],
+            then=self._both_claimed(
+                mine_at=iso(0), theirs_at=iso(2), mine_id=self.THEIRS_ID, theirs_id=self.MINE_ID
+            ),
+        )
         assert issue_lock.cmd_claim(args(), gh) == 0
         assert gh.did("--add-label", issue_lock.CLAIM_LABEL)
 
