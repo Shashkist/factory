@@ -1055,3 +1055,15 @@ in force · factory · 2026-12-02 · revertible
 Exam correction (exam-only commit, before any code): the shared fake's default for older exams gives every commit that is not exam-only under the root `tests/acceptance/**` rule one CI run (today it skips any path containing `tests/acceptance/`, which drops the nested commits' runs), so the #75 case without the option still sees six runs.
 **Alternatives.** Count runs only and rewrite the #75 case with explicit runs (loosens an older exam without a spec reason); keep counting commits but skip decision-only commits (the #212 shape still holds with 2 code commits plus docs commits).
 **Revert.** Count non-exam commits again in `_commit_reasons` and drop the run listing.
+
+## D88 · #152: which open PR or pushed branch counts as the factory's own when a connect request is resumed
+in force · factory · 2026-12-02 · revertible
+
+**Context.** #152 item 1: a run of `repos connect` that failed half way (list PR open, profile PR or comment missing) must be resumed, not answered "Already requested". The #152 exam says the requester's own list PR "naming the slug" is resumed; the older #129 exam (`test_c2_an_open_list_pr_for_the_repository_counts_as_already_requested`) pins that an open PR naming the slug closes the request as "Already requested" and opens nothing. Read loosely, the two contradict.
+**Decision.** Keep the older exam as strict as it is (D-rule for contradicting exams):
+1. The factory's own list PR is one whose title is exactly `chore(factory): connect <slug>`; it is resumed (profile PR, labels, closing comment with both PR links). Any other open PR that names the slug still closes the request as "Already requested".
+2. A list or profile branch pushed by an earlier run is reused only when its tip commit's subject is exactly the factory's own commit title; a PR is opened from it, the branch is never forced or rewritten. Any other branch of that name is refused, as before.
+3. A comment equal (after strip) to the newest comment on the request is not posted again; the outcome is still printed and the issue still closed when asked.
+4. The title prefixes `Connect repository ` / `Disconnect repository ` (case-insensitive) count like the labels, with the same requester rules. The runner's work check (`runner.py`, REQUESTS) and the factory skill still look at the labels only; an unlabelled titled request is handled at the next pass that runs for another reason. Left to a follow-up.
+**Alternatives.** Resume any PR naming the slug (turns the #129 case red); match the PR's head branch name instead of its title (the branch name is not unique to the factory).
+**Revert.** Treat every open PR naming the slug as "Already requested" again (drop the own-title rule) and drop the branch reuse in `repos.py`.
