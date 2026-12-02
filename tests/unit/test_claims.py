@@ -315,6 +315,9 @@ class Issue:
     def __init__(self) -> None:
         self.bodies: dict[int, str] = {}
         self.next_id = 100
+        self.state = "OPEN"
+        self.labels = ["status:in-progress"]
+        self.edits: list[list[str]] = []
 
     def seed(self, session: str, heartbeat_ago: int = 0, **extra: Any) -> int:
         beat = (datetime.now(UTC) - timedelta(minutes=heartbeat_ago)).replace(microsecond=0)
@@ -328,6 +331,10 @@ class Issue:
         return self.next_id - 1
 
     def __call__(self, argv: list[str]) -> str:
+        if argv[:2] == ["issue", "edit"]:
+            self.edits.append(argv[3:])
+        if argv[:2] == ["issue", "view"] and "state,labels" in argv:
+            return json.dumps({"state": self.state, "labels": [{"name": n} for n in self.labels]})
         if argv[:2] == ["issue", "view"]:
             return json.dumps({"comments": [
                 {"body": b, "url": "u#issuecomment-" + str(i)} for i, b in self.bodies.items()
@@ -345,7 +352,6 @@ class Issue:
 
     def release(self, session: str) -> int:
         return claims.cmd_release(parse("release", "5", "--session", session), self)
-
     def found(self) -> bool:
         return claims.find_claim(5, self)[0] is not None
 
@@ -424,14 +430,55 @@ def test_a_late_retraction_finds_the_new_comment_next_to_a_quiet_own_one() -> No
 
 
 def test_release_puts_the_issue_back_in_the_pool() -> None:
-    labels: list[list[str]] = []
+    gh = Issue()
+    gh.seed("s")
+    assert gh.release("s") == 0
+    assert gh.edits == [
+        ["--add-label", "status:ready", "--remove-label", "status:in-progress"]
+    ]
+
+
+def test_release_of_a_closed_shipped_issue_adds_no_ready() -> None:
+    gh = Issue()
+    gh.seed("s")
+    gh.state, gh.labels = "CLOSED", ["status:done", "status:in-progress"]
+    assert gh.release("s") == 0
+    assert gh.edits == [["--remove-label", "status:in-progress"]]
+
+
+@pytest.mark.parametrize("other", ["status:parked", "status:in-review"])
+def test_release_does_not_make_a_parked_or_reviewed_issue_ready(other: str) -> None:
+    gh = Issue()
+    gh.seed("s")
+    gh.labels = [other, "status:in-progress"]
+    assert gh.release("s") == 0
+    assert gh.edits == [["--remove-label", "status:in-progress"]]
+
+
+def test_release_by_a_stolen_from_session_leaves_the_labels() -> None:
+    gh = Issue()
+    gh.seed("gone")
+    assert gh.claim("thief", "--steal", "--reason", "gone") == 0
+    gh.edits.clear()
+    assert gh.release("gone") == 0
+    assert gh.edits == []
+
+
+def test_release_with_unreadable_issue_data_adds_nothing() -> None:
     gh = Issue()
     gh.seed("s")
 
-    def spy(argv: list[str]) -> str:
-        if argv[:2] == ["issue", "edit"]:
-            labels.append(argv[3:])
-        return gh(argv)
+    def broken(argv: list[str]) -> str:
+        return "not json" if "state,labels" in argv else gh(argv)
 
-    assert claims.cmd_release(parse("release", "5", "--session", "s"), spy) == 0
-    assert labels == [["--add-label", "status:ready", "--remove-label", "status:in-progress"]]
+    assert claims.cmd_release(parse("release", "5", "--session", "s"), broken) == 0
+    assert gh.edits == [["--remove-label", "status:in-progress"]]
+
+
+def test_a_repeated_claim_keeps_stolen_from_and_steal_reason() -> None:
+    gh = Issue()
+    gh.seed("gone", heartbeat_ago=300)
+    assert gh.claim("s", "--steal", "--reason", "gone for good") == 0
+    assert gh.claim("s") == 0
+    last = claims.find_all_claims(5, gh)[-1][0]
+    assert (last["stolen_from"], last["steal_reason"]) == ("gone", "gone for good")
