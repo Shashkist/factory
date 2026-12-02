@@ -162,7 +162,7 @@ def labels_of_the_skill() -> list[str]:
     return found
 
 
-CHECKBOX = re.compile(r"^[ 	]*[-*+][ 	]+\[[ x]\]", re.I)
+CHECKBOX = re.compile(r"^[ \t]*[-*+][ \t]+\[[ x]\]", re.I)
 
 
 def criteria_are_checkboxes(t: str) -> bool:
@@ -178,7 +178,7 @@ def test_template_has_goal_testable_criteria_and_one_dependency_line() -> None:
     t = template()
     assert has(t, r"\bgoal\b")
     assert has(t, r"acceptance criteria")
-    assert has(t, r"^[ \t]*[-*+][ \t]+\[[ x]\]")  # criteria are a checkbox list
+    assert criteria_are_checkboxes(t)  # criteria: checkbox lines under Acceptance criteria
     assert len(DEPENDS_LINE.findall(t)) == 1
 
 
