@@ -100,6 +100,8 @@ For every open question: the spec says, then the decisions file says, then resea
 4. Wait for CI: poll with `gh pr checks <pr>`, not `--watch`: run `factory-tools wait-budget` first (step 6) before each check, check only on `wait`, and sleep a short while between checks. Red goes back to the implementer with the exact failure. At most the limit `ci_rounds` rounds.
 5. Dispatch the `reviewer` agent (fresh context; give it the PR number and the spec path, not your opinion). Findings go to the implementer. The manager posts the reviewer's verdict as a PR comment whose first line is `Review round <k>: APPROVE|CHANGES at <head sha>`. At most the limit `review_rounds` review rounds; after that, you decide, record the D-entry, and split leftovers into follow-up issues. When you fix a last-round `CHANGES` yourself, a fresh `reviewer` verifies that fix; you post its verdict as `Review round <k>: APPROVE|CHANGES at <new head sha>`. Never post an APPROVE no reviewer gave.
 
+- **After a standby.** The runner writes a `standby` event to the progress events file (`$LF_PROGRESS_FILE`, else the default path of `progress.events_path()`) when the laptop slept during the pass. While you wait on dispatched workers, read the `standby` events there. After one, check every dispatched worker: a worker whose stream ended is re-dispatched at once, from its worktree state, and not waited on. A stall with no standby is still reported as a stall.
+
 Heartbeat at every step: `factory-tools heartbeat <n> --repo <repo> --session <you> --step '<what>'`. If it answers `is <session>'s, not yours`, the claim was lost: stop work on the issue and run `pick` again.
 
 ## 6 - Ship and prove
@@ -138,8 +140,6 @@ Prune after the release, run from the clone of the repository the issue belongs 
 (Use the project's own label names: the "Labels" list under "This project" maps the Factory's names to them.) Update the state file (in flight to recently done, next) and append a short history entry if something was learned. Commit straight to the default branch.
 
 ## 8 - Loop or stop
-
-- **After a standby.** The runner writes a `standby` event to the progress log when the laptop slept during the pass (read the `standby` events there). After one, check every dispatched worker: a worker whose stream ended is re-dispatched at once, from its worktree state, and not waited on. A stall with no standby is still reported as a stall.
 
 Go to step 1 until **about 90 minutes of work or 3 merged PRs**. Then stop cleanly: no half-done branch without a claim note. The wait budget of step 6 applies here too: a merged issue whose CI or Deploy is still running when the budget is spent is a pending close in the state file, and the pass ends clean. The state file lists the in-flight work the next session resumes.
 

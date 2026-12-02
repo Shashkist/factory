@@ -34,7 +34,8 @@ LABEL = "dev.factory.runner"
 UNIT = "factory-runner"
 DEFAULT_MAX_MINUTES = 110.0
 BG_WAIT_MS = "3600000"  # headless claude stops background subagents 10 min after the last turn
-STANDBY_GAP_MINUTES = 5.0  # a tick whose wall clock ran this far ahead of the awake clock
+TICK_SECONDS = 0.5  # the longest wait of one tick of the pass loop
+STANDBY_GAP_MINUTES = 5.0  # a tick that ran this far over on either clock is a standby
 LOG_CAP = 1024 * 1024  # runner.log is rotated above this size
 LOCK_BYTE = 4096  # Windows locks this byte, so the pid in the first bytes stays readable
 AGENTS = ("claude", "opencode")
@@ -373,23 +374,26 @@ class PassInterrupted(SystemExit):
         self.output = output
 
 
-def standby_minutes(wall_gap: float, awake_gap: float) -> float:
-    """Minutes asleep in one tick (0.0 when the wall clock did not run ahead by the threshold)."""
-    asleep = (wall_gap - awake_gap) / 60
-    return asleep if asleep >= STANDBY_GAP_MINUTES else 0.0
+def gap_seconds(gap: float) -> float:
+    """Seconds a tick ran over its expected length; 0.0 below the standby threshold."""
+    over = gap - TICK_SECONDS
+    return over if over >= STANDBY_GAP_MINUTES * 60 else 0.0
 
 
 def record(event: dict[str, Any]) -> None:
     """Append a progress event; the log is information, so a failure never stops a pass."""
     try:
         progress.append(event)
-    except OSError:
+    except Exception:  # noqa: BLE001
         pass
 
 
-def run_pass(repo_dir: Path, minutes: float, agent: str = "claude") -> tuple[int, str, bool]:
+def run_pass(
+    repo_dir: Path, minutes: float, agent: str = "claude", stats: dict[str, float] | None = None
+) -> tuple[int, str, bool]:
     """(exit code, output, timed out). Everything the pass started is gone on return, also when
-    the runner is interrupted or told to stop."""
+    the runner is interrupted or told to stop. `stats` gets wall_minutes and awake_minutes (the
+    standby gaps left out) once the pass ran."""
     exe = shutil.which(agent)
     if not exe:
         return 127, f"{agent} is not on PATH", False
@@ -441,17 +445,23 @@ def run_pass(repo_dir: Path, minutes: float, agent: str = "claude") -> tuple[int
             except ValueError:  # not the main thread
                 pass
     timed_out = False
-    deadline = time.monotonic() + minutes * 60
-    last_wall, last_awake = time.time(), time.monotonic()
+    record({"kind": "pass-start", "at": progress.now()})
+    start_wall, start_mono = time.time(), time.monotonic()
+    deadline = start_mono + minutes * 60
+    last_wall, last_mono = start_wall, start_mono
+    slept_mono = 0.0  # standby seconds the monotonic clock counted (Windows): not awake time
 
     def tick() -> None:
-        nonlocal last_wall, last_awake
-        wall, awake = time.time(), time.monotonic()
-        asleep = standby_minutes(wall - last_wall, awake - last_awake)
-        last_wall, last_awake = wall, awake
-        if asleep:
-            record({"kind": "standby", "at": datetime.now().isoformat(timespec="seconds"),
-                    "asleep_minutes": round(asleep, 2)})
+        nonlocal last_wall, last_mono, deadline, slept_mono
+        wall, mono = time.time(), time.monotonic()
+        wall_gap, mono_gap = gap_seconds(wall - last_wall), gap_seconds(mono - last_mono)
+        last_wall, last_mono = wall, mono
+        if mono_gap:
+            deadline += mono_gap
+            slept_mono += mono_gap
+        if wall_gap or mono_gap:
+            record({"kind": "standby", "at": progress.now(),
+                    "asleep_minutes": round(max(wall_gap, mono_gap) / 60, 2)})
 
     interrupted: SystemExit | None = None
     try:
@@ -488,6 +498,9 @@ def run_pass(repo_dir: Path, minutes: float, agent: str = "claude") -> tuple[int
 
                 ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(job))  # type: ignore[attr-defined,unused-ignore]
     output = b"".join(chunks).decode("utf-8", errors="replace")
+    if stats is not None:
+        stats["wall_minutes"] = round((time.time() - start_wall) / 60, 3)
+        stats["awake_minutes"] = round((time.monotonic() - start_mono - slept_mono) / 60, 3)
     if interrupted is not None:
         raise PassInterrupted(interrupted.code, output)
     return proc.returncode, output, timed_out
@@ -515,12 +528,12 @@ def once(a: argparse.Namespace) -> int:
         if not work:
             say(log, "no work: nothing ready, in flight or requested")
             return 0
-        wall0, awake0 = time.time(), time.monotonic()
-        code, output, timed_out = run_pass(repo_dir, a.max_minutes, agent)
-        record({"kind": "pass-end", "at": datetime.now().isoformat(timespec="seconds"),
-                "result": "timeout" if timed_out else "done" if code == 0 else "failed",
-                "wall_minutes": round((time.time() - wall0) / 60, 3),
-                "awake_minutes": round((time.monotonic() - awake0) / 60, 3)})
+        stats: dict[str, float] = {}
+        code, output, timed_out = run_pass(repo_dir, a.max_minutes, agent, stats)
+        if code != 127:  # 127: the agent never started, so there was no pass
+            record({"kind": "pass-end", "at": progress.now(),
+                    "result": "timeout" if timed_out else "done" if code == 0 else "failed",
+                    **stats})
     except PassInterrupted as e:
         release_lock(fd, lock)
         fd = -1
