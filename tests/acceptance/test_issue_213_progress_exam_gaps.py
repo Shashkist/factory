@@ -15,6 +15,7 @@ Only made-up token-shaped strings are used, never a real value.
 # ruff: noqa: E501
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -25,8 +26,6 @@ from pathlib import Path
 
 import pytest
 from helpers import env
-
-from factory_tools.progress import content_hash
 
 ALLOWED = "https://github.com/Shashkist/factory/pull/7"
 LEAK = "leakmark"
@@ -58,6 +57,7 @@ def render(tmp_path: Path, e: dict[str, str] | None = None) -> tuple[dict, str]:
     out = tmp_path / "live.json"
     r = cli(tmp_path, "render", "--out", str(out), e=e)
     assert r.returncode == 0, r.stderr
+    assert "factory_progress:" not in r.stderr, r.stderr
     raw = out.read_text(encoding="utf-8")
     return json.loads(raw), raw
 
@@ -153,6 +153,13 @@ def without_clock(d: dict) -> dict:
     return {k: v for k, v in d.items() if k not in ("generated_at", "updated")}
 
 
+def expected_hash(view: dict) -> str:
+    """The content hash as the spec of the receiver's change check defines it, computed here on purpose and
+    not with the tool's own function: sha256 of the canonical JSON (sorted keys) of the whole view minus its
+    clock fields. A hash over fewer parts of the view would not equal it."""
+    return hashlib.sha256(json.dumps(without_clock(view), sort_keys=True).encode()).hexdigest()
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in ssh is a shell script")
 def test_successful_publish_receives_the_rendered_json_and_records_the_content_hash(tmp_path):
     e, got = stand_in_ssh(tmp_path)
@@ -171,21 +178,22 @@ def test_successful_publish_receives_the_rendered_json_and_records_the_content_h
     # the recorded hash is the content hash of the received view (the view minus its clock fields)
     h1 = recorded_hash(tmp_path)
     assert re.fullmatch(r"[0-9a-f]{16,}", h1), h1
-    assert h1 == content_hash(received)
+    assert h1 == expected_hash(received)
     # a re-publish of the same events (a later clock) records the same hash ...
     time.sleep(1.1)
     publish(tmp_path, e)
     assert recorded_hash(tmp_path) == h1
-    # ... and a change that keeps the same issue (a new sub-step on issue 7) records another one, and the
-    # receiver gets it
-    add(tmp_path, substep="a brand new substep", issue=7, e=e)
+    # ... and a change that leaves the issues part alone (a new sub-step on issue 7, same title) records
+    # another one, and the receiver gets it: only agents and log moved, so a hash over the issues alone, or
+    # without agents and log, would not change
+    add(tmp_path, title="see " + ALLOWED, substep="a brand new substep", issue=7, e=e)
     publish(tmp_path, e)
     received2 = json.loads(got.read_text(encoding="utf-8"))
-    assert {i["issue"] for i in received2["issues"]} == {i["issue"] for i in received["issues"]}
+    assert received2["issues"] == received["issues"], "premise: the issues part did not change"
     assert "a brand new substep" in json.dumps(received2)
     h2 = recorded_hash(tmp_path)
     assert h2 != h1
-    assert h2 == content_hash(received2)
+    assert h2 == expected_hash(received2)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in ssh is a shell script")
