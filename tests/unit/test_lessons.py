@@ -174,3 +174,33 @@ def test_bad_link_refused(tmp_path: Path, capsys: pytest.CaptureFixture[str]) ->
     assert lessons._add(_args(f, cause="new-one", link=["nope"])) == 2
     assert "--link" in capsys.readouterr().out
     assert f.read_text(encoding="utf-8") == TEXT
+
+
+def test_comma_link_refused_and_ledger_untouched(tmp_path: Path) -> None:
+    f = tmp_path / "L.md"
+    f.write_text("# Lessons\n", encoding="utf-8")
+    assert lessons._add(_args(f, cause="new-one", link=["#1", "#2,#3"])) == 2
+    assert f.read_text(encoding="utf-8") == "# Lessons\n"
+    assert lessons._add(_args(f, cause="new-one", link=["https://x.io/a,b"])) == 2
+
+
+def test_first_entry_goes_after_the_first_heading_block(tmp_path: Path) -> None:
+    f = tmp_path / "L.md"
+    f.write_text("# Lessons\n\n## How\n\ntext\n\n## Summary\n\nend\n", encoding="utf-8")
+    assert lessons._add(_args(f, cause="one-a")) == 0
+    assert lessons._add(_args(f, cause="two-b")) == 0
+    heads = [ln for ln in f.read_text(encoding="utf-8").splitlines() if ln.startswith("## ")]
+    assert [h.split(" · ")[0] for h in heads] == ["## How", "## L1", "## L2", "## Summary"]
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~", "````"])
+def test_fenced_heading_is_text(fence: str) -> None:
+    text = f"# T\n\n## How\n\n{fence}\n## L7 · x\ncause: a\n{fence}\n\n## L1 · r\ncause: b\n"
+    blocks = lessons.parse(text)
+    assert [e.number for e in lessons.entries_of(blocks)] == [1]
+    assert lessons.render(blocks) == text
+
+
+def test_fence_closes_only_with_a_matching_marker() -> None:
+    text = "# T\n\n```\n~~~\n## L7 · x\n```\n\n## L1 · r\n"
+    assert [e.number for e in lessons.entries_of(lessons.parse(text))] == [1]
