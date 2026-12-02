@@ -1,8 +1,10 @@
-"""Unit tests for D72: the runner identity in a claim, and the overwritten racer."""
+"""Unit tests for D72: the runner identity in a claim, and the race decided by comment id."""
 
 import json
+import re
 from argparse import Namespace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -13,13 +15,26 @@ def now_iso() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat()
 
 
-def test_default_host_is_a_hash_label_without_the_machine_name(
-    monkeypatch: pytest.MonkeyPatch,
+def test_default_host_is_random_kept_in_the_config_folder_and_not_the_machine_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(claims.socket, "gethostname", lambda: "My-Secret-Box")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     host = claims.default_host()
-    assert host == "host-" + claims.hashlib.sha256(b"My-Secret-Box").hexdigest()[:8]
-    assert "secret" not in host.lower()
+    assert re.fullmatch(r"host-[0-9a-f]{8}", host)
+    assert claims.default_host() == host
+    assert (tmp_path / "factory-tools" / "host-label").read_text().strip() == host
+
+
+def test_default_host_in_an_unusable_folder_is_fresh_and_says_so(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    monkeypatch.setenv("LOCALAPPDATA", str(blocker))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(blocker))
+    assert re.fullmatch(r"host-[0-9a-f]{8}", claims.default_host())
+    assert capsys.readouterr().err.strip()
 
 
 def test_runner_label() -> None:
@@ -27,76 +42,91 @@ def test_runner_label() -> None:
     assert claims.runner_label({"runner": {"agent": "a", "host": "h"}}) == "a@h"
 
 
-class Overwritten:
-    """gh whose PATCH is immediately overwritten by a rival's claim."""
+class Issue:
+    """gh over one issue: comments with server ids; a post gets the next id."""
 
-    def __init__(self) -> None:
-        self.body = claims.retraction("old", "")
+    def __init__(self, bodies: list[str]) -> None:
+        self.comments = {1000 + i: b for i, b in enumerate(bodies)}
         self.writes: list[list[str]] = []
 
     def __call__(self, argv: list[str]) -> str:
         if argv[:2] == ["issue", "view"]:
-            return json.dumps({"comments": [{"body": self.body, "url": "u#issuecomment-7"}]})
-        self.writes.append(argv)
-        if argv[0] == "api":
-            self.body = claims.render(
-                {"session": "rival", "branch": "b", "worktree": "", "claimed": now_iso(),
-                 "heartbeat": now_iso(), "step": "x"}
+            return json.dumps(
+                {"comments": [{"body": b, "url": "u#issuecomment-" + str(i)}
+                              for i, b in self.comments.items()]}
             )
+        self.writes.append(argv)
+        if argv[:2] == ["issue", "comment"]:
+            self.comments[max(self.comments, default=999) + 1] = argv[argv.index("--body") + 1]
+        elif argv[0] == "api":
+            self.comments[int(argv[3].rsplit("/", 1)[1])] = argv[-1][len("body="):]
         return ""
 
 
-def test_an_overwritten_racer_stands_down_and_writes_nothing_more(
+def claim_body(session: str, ago: float = 1) -> str:
+    beat = (datetime.now(UTC) - timedelta(minutes=ago)).replace(microsecond=0).isoformat()
+    return claims.render(
+        {"session": session, "branch": "b", "worktree": "", "claimed": beat,
+         "heartbeat": beat, "step": "x"}
+    )
+
+
+def args_for(session: str = "me", steal: bool = False) -> Namespace:
+    return Namespace(
+        number=5, session=session, branch="b", worktree="", step="", steal=steal,
+        reason="gone" if steal else "", stale_after=90.0, agent="claude", host="h", repo=None,
+    )
+
+
+def test_a_claim_over_a_released_comment_posts_a_new_one() -> None:
+    gh = Issue([claims.retraction("me", "")])
+    assert claims.cmd_claim(args_for(), gh) == 0
+    assert gh.writes[0][:2] == ["issue", "comment"]
+    assert len(gh.comments) == 2
+
+
+def test_a_loser_retracts_only_its_own_comment_and_names_the_winner(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    gh = Overwritten()
-    args = Namespace(
-        number=5, session="me", branch="b", worktree="", step="", steal=False, reason="",
-        stale_after=90.0, agent="claude", host="h", repo=None,
-    )
-    assert claims.cmd_claim(args, gh) == 1
-    err = capsys.readouterr().err
-    assert "Stood down" in err and "rival" in err
-    assert len(gh.writes) == 1 and gh.writes[0][0] == "api"
+    gh = Issue([])
+    posted = {"n": 0}
 
+    def racing(argv: list[str]) -> str:
+        out = gh(argv)
+        if argv[:2] == ["issue", "comment"] and not posted["n"]:
+            posted["n"] = 1
+            gh.comments[1] = claim_body("rival")
+        return out
 
-class Steal(Overwritten):
-    """A steal whose reused comment is overwritten by a rival before the read-back."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.body = claims.render(
-            {"session": "gone", "branch": "b", "worktree": "", "step": "x",
-             "claimed": "2020-01-01T00:00:00+00:00",
-             "heartbeat": "2020-01-01T00:00:00+00:00"}
-        )
-
-
-def test_a_steal_overwritten_before_the_read_back_has_one_winner(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    gh = Steal()
-    args = Namespace(
-        number=5, session="me", branch="b", worktree="", step="", steal=True, reason="gone",
-        stale_after=90.0, agent="claude", host="h", repo=None,
-    )
-    assert claims.cmd_claim(args, gh) == 1
+    assert claims.cmd_claim(args_for(), racing) == 1
     assert "Stood down" in capsys.readouterr().err
-    assert len(gh.writes) == 1
+    patched = [w[3] for w in gh.writes if w[0] == "api"]
+    assert len(patched) == 1 and not patched[0].endswith("/1")
+    assert "released" not in claims.parse_claim(gh.comments[1]) or False
+
+
+def test_a_steal_posts_a_new_comment_and_hides_the_stolen_claim() -> None:
+    old = claim_body("gone")
+    gh = Issue([old])
+    assert claims.cmd_claim(args_for(steal=True), gh) == 0
+    assert gh.comments[1000] == old
+    assert len(gh.comments) == 2
+    found, _ = claims.find_claim(5, gh)
+    assert found is not None and found["session"] == "me"
+
+
+def test_a_heartbeat_of_the_higher_id_claim_is_refused_and_writes_nothing(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    gh = Issue([claim_body("rival"), claim_body("me")])
+    beat = Namespace(number=5, session="me", step=None, blocked=None, repo=None)
+    assert claims.cmd_heartbeat(beat, gh) == 1
+    assert "rival" in capsys.readouterr().err
+    assert gh.writes == []
 
 
 def test_no_live_claim_in_the_read_back_does_not_stand_down() -> None:
-    class Empty(Overwritten):
-        def __call__(self, argv: list[str]) -> str:
-            if argv[:2] == ["issue", "view"]:
-                return json.dumps({"comments": []})
-            return ""
-
-    args = Namespace(
-        number=5, session="me", branch="b", worktree="", step="", steal=False, reason="",
-        stale_after=90.0, agent="claude", host="h", repo=None,
-    )
-    assert claims.cmd_claim(args, Empty()) == 0
+    assert claims.cmd_claim(args_for(), Issue([])) == 0
 
 
 def test_release_keeps_the_runner() -> None:
