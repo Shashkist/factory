@@ -305,11 +305,18 @@ def render(claim: Claim) -> str:
     return head + NL + said
 
 
-def retraction(session: str, reason: str, runner: Any = None) -> str:
-    """A claim withdrawn. Same marker, so the next reader finds one comment."""
+def retraction(
+    session: str, reason: str, runner: Any = None, stolen_from: Any = None
+) -> str:
+    """A claim withdrawn. Same marker, so the next reader finds one comment.
+
+    It keeps `stolen_from`, so the claim it replaced stays hidden after the release.
+    """
     data: dict[str, Any] = {"released": now(), "by": session, "session": session, "reason": reason}
     if runner:
         data["runner"] = runner
+    if stolen_from:
+        data["stolen_from"] = stolen_from
     payload = json.dumps(data)
     return (
         MARKER + NL + payload + NL + END + NL
@@ -342,6 +349,17 @@ def _id(comment_id: int | None) -> int:
     return comment_id if comment_id is not None else 10**18
 
 
+def _hidden(
+    c: Claim, cid: int | None, pool: list[tuple[Claim, int | None]]
+) -> bool:
+    """True when a claim of the pool with a higher comment id names this session in
+    `stolen_from` (only when it is set: two claims without it do not match)."""
+    who = c.get("session")
+    return bool(who) and any(
+        o.get("stolen_from") == who and _id(oid) > _id(cid) for o, oid in pool if o is not c
+    )
+
+
 def _live(
     claims: list[tuple[Claim, int | None]], stale_after: float
 ) -> list[tuple[Claim, int | None]]:
@@ -352,15 +370,8 @@ def _live(
         for c, cid in claims
         if "released" not in c and age_minutes(c.get("heartbeat", "")) < stale_after
     ]
-    out = [
-        (c, cid)
-        for c, cid in fresh
-        if not any(
-            o.get("stolen_from") == c.get("session") and _id(oid) > _id(cid)
-            for o, oid in fresh
-            if o is not c
-        )
-    ]
+    pool = fresh + [(c, cid) for c, cid in claims if "released" in c]
+    out = [(c, cid) for c, cid in fresh if not _hidden(c, cid, pool)]
     return sorted(out, key=lambda x: _id(x[1]))
 
 
@@ -379,12 +390,7 @@ def find_claim(
         return live[0]
     quiet = [
         (c, cid) for c, cid in claims
-        if "released" not in c
-        and not any(
-            o.get("stolen_from") == c.get("session") and _id(oid) > _id(cid)
-            for o, oid in claims
-            if "released" not in o and o is not c
-        )
+        if "released" not in c and not _hidden(c, cid, claims)
     ]
     return quiet[-1] if quiet else (None, None)
 
@@ -426,6 +432,23 @@ def write_comment(number: int, body: str, comment_id: int | None, run: Run = _ru
         )
 
 
+def _retract_older(
+    number: int,
+    read: list[tuple[Claim, int | None]],
+    session: str,
+    keep: int | None,
+    reason: str,
+    run: Run,
+) -> None:
+    """Retract every unreleased comment of the session except the one to keep."""
+    for c, cid in read:
+        if "released" in c or c.get("session") != session or cid is None or cid == keep:
+            continue
+        write_comment(
+            number, retraction(session, reason, c.get("runner"), c.get("stolen_from")), cid, run
+        )
+
+
 def cmd_claim(args: Any, run: Run = _run) -> int:
     run = scoped(run, getattr(args, "repo", None))
     claims = find_all_claims(args.number, run)
@@ -459,6 +482,16 @@ def cmd_claim(args: Any, run: Run = _run) -> int:
         print("--steal requires --reason", file=sys.stderr)
         return 1
     steals = bool(args.steal and target is not None)
+    # A plain claim over another session's quiet claim replaces it too: record it, so
+    # the quiet claim stays hidden once this one is released.
+    replaced = target.get("session") if steals and target is not None else None
+    if not steals:
+        quiet_others = [
+            c for c, _ in claims
+            if "released" not in c and c.get("session") != args.session
+            and not any(c is lc for lc, _ in live)
+        ]
+        replaced = quiet_others[-1].get("session") if quiet_others else None
 
     claim = {
         "session": args.session,
@@ -479,13 +512,19 @@ def cmd_claim(args: Any, run: Run = _run) -> int:
     if steals and target is not None:
         claim["stolen_from"] = target.get("session")
         claim["steal_reason"] = args.reason
+    elif replaced:
+        claim["stolen_from"] = replaced
+    elif own is not None and own[0].get("stolen_from"):
+        claim["stolen_from"] = own[0]["stolen_from"]
+        if own[0].get("steal_reason"):
+            claim["steal_reason"] = own[0]["steal_reason"]
 
     # Only the session's own LIVE comment is edited; a quiet one would keep its old
     # low id and beat a rival that posted first. Everything else is a new comment.
     own_live = own is not None and own in live
-    write_comment(
-        args.number, render(claim), own_id if own_live and not steals else None, run
-    )
+    edits = own_live and not steals
+    mine_before = {cid for c, cid in claims if c.get("session") == args.session}
+    write_comment(args.number, render(claim), own_id if edits else None, run)
 
     # READ AFTER WRITE, because the write is not a lock.
     #
@@ -499,19 +538,30 @@ def cmd_claim(args: Any, run: Run = _run) -> int:
     # assigns. Both sides run the same comparison over the same data, so both
     # reach the same answer without talking to each other, and the loser stands
     # down rather than both charging ahead.
+    def written(read: list[tuple[Claim, int | None]]) -> tuple[Claim, int | None] | None:
+        """The comment this call wrote: the edited one, or the own id not there before."""
+        found = [
+            (c, cid) for c, cid in read
+            if "released" not in c and c.get("session") == args.session
+            and (cid == own_id if edits else cid is not None and cid not in mine_before)
+        ]
+        return found[-1] if found else None
+
     claims_now = find_all_claims(args.number, run)
-    if _own(claims_now, args.session) is None:
+    mine = written(claims_now)
+    if mine is None:
         # My write is not in the read-back (a lagging read): read once more.
         claims_now = find_all_claims(args.number, run)
-    if _own(claims_now, args.session) is None:
+        mine = written(claims_now)
+    if mine is None:
         # Still absent: count it, last in id order.
-        claims_now.append((claim, None))
+        mine = (claim, None)
+        claims_now.append(mine)
     live_now = _live(claims_now, args.stale_after)
-    mine = _own(claims_now, args.session)
     if live_now and live_now[0][0].get("session") != args.session:
         winner = str(live_now[0][0].get("session"))
         # Retract MY comment, by id: never the winner's.
-        if mine is not None and mine[1] is not None:
+        if mine[1] is not None:
             write_comment(
                 args.number,
                 retraction(args.session, "stood down: " + winner + " claimed first"),
@@ -525,6 +575,8 @@ def cmd_claim(args: Any, run: Run = _run) -> int:
         )
         return 1
 
+    # I hold the issue: my older unreleased comments must not come back later.
+    _retract_older(args.number, claims_now, args.session, mine[1], "superseded", run)
     run(
         [
             "issue",
@@ -593,7 +645,8 @@ def cmd_heartbeat(args: Any, run: Run = _run) -> int:
 
 def cmd_release(args: Any, run: Run = _run) -> int:
     run = scoped(run, getattr(args, "repo", None))
-    own = _own(find_all_claims(args.number, run), args.session)
+    read = find_all_claims(args.number, run)
+    own = _own(read, args.session)
     existing, comment_id = own if own else find_claim(args.number, run)
     if not existing:
         print("#" + str(args.number) + " has no claim.", file=sys.stderr)
@@ -607,10 +660,17 @@ def cmd_release(args: Any, run: Run = _run) -> int:
         return 1
     write_comment(
         args.number,
-        retraction(args.session, args.reason or "", existing.get("runner")),
+        retraction(
+            args.session, args.reason or "", existing.get("runner"), existing.get("stolen_from")
+        ),
         comment_id,
         run,
     )
+    if own:
+        _retract_older(args.number, read, args.session, comment_id, args.reason or "", run)
+    # The inverse of `claim`: the issue goes back to the pool (`pick` lists ready issues).
+    run(["issue", "edit", str(args.number), "--add-label", OPEN_LABEL,
+         "--remove-label", CLAIM_LABEL])
     print("#" + str(args.number) + " released")
     return 0
 

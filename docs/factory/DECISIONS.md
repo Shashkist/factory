@@ -1095,3 +1095,11 @@ A claim that no live claim names in `stolen_from` is never hidden, so `stale` st
 3. A loser that cannot see its own comment in the read-back re-reads once and retracts by the id found.
 4. `default_host` creates the label file exclusively and re-reads it when it already exists.
 5. A claim with no comment id sorts last, not first.
+
+**Amendment 4 (review round 2 on PR #247).**
+1. A released claim keeps the `stolen_from` of the claim it withdrew and hides the lower-id claims of that session like a live one does, so a release leaves no claim behind (`status`, `stale`, `find_claim`, `pick`, `worktrees prune --issue`).
+2. A plain claim over another session's quiet claim records `stolen_from` (the newest such session; none when that session's claim is live, a live claim is never named). A repeated claim that edits its own live comment keeps its `stolen_from` and `steal_reason`.
+3. `release`, and a claim that wins, retract every older unreleased comment of the session (a retraction keeps `runner` and `stolen_from`). A heartbeat after the release therefore finds no claim and does not revive an old comment. `release` also puts `status:ready` back and removes `status:in-progress`, the inverse of `claim`, so `pick` lists the released issue.
+4. `stolen_from` is compared only when set: two claims without it never match.
+5. The comment a claim wrote is the own id that was not present before the write (the edited one when it edited), also when the session has a quiet older comment of its own; a late retraction by that id stands a loser down.
+6. Still open, not changed here: a stolen session's heartbeat revives its claim when the stealer went quiet (still one holder at a time, D90 item 2 read with amendment 3 item 1); a plain claim over several quiet sessions names only the newest.
