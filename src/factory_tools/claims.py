@@ -32,11 +32,9 @@ is the outcome this file exists to prevent.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import re
-import socket
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
@@ -195,30 +193,14 @@ def scoped(run: Run, repo: str | None) -> Run:
 def now() -> str:
     """This machine's clock, to the second.
 
-    TWO PROPERTIES OF THIS THAT THE TIEBREAK DEPENDS ON, both raised by a peer
-    reading the race path rather than running it. Neither is a bug today and
-    both are cheap to be wrong about later.
-
-    IT IS THE CLIENT'S CLOCK. Two runners on different machines (D72) each
-    stamp their own clock, so "earliest claim wins" means "whose clock is
-    behind wins" across machines; skew is accepted, because the stale age is
-    90 minutes and a race resolves inside a second. After the write each
-    claimant reads the claims back: one whose own live claim is gone while a
-    rival's is there (a racer overwrote the reused released comment) stands
-    down without writing, and otherwise both sides run the same comparison over
-    the same comments. An overwrite that lands after the other side's
-    read-back cannot be seen by it, so both proceed until the next heartbeat,
-    which says the claim is the other's (D72, accepted, bounded risk).
-
-    IT IS TRUNCATED TO THE SECOND, so two claims in the same second carry an
-    identical `claimed` and the tuple comparison falls through to the session
-    NAME. That is what makes the race resolvable at all -- both sides compute
-    the same answer with no negotiation -- but it means that inside any one
-    second the rule is not "first claim wins", it is "alphabetically-first
-    session name wins". Since a real race resolves inside a second by
-    definition, that is the common case rather than an edge one. The property
-    the lock actually owes you is that both sides reach the SAME verdict
-    without talking, and that holds either way.
+    IT IS THE CLIENT'S CLOCK, and it decides nothing about a race. Heartbeats
+    and the stale age use it, and skew is accepted, because the stale age is 90
+    minutes. Which of two live claims wins is decided by the server-assigned
+    comment id alone (D90): the lowest id wins, so both sides reach the same
+    verdict from the same comments after their read-back, whatever their clocks
+    and session names say. A write that lands after the other side's read-back
+    cannot be seen by it, so both go ahead until the next heartbeat, which says
+    the claim is the other's (accepted, bounded risk).
     """
     return datetime.now(UTC).replace(microsecond=0).isoformat()
 
@@ -248,9 +230,40 @@ def runner_label(claim: Claim) -> str:
     return "unknown"
 
 
+HOST_LABEL = re.compile(r"host-[0-9a-f]{8}")
+
+
+def _config_dir() -> Path:
+    """The local factory-tools folder: %LOCALAPPDATA% on Windows, else XDG config."""
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "factory-tools"
+
+
 def default_host() -> str:
-    """A short label for this machine; the raw machine name is never written."""
-    return "host-" + hashlib.sha256(socket.gethostname().encode()).hexdigest()[:8]
+    """A short random label for this machine, kept in `host-label` of the local folder.
+
+    Random, never derived from the machine name (a hash of it can be confirmed
+    by a guess). Generated once and read on later runs; an unusable folder gives
+    a fresh label for this run only, and says so on stderr.
+    """
+    path = _config_dir() / "host-label"
+    try:
+        stored = path.read_text(encoding="utf-8").strip()
+        if HOST_LABEL.fullmatch(stored):
+            return stored
+    except OSError:
+        pass
+    label = "host-" + os.urandom(4).hex()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(label + NL, encoding="utf-8")
+    except OSError:
+        print("note: the host label could not be kept in " + str(path.parent)
+              + "; using a fresh one for this run", file=sys.stderr)
+    return label
 
 
 def render(claim: Claim) -> str:
@@ -308,18 +321,52 @@ def find_all_claims(number: int, run: Run = _run) -> list[tuple[Claim, int | Non
     return out
 
 
-def find_claim(number: int, run: Run = _run) -> tuple[Claim | None, int | None]:
-    """The live claim on an issue, and the comment id to write through.
+def _live(
+    claims: list[tuple[Claim, int | None]], stale_after: float
+) -> list[tuple[Claim, int | None]]:
+    """The live claims, lowest comment id first: not released, heartbeat younger than
+    the stale age, and not named in the `stolen_from` of another live claim."""
+    fresh = [
+        (c, cid)
+        for c, cid in claims
+        if "released" not in c and age_minutes(c.get("heartbeat", "")) < stale_after
+    ]
+    out = [
+        (c, cid)
+        for c, cid in fresh
+        if not any(o.get("stolen_from") == c.get("session") and o is not c for o, _ in fresh)
+    ]
+    return sorted(out, key=lambda x: x[1] if x[1] is not None else 0)
 
-    A released claim still yields its comment id: reusing it keeps one claim
-    comment per issue instead of a stack of them, which is what makes a
-    heartbeat cheap enough to run on every step.
+
+def find_claim(
+    number: int, run: Run = _run, stale_after: float = DEFAULT_STALE_AFTER.total_seconds() / 60
+) -> tuple[Claim | None, int | None]:
+    """The claim to show for an issue, and its comment id.
+
+    The race winner (lowest id) among the live claims; with none live, the newest
+    unreleased claim that no live claim names in `stolen_from` (a quiet one, for
+    `stale`); else None.
     """
     claims = find_all_claims(number, run)
-    for claim, cid in claims:
-        if "released" not in claim:
-            return claim, cid
-    return (None, claims[0][1]) if claims else (None, None)
+    live = _live(claims, stale_after)
+    if live:
+        return live[0]
+    stolen = {
+        c.get("stolen_from") for c, _ in claims
+        if "released" not in c and c.get("stolen_from")
+    }
+    quiet = [
+        (c, cid) for c, cid in claims
+        if "released" not in c and c.get("session") not in stolen
+    ]
+    return quiet[-1] if quiet else (None, None)
+
+
+def _own(claims: list[tuple[Claim, int | None]], session: str) -> tuple[Claim, int | None] | None:
+    """The session's newest unreleased claim comment, if any."""
+    mine = [(c, cid) for c, cid in claims if "released" not in c and c.get("session") == session]
+    return mine[-1] if mine else None
 
 
 def age_minutes(iso: str) -> float:
@@ -335,6 +382,7 @@ def age_minutes(iso: str) -> float:
 
 
 def write_comment(number: int, body: str, comment_id: int | None, run: Run = _run) -> None:
+    """Post a new comment (no id), or edit the session's OWN comment by id."""
     if comment_id is None:
         run(["issue", "comment", str(number), "--body", body])
     else:
@@ -352,53 +400,43 @@ def write_comment(number: int, body: str, comment_id: int | None, run: Run = _ru
         )
 
 
-def live_rivals(
-    number: int,
-    session: str,
-    stale_after: float,
-    run: Run = _run,
-    ignore: str | None = None,
-) -> list[tuple[Claim, int | None]]:
-    """Other sessions' claims that are neither released nor yet abandoned."""
-    return [
-        (c, cid)
-        for c, cid in find_all_claims(number, run)
-        if "released" not in c
-        and c.get("session") != session
-        and (ignore is None or c.get("session") != ignore)
-        and age_minutes(c.get("heartbeat", "")) < stale_after
-    ]
-
-
 def cmd_claim(args: Any, run: Run = _run) -> int:
     run = scoped(run, getattr(args, "repo", None))
-    existing, comment_id = find_claim(args.number, run)
+    claims = find_all_claims(args.number, run)
+    live = _live(claims, args.stale_after)
+    own = _own(claims, args.session)
+    own_id = own[1] if own else None
+    # The live claim of another session that holds the issue against me: the lowest
+    # id, unless my own live comment has a lower one.
+    others = [(c, cid) for c, cid in live if c.get("session") != args.session]
+    blocker = None
+    if others and (own is None or own not in live or (others[0][1] or 0) < (own_id or 0)):
+        blocker = others[0][0]
 
-    if existing and existing.get("session") != args.session:
-        age = age_minutes(existing.get("heartbeat", ""))
-        if age < args.stale_after and not args.steal:
-            print(
-                "#" + str(args.number) + " is claimed by " + str(existing.get("session"))
-                + " (branch " + str(existing.get("branch"))
-                + ", heartbeat " + format(age, ".0f") + "m ago)." + NL
-                + "Ask them, or --steal with --reason if you know they are gone.",
-                file=sys.stderr,
-            )
-            return 1
-        if args.steal and not args.reason:
-            print("--steal requires --reason", file=sys.stderr)
-            return 1
+    if blocker and not args.steal:
+        age = age_minutes(blocker.get("heartbeat", ""))
+        print(
+            "#" + str(args.number) + " is claimed by " + str(blocker.get("session"))
+            + " (branch " + str(blocker.get("branch"))
+            + ", heartbeat " + format(age, ".0f") + "m ago)." + NL
+            + "Ask them, or --steal with --reason if you know they are gone.",
+            file=sys.stderr,
+        )
+        return 1
+    target = blocker
+    if args.steal and target is None:
+        quiet = [c for c, _ in claims if "released" not in c and c.get("session") != args.session]
+        target = quiet[-1] if quiet else None
+    if args.steal and target is not None and not args.reason:
+        print("--steal requires --reason", file=sys.stderr)
+        return 1
+    steals = bool(args.steal and target is not None)
 
-    keep_claimed_at = (
-        existing.get("claimed")
-        if existing and existing.get("session") == args.session
-        else now()
-    )
     claim = {
         "session": args.session,
         "branch": args.branch,
         "worktree": args.worktree or "",
-        "claimed": keep_claimed_at,
+        "claimed": own[0].get("claimed") if own and not steals else now(),
         "heartbeat": now(),
         "step": args.step or "claimed",
         "runner": {
@@ -410,37 +448,12 @@ def cmd_claim(args: Any, run: Run = _run) -> int:
             or default_host(),
         },
     }
-    if args.steal and existing:
-        claim["stolen_from"] = existing.get("session")
+    if steals and target is not None:
+        claim["stolen_from"] = target.get("session")
         claim["steal_reason"] = args.reason
 
-    write_comment(args.number, render(claim), comment_id, run)
-
-    # An overwritten racer: two racers can PATCH one reused released comment, and
-    # the second write erases the first. If my live claim is not there, I lost.
-    # Nothing more is written (no retraction, no label edit).
-    claims_now = find_all_claims(args.number, run)
-    holder = next(
-        (
-            str(c.get("session"))
-            for c, _ in claims_now
-            if "released" not in c
-            and c.get("session") != args.session
-            and c.get("session") != claim.get("stolen_from")
-            and age_minutes(c.get("heartbeat", "")) < args.stale_after
-        ),
-        None,
-    )
-    mine_there = any(
-        c.get("session") == args.session and "released" not in c for c, _ in claims_now
-    )
-    if not mine_there and holder is not None:
-        print(
-            "#" + str(args.number) + " was claimed by " + holder
-            + " at the same moment and your claim was overwritten. Stood down.",
-            file=sys.stderr,
-        )
-        return 1
+    # Only the session's own live comment is edited; everything else is a new comment.
+    write_comment(args.number, render(claim), None if steals else own_id, run)
 
     # READ AFTER WRITE, because the write is not a lock.
     #
@@ -450,46 +463,32 @@ def cmd_claim(args: Any, run: Run = _run) -> int:
     # immediately, so reading them back is the only way to learn the race
     # happened at all.
     #
-    # The tie-break is the earliest `claimed`, with the session name settling
-    # an identical instant. Both sides run the same comparison over the same
-    # data, so both reach the same answer without talking to each other -- and
-    # the loser stands down rather than both charging ahead, which is the
-    # outcome this whole file exists to prevent.
-    rivals = live_rivals(
-        args.number, args.session, args.stale_after, run, claim.get("stolen_from")
-    )
-    if rivals:
-        mine = (claim["claimed"], args.session)
-        winner = min((c.get("claimed", ""), c.get("session", "")) for c, _ in rivals)
-        if winner < mine:
-            # Retract MY comment, by id -- not "the claim on this issue".
-            # `find_claim` returns the first live claim it sees, which in a
-            # race is as likely to be the winner's as mine, and releasing
-            # the winner's claim while standing down would unlock the issue
-            # for the session that just won it.
-            mine_id = next(
-                (
-                    cid
-                    for c, cid in find_all_claims(args.number, run)
-                    if c.get("session") == args.session and "released" not in c
-                ),
-                None,
+    # The winner is the live claim with the lowest comment id, which the server
+    # assigns. Both sides run the same comparison over the same data, so both
+    # reach the same answer without talking to each other, and the loser stands
+    # down rather than both charging ahead.
+    claims_now = find_all_claims(args.number, run)
+    if _own(claims_now, args.session) is None:
+        # My write is not in the read-back (a lagging read): count it, last in id order.
+        claims_now.append((claim, 10**18))
+    live_now = _live(claims_now, args.stale_after)
+    mine = _own(claims_now, args.session)
+    if live_now and live_now[0][0].get("session") != args.session:
+        winner = str(live_now[0][0].get("session"))
+        # Retract MY comment, by id: never the winner's.
+        if mine is not None and mine[1] is not None and mine[1] < 10**18:
+            write_comment(
+                args.number,
+                retraction(args.session, "stood down: " + winner + " claimed first"),
+                mine[1],
+                run,
             )
-            if mine_id is not None:
-                write_comment(
-                    args.number,
-                    retraction(
-                        args.session, "stood down: " + winner[1] + " claimed first"
-                    ),
-                    mine_id,
-                    run,
-                )
-            print(
-                "#" + str(args.number) + " was claimed by " + winner[1]
-                + " at the same moment and they were first. Stood down.",
-                file=sys.stderr,
-            )
-            return 1
+        print(
+            "#" + str(args.number) + " was claimed by " + winner
+            + " at the same moment and their claim has the lower comment id. Stood down.",
+            file=sys.stderr,
+        )
+        return 1
 
     run(
         [
@@ -508,16 +507,30 @@ def cmd_claim(args: Any, run: Run = _run) -> int:
 
 def cmd_heartbeat(args: Any, run: Run = _run) -> int:
     run = scoped(run, getattr(args, "repo", None))
-    existing, comment_id = find_claim(args.number, run)
-    if not existing:
-        print(
-            "#" + str(args.number) + " has no claim to beat. Run `claim` first.",
-            file=sys.stderr,
-        )
+    claims = find_all_claims(args.number, run)
+    own = _own(claims, args.session)
+    if own is None:
+        other, _ = find_claim(args.number, run)
+        if other:
+            print(
+                "#" + str(args.number) + " is " + str(other.get("session")) + "'s, not yours.",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                "#" + str(args.number) + " has no claim to beat. Run `claim` first.",
+                file=sys.stderr,
+            )
         return 1
-    if existing.get("session") != args.session:
+    existing, comment_id = own
+    live = _live(claims, DEFAULT_STALE_AFTER.total_seconds() / 60)
+    others = [(c, cid) for c, cid in live if c.get("session") != args.session]
+    # A live claim of another session wins over mine when mine is quiet or stolen
+    # from, or when it has the lower comment id: say so, write nothing.
+    if others and (own not in live or (others[0][1] or 0) < (comment_id or 0)):
         print(
-            "#" + str(args.number) + " is " + str(existing.get("session")) + "'s, not yours.",
+            "#" + str(args.number) + " is " + str(others[0][0].get("session"))
+            + "'s, not yours.",
             file=sys.stderr,
         )
         return 1
@@ -545,7 +558,8 @@ def cmd_heartbeat(args: Any, run: Run = _run) -> int:
 
 def cmd_release(args: Any, run: Run = _run) -> int:
     run = scoped(run, getattr(args, "repo", None))
-    existing, comment_id = find_claim(args.number, run)
+    own = _own(find_all_claims(args.number, run), args.session)
+    existing, comment_id = own if own else find_claim(args.number, run)
     if not existing:
         print("#" + str(args.number) + " has no claim.", file=sys.stderr)
         return 0
@@ -890,7 +904,7 @@ def add_commands(sub: Any) -> None:
     c.add_argument("--steal", action="store_true")
     c.add_argument("--reason")
     c.add_argument("--agent", help="runner agent (env FACTORY_RUNNER_AGENT, default claude)")
-    c.add_argument("--host", help="runner host label (env FACTORY_RUNNER_HOST, default hashed)")
+    c.add_argument("--host", help="runner host label (env FACTORY_RUNNER_HOST, default random)")
     c.add_argument(
         "--stale-after", type=float, default=DEFAULT_STALE_AFTER.total_seconds() / 60
     )
