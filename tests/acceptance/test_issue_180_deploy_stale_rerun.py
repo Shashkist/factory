@@ -14,8 +14,11 @@ Contract (exit codes: green 0, red 1, pending 3; D63 stays as written, this narr
    a. the CI run that completed last (by `updated_at`) at or before the Deploy's `created_at` is
       also the newest CI run created for the Deploy's `head_sha` (a rerun of an older CI run
       completes last but is not the newest created, so the Deploy it fires does not count);
-   b. the Deploy names its commit (run title "Deploy <full sha>") and that commit is the asked
-      one or a descendant of it.
+   b. the Deploy names its commit (run title "Deploy <full sha>"), that commit is the asked
+      one or a descendant of it, AND the named commit is at or after the head of the newest CI
+      run created before the Deploy (the run D63's test picked). A Deploy that skipped as stale
+      for an older commit X that it names does not count for X: the title says what the Deploy
+      tried to deploy, and X is behind what CI had already passed.
    A Deploy that does not count is skipped like a cancelled run: the next older Deploy decides,
    and with none, the answer is pending.
 2. D63's test is kept as a necessary condition even for a Deploy that names the asked commit:
@@ -91,14 +94,50 @@ def test_the_stale_rerun_deploy_does_not_hide_a_green_one_of_y(world: World) -> 
     expect(world.status(S2), "green", 0)
 
 
-def test_the_stale_rerun_deploy_naming_the_older_commit_counts_for_that_commit(
+def test_the_stale_rerun_deploy_naming_the_older_commit_does_not_count_for_it(
     world: World,
 ) -> None:
-    # Asked S1: the Deploy names S1 (rule 1b) and D63's test holds (S2's CI, newer, was green
-    # before it): green. Only the asked commit's own naming Deploy can say so.
+    # Asked X = S1. X's CI was rerun; Y = S2's own Deploy failed; the rerun's Deploy (head Y,
+    # title "Deploy X") skipped as stale and ended success. X is behind S2's CI, the newest
+    # created before that Deploy, so rule 1b fails and the Deploy does not count for X. The next
+    # older Deploy that counts is Y's own failed one, which names a descendant of X: red.
     two_ci(world, s1_done=20)
+    deploy(world, S2, S2, conclusion="failure", created=10.5, completed=12)
     deploy(world, S2, S1, created=20.5, completed=21)
-    expect(world.status(S1), "green", 0)
+    expect(world.status(S1), "red", 1)
+
+
+def test_the_stale_rerun_deploy_at_a_docs_only_head_naming_the_older_commit_does_not_count(
+    world: World,
+) -> None:
+    # Same, but main's head D = S3 is docs-only: no CI run at the Deploy's head. The newest CI
+    # created before the Deploy is still S2's, so "Deploy S1" does not count for S1: red.
+    two_ci(world, s1_done=20)
+    deploy(world, S2, S2, conclusion="failure", created=10.5, completed=12)
+    deploy(world, S3, S1, created=20.5, completed=21)
+    expect(world.status(S1), "red", 1)
+
+
+def test_concurrent_pushes_the_late_deploy_of_the_older_one_does_not_count_for_it(
+    world: World,
+) -> None:
+    # Y1 = S1 < Y2 = S2 pushed together. CI(Y2) finishes first (10), Y2's Deploy fails; CI(Y1)
+    # finishes later (15) and its Deploy, "Deploy Y1" with head Y2, skips as stale and ends
+    # success. Y1 never reached the server and Y2's failed Deploy carries it: red, not green.
+    two_ci(world, s1_done=15)
+    deploy(world, S2, S2, conclusion="failure", created=10.5, completed=12)
+    deploy(world, S2, S1, created=15.5, completed=16)
+    expect(world.status(S1), "red", 1)
+
+
+def test_an_untitled_green_deploy_stays_green_when_a_later_ci_at_its_head_is_created(
+    world: World,
+) -> None:
+    # A workflow_dispatch CI at the same head, created after the Deploy, changes nothing.
+    two_ci(world)
+    deploy(world, S2, None, created=11, completed=13)
+    world.run_on("CI", S2, event="workflow_dispatch", created=20, completed=21)
+    expect(world.status(S2), "green", 0)
 
 
 # ---------------------------- 2: the rule, both branches (CI order, or the Deploy names itself)
