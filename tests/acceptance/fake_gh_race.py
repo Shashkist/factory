@@ -21,6 +21,14 @@ calls made so far (so every later call has an index >= fired_at):
         write wins, as on GitHub), so the first writer's text is gone.
     {"on": "comment", "repo": "o/n", "issue": "5", "add_body": "<text>"}
         after a new comment is posted on that issue, the rival's comment appears behind it.
+        Optional "id": the rival's comment gets that id instead of the next one (a lower id
+        stands for a write the server ordered first); it still shows up behind ours in the list.
+        Optional "hidden": true keeps it out of every read until the test moves it from
+        `pending` into the issue's comments (a write the other side's read-back did not see).
+
+A state key `"lag_once": [<comment id>, ...]` makes the first `issue view` that would show one of
+those comments leave it out (a read that lags behind the write); the key is then cleared, so
+every later read shows it.
 """
 
 import json
@@ -120,12 +128,23 @@ def fire(kind: str, repo_key: str, **match: object) -> None:
                         c["body"] = hook["set_body"]
         else:
             issue = issues_of(repo_key)[hook["issue"]]
-            cid = s["next_id"]
-            s["next_id"] += 1
+            if "id" in hook:
+                cid = hook["id"]
+            else:
+                cid = s["next_id"]
+                s["next_id"] += 1
             url = "https://github.com/" + repo_key + "/issues/" + hook["issue"]
-            issue["comments"].append(
-                {"id": cid, "body": hook["add_body"], "url": url + "#issuecomment-" + str(cid)}
-            )
+            comment = {
+                "id": cid,
+                "body": hook["add_body"],
+                "url": url + "#issuecomment-" + str(cid),
+            }
+            if hook.get("hidden"):
+                s.setdefault("pending", []).append(
+                    {"repo": repo_key, "issue": hook["issue"], "comment": comment}
+                )
+            else:
+                issue["comments"].append(comment)
         hook["fired_at"] = len(s["calls"])
 
 
@@ -150,7 +169,13 @@ elif args[:2] == ["issue", "view"]:
     it = issues_of(repo).get(args[2].lstrip("#"))
     if it is None:
         fail("issue not found")
-    print(json.dumps(shaped(args[2].lstrip("#"), it)))
+    view = shaped(args[2].lstrip("#"), it)
+    lag = s.get("lag_once") or []
+    if any(c["id"] in lag for c in view["comments"]):
+        view["comments"] = [c for c in view["comments"] if c["id"] not in lag]
+        s["lag_once"] = []
+        save(s)
+    print(json.dumps(view))
 elif args[:2] == ["issue", "list"]:
     state = (values("--state", "-s") or ["open"])[-1].lower()
     wanted = values("--label", "-l")

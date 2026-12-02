@@ -7,13 +7,15 @@ sitecustomize that redirects `gh` subprocess calls, as in the issue #12 exam.
 Contract (D72 items 1-5):
   1  `claim` writes `runner: {"agent": ..., "host": ...}` into the claim JSON. agent: `--agent`,
      else FACTORY_RUNNER_AGENT, else `claude`. host: `--host`, else FACTORY_RUNNER_HOST, else
-     `host-` plus the first 8 hex characters of the SHA-256 of the machine name; the raw
-     machine name is never written. `heartbeat` keeps the field.
+     a random `host-` plus 8 hex characters kept in the local factory-tools folder (D90, #198;
+     it was a hash of the machine name before); the raw machine name is never written.
+     `heartbeat` keeps the field.
   2  The comment's human line, and the `status` and `stale` rows, say `<agent>@<host>`; a claim
      without `runner` reads as `unknown` and every rule treats it as before.
-  3  After its write the claimant reads the claims back. If its own live claim is gone (another
-     racer overwrote the reused released comment), it exits 1 with a message containing
-     "Stood down" and writes nothing more. The ordinary race still has exactly one winner.
+  3  After its write the claimant reads the claims back. The lowest comment id among live claims
+     wins (D90, #198; the overwrite of a reused released comment no longer exists, see the
+     issue #198 exam). A claimant that loses exits 1 with a message containing "Stood down".
+     The ordinary race still has exactly one winner.
   4  A live claim of another runner is refused; a stale one is taken with `--steal --reason`.
   5  After losing, `pick` does not offer the claimed issue.
 """
@@ -193,6 +195,9 @@ class World:
                 "FAKE_GH_STATE": str(self.state_path),
                 "HOME": str(self.home),
                 "USERPROFILE": str(self.home),
+                # The host label lives in the user's config folder: never the real one (#198).
+                "LOCALAPPDATA": str(self.base / "local-config"),
+                "XDG_CONFIG_HOME": str(self.base / "local-config"),
             }
         )
         e["PYTHONPATH"] = str(self.site) + os.pathsep + e["PYTHONPATH"]
@@ -291,7 +296,7 @@ def machine_names() -> set[str]:
     return {n for n in names if n}
 
 
-def test_default_agent_is_claude_and_default_host_is_a_hash_of_the_machine_name(
+def test_default_agent_is_claude_and_default_host_is_a_random_label_not_a_hash_of_the_machine_name(
     world: World,
 ) -> None:
     r = world.claim("sess-a")
@@ -299,12 +304,12 @@ def test_default_agent_is_claude_and_default_host_is_a_hash_of_the_machine_name(
     runner = the_claim(world)["runner"]
     assert runner["agent"] == "claude"
     assert re.fullmatch(r"host-[0-9a-f]{8}", runner["host"]), runner["host"]
-    wanted = {
+    unwanted = {
         "host-" + hashlib.sha256(variant.encode()).hexdigest()[:8]
         for n in machine_names()
         for variant in (n, n.lower(), n.upper())
     }
-    assert runner["host"] in wanted
+    assert runner["host"] not in unwanted
 
 
 def test_default_host_is_stable_between_claims(world: World) -> None:
@@ -410,35 +415,13 @@ def released_comment(world: World) -> int:
 RIVAL = {"agent": "opencode", "host": "vps-1"}
 
 
-@pytest.mark.parametrize("rival_claimed_offset", [-10, 5], ids=["rival-earlier", "rival-later"])
-def test_a_racer_whose_write_was_overwritten_stands_down_and_writes_nothing_more(
-    world: World, rival_claimed_offset: int
-) -> None:
-    cid = released_comment(world)
-    rival_body = claim_text(
-        "rival-sess", "f/5-rival", claimed_offset=rival_claimed_offset, runner=RIVAL
-    )
-    # The rival's write lands on the same reused comment right after ours: ours is gone.
-    world.add_hook({"on": "patch", "repo": REPO, "comment_id": cid, "set_body": rival_body})
-    labels_before = world.labels()
-
-    r = world.claim_as("sess-a", "claude", "laptop")
-
-    hook = world.state()["hooks"][0]
-    assert hook["fired_at"] is not None, "the scenario never overwrote the racer's write"
-    assert r.returncode == 1, r.stdout + r.stderr
-    assert "Stood down" in r.stdout + r.stderr
-    # Exactly one live claim remains: the rival's, untouched.
-    assert world.bodies() == [rival_body]
-    assert world.live_sessions() == ["rival-sess"]
-    # The loser wrote nothing after it saw it had lost: no comment, no edit, no label change.
-    assert world.mutating_calls_after(hook["fired_at"]) == []
-    assert world.labels() == labels_before
-
-
 def test_a_new_comment_race_lost_to_an_earlier_rival_leaves_one_claim(world: World) -> None:
+    # D90: the rival that wrote first is the one with the lower comment id (the clock no longer
+    # decides), so the rival's comment gets an id below the claimant's own.
     rival_body = claim_text("rival-sess", "f/5-rival", claimed_offset=-10, runner=RIVAL)
-    world.add_hook({"on": "comment", "repo": REPO, "issue": "5", "add_body": rival_body})
+    world.add_hook(
+        {"on": "comment", "repo": REPO, "issue": "5", "add_body": rival_body, "id": 1}
+    )
     r = world.claim_as("sess-a", "claude", "laptop")
     assert world.state()["hooks"][0]["fired_at"] is not None
     assert r.returncode == 1, r.stdout + r.stderr
@@ -504,9 +487,10 @@ def test_a_stale_claim_from_another_runner_is_taken_with_steal_and_reason(world:
 
 
 def test_after_losing_pick_does_not_offer_the_claimed_issue(world: World) -> None:
-    cid = released_comment(world)
     rival_body = claim_text("rival-sess", "f/5-rival", claimed_offset=-10, runner=RIVAL)
-    world.add_hook({"on": "patch", "repo": REPO, "comment_id": cid, "set_body": rival_body})
+    world.add_hook(
+        {"on": "comment", "repo": REPO, "issue": "5", "add_body": rival_body, "id": 1}
+    )
     lost = world.claim_as("sess-a", "claude", "laptop")
     assert lost.returncode == 1, lost.stdout + lost.stderr
     # The rival's claim is what the issue carries now, as a real rival would have left it.
