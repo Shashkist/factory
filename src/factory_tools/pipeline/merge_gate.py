@@ -10,6 +10,7 @@ import re
 from collections.abc import Hashable
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import yaml
 
@@ -480,12 +481,52 @@ def _ci_workflow() -> str:
 
 
 def _ci_run_shas(run: claims.Run, repo: str | None, branch: str, workflow: str) -> set[str]:
-    """The distinct head SHAs (lower case) of the branch's runs of the CI workflow (D89)."""
-    text = claims.scoped(run, repo)(
-        ["run", "list", "--branch", branch, "--workflow", workflow,
-         "--json", "headSha", "--limit", "1000"]
-    )
-    return {str(r["headSha"]).lower() for r in json.loads(text) if r.get("headSha")}
+    """The head SHAs (lower case) of the branch's runs of the CI workflow, read through the API.
+
+    Raises ValueError on an answer that is not the runs listing.
+    """
+    if not branch:
+        raise ValueError("no head branch")
+    base = f"repos/{repo}" if repo else "repos/{owner}/{repo}"
+    path = f"{base}/actions/runs?branch={quote(branch, safe='/')}&per_page=100"
+    text = run(["api", "--paginate", path])
+    decoder = json.JSONDecoder()
+    shas: set[str] = set()
+    pos = 0
+    while pos < len(text):
+        if text[pos].isspace():
+            pos += 1
+            continue
+        page, pos = decoder.raw_decode(text, pos)
+        runs = page.get("workflow_runs") if isinstance(page, dict) else None
+        if not isinstance(runs, list) or not all(isinstance(r, dict) for r in runs):
+            raise ValueError("the answer is not a list of workflow runs")
+        shas |= {
+            str(r["head_sha"]).lower()
+            for r in runs
+            if r.get("name") == workflow and r.get("head_sha")
+        }
+    return shas
+
+
+def _count_rounds(commits: list[tuple[str, bool, bool]], shas: set[str]) -> int:
+    """CI rounds (D89): `(oid, exam_only, decisions_only)` in push order against the run SHAs.
+
+    A run on a commit that is not exam-only is a round only if the commits since the previous
+    run (up to it) hold one that is neither exam-only nor decisions-only.
+    """
+    rounds = 0
+    real = False
+    for oid, exam_only, decisions_only in commits:
+        real = real or not (exam_only or decisions_only)
+        if oid.lower() in shas and not exam_only:
+            rounds += real
+            real = False
+    return rounds
+
+
+def _read_error(e: Exception) -> str:
+    return str(e).split(" failed: ", 1)[-1].strip()[:200]
 
 
 def _commit_reasons(
@@ -495,13 +536,15 @@ def _commit_reasons(
     exam_paths: list[str] | None = None,
     ci_paths: list[str] | None = None,
     ci_workflow: str | None = None,
+    decisions: str = DECISIONS,
 ) -> list[str]:
     """Exam-with-code mixing per commit, CI rounds, and (with globs given) exam with CI surface.
 
-    A CI round is a CI run on a distinct head SHA whose commit is not exam-only (D89).
+    A CI round is a CI run on a distinct head SHA whose commit is not exam-only, with a commit
+    that is neither exam-only nor decisions-only since the previous run (D89).
     """
     reasons = []
-    exam_only: set[str] = set()
+    kinds: list[tuple[str, bool, bool]] = []
     all_names: list[str] = []
     for commit in pr.get("commits") or []:
         oid = commit["oid"]
@@ -513,16 +556,19 @@ def _commit_reasons(
             _is_code(n, exam_paths) for n in names
         ):
             reasons.append(f"commit {oid[:7]} changes tests/acceptance together with code")
-        if names and all(_is_exam(n, exam_paths) for n in names):
-            exam_only.add(oid.lower())
+        kinds.append((
+            oid,
+            bool(names) and all(_is_exam(n, exam_paths) for n in names),
+            bool(names) and all(n == decisions for n in names),
+        ))
     try:
         shas = _ci_run_shas(
             run, repo, pr.get("headRefName") or "", ci_workflow or _ci_workflow()
         )
     except (RuntimeError, OSError, ValueError, KeyError, TypeError) as e:
-        reasons.append(f"ci rounds cannot be read: {str(e)[:100]}")
+        reasons.append(f"ci rounds cannot be read: {_read_error(e)}")
     else:
-        ci_rounds = len(shas - exam_only)
+        ci_rounds = _count_rounds(kinds, shas)
         if ci_rounds > MAX_CI_ROUNDS:
             reasons.append(f"ci round {ci_rounds} is over the limit of {MAX_CI_ROUNDS}")
     if (
@@ -630,7 +676,7 @@ def decide(
                 for n, ks in sorted(by_entry.items())
             ]
 
-    reasons += _commit_reasons(pr, run, repo, exam_paths, ci_paths)
+    reasons += _commit_reasons(pr, run, repo, exam_paths, ci_paths, decisions=decisions)
     return reasons + _claim_reasons(pr, session, gh)
 
 

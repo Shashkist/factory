@@ -1048,7 +1048,7 @@ in force · factory · 2026-12-02 · revertible
 **Decision.** Keep every older exam as strict as it is:
 1. A CI round is a run of the PR's CI workflow (`ship.ci`, default `CI`) on a distinct head SHA of the PR's branch; re-runs of one SHA are one round; runs of other workflows or branches never count.
 2. A SHA whose commit is exam-only under the gate's exam globs (the default `tests/acceptance/**`, or `--exam-paths`) never counts, even when it has a run: an exam-first push is not a fix round. So the #75 cases keep their meaning: without the option the nested commits are code and their runs count; with it they are exam and do not.
-3. Commits without a run never count (decision-only commits pushed together with code).
+3. Commits without a run never count. A run counts as a round only when the PR commits after the previous run's SHA, up to and including its own, hold at least one commit that is neither exam-only nor decisions-only (the decisions path is the gate's `--decisions` setting): a push that only adds a D-entry is no round, even with its own run; code that precedes an exam-only run is counted by the next run.
 4. Rounds of a PR named in the body as "Replaces #n" are not counted; the review-round limit already follows rounds across PRs through D-entries.
 5. If the runs cannot be read, the gate holds with a reason naming the CI rounds.
 6. The message shape "ci round N is over the limit of 5" stays.
