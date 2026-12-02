@@ -63,10 +63,12 @@ describe('factory-ready', () => {
 """,
 )
 PY_EXAM = "uv run --with pytest pytest tests/acceptance -q --junitxml=acceptance.xml"
+PY_EXAM_NO_PROJECT = PY_EXAM.replace("uv run ", "uv run --no-project ")
 JS_EXAM = (
     "node --test --test-reporter=junit --test-reporter-destination=acceptance.xml "
     "tests/acceptance/*.test.mjs"
 )
+JS_EXTENSIONS = ("mjs", "js")
 CLAUDE_SECTION = f"""{BEGIN}
 ## Factory
 
@@ -142,14 +144,28 @@ def prerequisites(path: Path) -> tuple[Path, dict[str, Any]]:
     return root, repo
 
 
+def read_pyproject(py: Path) -> dict[str, Any]:
+    try:
+        return tomllib.loads(py.read_text("utf-8"))
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+        raise Stop("pyproject.toml is not valid TOML in UTF-8: fix it, run setup again.") from None
+
+
 def infer_profile(root: Path) -> dict[str, Any]:
     """The profile for the files found in the repository."""
     verify: dict[str, Any] = {}
     py = root / "pyproject.toml"
     if py.is_file():
-        run_py = ["uv run pytest"]
-        if "ruff" in tomllib.loads(py.read_text("utf-8")).get("tool", {}):
-            run_py.append("uv run ruff check .")
+        data = read_pyproject(py)
+        # `uv run` needs a [project] table (#162); without one, run the tools outside a project.
+        if "project" in data:
+            run_py = ["uv run pytest"]
+            ruff = "uv run ruff check ."
+        else:
+            run_py = ["uv run --no-project --with pytest pytest"]
+            ruff = "uvx ruff check ."
+        if "ruff" in data.get("tool", {}):
+            run_py.append(ruff)
         verify["python"] = {"run": run_py}
     pkg = root / "package.json"
     if pkg.is_file():
@@ -174,9 +190,17 @@ def quoted(text: str) -> str:
 
 def exam_command(root: Path) -> str:
     """The default exam command for the files found (D58): Node only when only package.json."""
-    if (root / "package.json").is_file() and not (root / "pyproject.toml").is_file():
+    py = root / "pyproject.toml"
+    if (root / "package.json").is_file() and not py.is_file():
         npm_ci = "npm ci && " if (root / "package-lock.json").is_file() else ""
-        return npm_ci + JS_EXAM
+        folder = root / "tests" / "acceptance"
+        found = [e for e in JS_EXTENSIONS if any(folder.glob(f"*.test.{e}"))]
+        exts = found or ["mjs"]
+        globs = " ".join(f"tests/acceptance/*.test.{e}" for e in exts)
+        return npm_ci + JS_EXAM.replace("tests/acceptance/*.test.mjs", globs)
+    if py.is_file():
+        if "project" not in read_pyproject(py):
+            return PY_EXAM_NO_PROJECT
     return PY_EXAM
 
 
@@ -295,6 +319,27 @@ def write_kit(wt: Path, branch: str, pin: str, tag: str, test_command: str | Non
     wanted = {".factory/DECISIONS.md": DECISIONS, ".factory/OWNER.md": OWNER}
     test = test_command if test_command is not None else exam_command(wt)
     wanted.update(workflows(branch, exam, test, pin, tag))
+    kept = wt / ".github" / "workflows" / "factory.yml"
+    if kept.exists():
+        try:
+            doc = yaml.safe_load(kept.read_text("utf-8"))
+        except (yaml.YAMLError, UnicodeDecodeError):
+            doc = None
+        found_name = doc.get("name") if isinstance(doc, dict) else None
+        if found_name != "Factory":
+            what = (
+                "cannot be read as a workflow"
+                if not isinstance(doc, dict)
+                else "has no `name:`"
+                if found_name is None
+                else f"is named {found_name!r}"
+            )
+            print(
+                f"warning: kept .github/workflows/factory.yml {what}, not 'Factory': the "
+                "generated factory-incident.yml listens on workflows: [\"Factory\"], so it will "
+                "not fire; rename the workflow to Factory.",
+                file=sys.stderr,
+            )
     for rel, text in wanted.items():
         if not (wt / rel).exists():
             put(wt, rel, text)
@@ -313,7 +358,7 @@ def write_kit(wt: Path, branch: str, pin: str, tag: str, test_command: str | Non
 
 def starter_test(wt: Path) -> tuple[str, str]:
     """The starter acceptance test for the files found in `wt`."""
-    return STARTER_PY if exam_command(wt) == PY_EXAM else STARTER_JS
+    return STARTER_JS if exam_command(wt).startswith(("node", "npm")) else STARTER_PY
 
 
 def needs_starter(wt: Path, test_command: str | None) -> bool:
@@ -331,6 +376,26 @@ def fetch_default(root: Path, branch: str) -> str:
     return run(root, "git", "rev-parse", "FETCH_HEAD^{commit}").stdout.strip()
 
 
+OWN_SUBJECTS = {STARTER_COMMIT, "chore(factory): make the repository factory-ready"}
+
+
+def leftover_tip(root: Path, base: str) -> str | None:
+    """The tip of a leftover remote `factory/setup` (None: absent); Stop on foreign commits."""
+    listed = run(root, "git", "ls-remote", "origin", f"refs/heads/{HEAD}").stdout.split()
+    if not listed:
+        return None
+    tip = listed[0]
+    fetched = run(root, "git", "fetch", "origin", f"refs/heads/{HEAD}", check=False)
+    subjects = None
+    if fetched.returncode == 0:
+        log = run(root, "git", "log", "--format=%s", f"{base}..{tip}", check=False)
+        subjects = log.stdout.splitlines() if log.returncode == 0 else None
+    if subjects is None or any(x not in OWN_SUBJECTS for x in subjects):
+        raise Stop(f"the remote branch {HEAD} holds commits setup did not make: "
+                   f"delete it with: git push origin --delete {HEAD}")  # fmt: skip
+    return tip
+
+
 def setup(path: Path, pin: str, tag: str, test_command: str | None = None) -> str | None:
     """Returns the pull request URL, or None when there is nothing to do."""
     if not re.fullmatch(r"[0-9a-f]{40}", pin):
@@ -346,6 +411,7 @@ def setup(path: Path, pin: str, tag: str, test_command: str | None = None) -> st
         if pr["headRefName"] == HEAD and pr["state"].upper() == "OPEN":
             return str(pr["url"])
     base = fetch_default(root, branch)
+    tip = leftover_tip(root, base)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         wt = Path(tmp) / "wt"
         run(root, "git", "worktree", "add", "--detach", str(wt), base)
@@ -355,15 +421,18 @@ def setup(path: Path, pin: str, tag: str, test_command: str | None = None) -> st
             if changed and needs_starter(wt, test_command):
                 starter, text = starter_test(wt)
                 put(wt, starter, text)
-            labels = create_labels(root, slug)
             if not changed:
+                create_labels(root, slug)
                 return None
             if starter:
                 run(wt, "git", "add", "--", starter)
                 run(wt, "git", "commit", "-m", STARTER_COMMIT)
             run(wt, "git", "add", "--", *changed)
             run(wt, "git", "commit", "-m", "chore(factory): make the repository factory-ready")
-            run(wt, "git", "push", "origin", f"HEAD:refs/heads/{HEAD}")
+            # A leftover made only of setup's own commits is replaced, under a lease (D92).
+            lease = [f"--force-with-lease=refs/heads/{HEAD}:{tip}"] if tip else []
+            run(wt, "git", "push", *lease, "origin", f"HEAD:refs/heads/{HEAD}")
+            labels = create_labels(root, slug)
         finally:
             run(root, "git", "worktree", "remove", "--force", str(wt), check=False)
     files = sorted([*changed, starter] if starter else changed)
