@@ -136,6 +136,17 @@ retro:
   every_days: 3
 ```
 
+### `flaky`
+
+Optional. Opts in to quarantine for `factory-tools flaky scan`. A mapping; any other key is an error.
+
+- `quarantine`: the name of the marker the project's test runner skips or isolates (a non-empty string). With it, a test that reaches the flake threshold is reported `quarantined` and its issue names the marker. Without the key nothing is quarantined.
+
+```yaml
+flaky:
+  quarantine: lf_quarantine
+```
+
 ## `research_hints`
 
 List of strings: places to look when a design question needs research. Default: `[]`.

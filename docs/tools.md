@@ -451,6 +451,20 @@ factory-tools retro actions --repo OWNER/NAME --candidates FILE --report FILE [-
 
 `FILE` is a JSON list of `{"title", "priority" (p0|p1|p2), "verify_by" ("<metric> <op> <value>"), "body", "repo"}`; `repo` defaults to `--repo`, a methodology fix names `Shashkist/factory`. Candidates are ranked by priority, ties in file order. A candidate whose exact title is an open `from:retro` issue of its repository (read with `gh issue list --label from:retro --limit 1000`), or an earlier candidate of the same file, is skipped. Of the rest the first 7 are opened with `gh issue create -R <repo> --label from:retro --label priority:<p>`, the body ending in `Verify by: <metric> <op> <value>`; each prints `opened <repo>#<n> <title>`. Before the first create in a repository the label is created with `gh label create from:retro --color 5319e7 --description ...` (no `--force`: an existing label keeps its color); a failure there (the label exists, or no triage access) is only a warning on stderr. The opened issues are listed under an `## Actions` heading after item 9 of the report (one line each: `#<n> (<priority>) Verify by: ...`, so the next `retro collect` finds them; a later run adds to the same heading). An issue of another repository is written `<owner>/<name>#<n>` and `retro collect` does not read it back (D86 amendment 1); the own repository is compared case-insensitively. Candidates over the 7, and a candidate whose `gh issue create` fails, go under a last `## Watched` heading; after a failed create the later candidates are still opened and the command exits 1 (issues may have been opened: read the `opened` lines). The ledger is not touched. Exit 2, nothing posted or written, when a candidate has no valid `verify_by` or priority, a file is unreadable or the duplicate listing fails. `--dry-run` makes no `gh` write and writes no file; it prints `would open <repo> <title>`.
 
+## `factory-tools flaky`
+
+### `factory-tools flaky scan`
+
+Finds flaky tests from CI history and opens one issue per test that reaches the threshold (spec section 20, item 4).
+
+```
+factory-tools flaky scan --since YYYY-MM-DD --repo OWNER/NAME [--profile PATH] [--today YYYY-MM-DD] [--json FILE] [--dry-run]
+```
+
+The window is `--since` to `--today` (default: today, UTC), both days whole, by the UTC date of a run's `createdAt`. A test is named `<workflow> / <job>`. A flake is a (workflow, head SHA, job) where a run has the job `failure` and a later run of the same workflow on the same SHA has it `success`; failures on different SHAs, or success then failure, are not flakes. A closed issue labelled `type:incident` and `flake`, closed in the window, with a line `Test: <name>` counts as one more flake of that test. Reads: `gh run list --limit 1000`, `gh run view <id> --json jobs` (only for runs of a SHA with a failed run followed by another run) and `gh issue list`. Re-run attempts of one run id are not read (`gh` does not expose them cheaply); a re-run counts only as a later run.
+
+A test with 2 or more flakes gets one open issue `flaky: <test>` with labels `type:bug` and `priority:p1` (a flake whose failing run is on `main`, or whose workflow is `Deploy`) or `priority:p2`; the body holds the test name, the run ids and incident numbers, never log text. An open issue with that exact title means no new one. With the profile key `flaky.quarantine` a test at the threshold is `quarantined` and the issue names the marker. Prints `opened <repo>#<n> <title>` per issue; `--dry-run` makes no write and prints `would open <title>`. `--json` writes `{repo, since, until, tests: [{test, flakes, runs, blocked, priority, action, issue, quarantined}]}`, which `retro report init` reads as the facts key `flaky`. Exit 2 for a bad date or a missing `--repo`/`--since`, 4 without a verdict (a `gh` call failed: reason on stderr, nothing opened).
+
 ## `factory-tools runner`
 
 One headless manager pass, started by the operating system's scheduler.
