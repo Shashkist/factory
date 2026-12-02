@@ -39,7 +39,9 @@ Calls served (anything else exits 2 with "unsupported", which fails the exam on 
   never the repository the command was asked about.
 * `api repos/<o>/<r>/compare/<base>...<head>`: {"status": "identical|ahead|behind|diverged"},
   decided from `history` (base == head: identical; both in history: ahead when base is
-  older than head, else behind; otherwise diverged).
+  older than head, else behind; otherwise diverged). A short sha (7 to 39 hex) resolves to the
+  history commit it starts with. A commit listed in the repository's optional `unknown` list
+  makes the call fail with an HTTP 404, as GitHub does for a commit it does not know.
 * `repo view [<o>/<r>] --json defaultBranchRef` and `api repos/<o>/<r>`: the default branch.
 * A repository that is not in the state fails like gh ("Could not resolve ...").
 * Everything that writes (-X, -f, -F, edit, create, run rerun, ...) is recorded in `writes`
@@ -232,6 +234,13 @@ elif group == "api":
     elif rest.startswith("compare/"):
         base, _, head = rest[len("compare/"):].partition("...")
         hist = state["history"]
+        if base in state.get("unknown", []) or head in state.get("unknown", []):
+            fail("HTTP 404: Not Found (compare)")
+        # a short sha (7 to 39 hex characters) resolves to the history commit it starts with
+        base, head = [
+            next((c for c in hist if len(x) < 40 and len(x) >= 7 and c.startswith(x)), x)
+            for x in (base, head)
+        ]
         if base == head:
             status = "identical"
         elif base in hist and head in hist:
