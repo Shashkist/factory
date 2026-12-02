@@ -28,6 +28,7 @@ HEAD = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
 OLD = "0123456789abcdef0123456789abcdef01234567"
 EXAM_FILE = "tests/acceptance/test_issue_5_x.py"
 CODE_FILE = "src/factory_tools/thing.py"
+BRANCH = "f/5-x"
 SESSION = "lf-pass-1"
 EXAM_GATE = "acceptance / gate"
 
@@ -187,6 +188,20 @@ def claim_comment(
     return {"body": body, "url": url}
 
 
+def ci_run(
+    sha: str,
+    run_id: int = 1,
+    workflow: str = "CI",
+    branch: str = BRANCH,
+    conclusion: str = "success",
+) -> dict[str, Any]:
+    """A run of a workflow on a head sha of a branch, as the fake serves it (#214)."""
+    return {
+        "databaseId": run_id, "headSha": sha, "headBranch": branch, "workflowName": workflow,
+        "status": "completed", "conclusion": conclusion, "event": "pull_request",
+    }
+
+
 def code_commits(n: int, last: str = HEAD) -> tuple[list[str], list[dict[str, str]]]:
     """n commit ids ending in `last`, all meant to change code."""
     oids = [format(i + 1, "040x") for i in range(n - 1)] + [last]
@@ -209,6 +224,7 @@ class Gate:
             "author": {"login": "Shashkist"},
             "body": "What.\n\nCloses #5\n",
             "headRefOid": HEAD,
+            "headRefName": BRANCH,
             "commits": [{"oid": OLD}, {"oid": HEAD}],
             "statusCheckRollup": good_checks(),
             "comments": [verdict()],
@@ -237,6 +253,12 @@ class Gate:
         # head). `jobs` changes it per job id: a dict of fields to set (None removes a field),
         # None for a 404, or JOB_ERROR for a server error.
         self.jobs: dict[str, Any] = {}
+        # #214: the CI runs of the branch the fake serves (`run list`, `api .../actions/runs`).
+        # None (the default) serves one run of "CI" per commit that does not change only
+        # tests/acceptance files, so cases that think in commits keep their meaning; a case
+        # sets a list of ci_run(...) to own it. `ci_runs_error` makes reading them fail.
+        self.ci_runs: list[dict[str, Any]] | None = None
+        self.ci_runs_error: str | None = None
 
     def auto_backing(
         self, rollup: list[dict[str, Any]]
@@ -303,6 +325,17 @@ class Gate:
                 jobs[job_id] = {k: v for k, v in merged.items() if v is not None}
         return jobs
 
+    def served_ci_runs(self, pr: dict[str, Any]) -> list[dict[str, Any]]:
+        if self.ci_runs is not None:
+            return self.ci_runs
+        runs = []
+        for i, c in enumerate(pr.get("commits") or []):
+            listed = self.files.get(c["oid"], [])
+            names = [f if isinstance(f, str) else f["filename"] for f in listed]
+            if not (names and all("tests/acceptance/" in n for n in names)):
+                runs.append(ci_run(c["oid"], run_id=7000 + i, branch=pr.get("headRefName", BRANCH)))
+        return runs
+
     def write(self) -> None:
         pr = dict(self.pr)
         rollup = list(pr.get("statusCheckRollup") or [])
@@ -313,7 +346,10 @@ class Gate:
             rollup, runs, text = self.auto_backing(rollup)
         pr["statusCheckRollup"] = rollup
         jobs = self.served_jobs(rollup, pr["headRefOid"])
-        repo = {"prs": {"9": pr}, "commits": self.files, "issues": self.issues}
+        repo: dict[str, Any] = {"prs": {"9": pr}, "commits": self.files, "issues": self.issues}
+        repo["ci_runs"] = self.served_ci_runs(pr)
+        if self.ci_runs_error:
+            repo["ci_runs_error"] = self.ci_runs_error
         repos = {HERE: repo, OTHER: repo}
         repos.setdefault(self.wf_repo, repo)
         keys = {self.pr_repo.lower(), HERE.lower(), OTHER.lower()}

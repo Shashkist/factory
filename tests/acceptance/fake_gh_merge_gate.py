@@ -34,6 +34,14 @@ Run as: python fake_gh_merge_gate.py <gh args>, with FAKE_GH_STATE pointing at a
 * `api repos/<o>/<r>/actions/jobs/<id>` returns the job stored under `jobs` for that repository
   (`{"jobs": {"o/r": {"<id>": {...}}}}`; a missing one is a 404; an entry `{"__error__": "<text>"}`
   fails with that text, as a server error would). Served like the runs (#86).
+* CI runs of a branch (#214), stored per repository under `ci_runs` (a list of
+  {"databaseId", "headSha", "headBranch", "workflowName", "status", "conclusion", "event"}),
+  are served two ways, both filtered by the branch and workflow asked for (an unasked filter
+  returns everything): `run list [--branch B] [--workflow W|-w W] [--json f,...] [--limit n]`
+  prints the list with those keys; `api repos/<o>/<r>/actions/runs?branch=B` prints
+  {"total_count", "workflow_runs": [...]} with the same runs as GitHub names them (`id`,
+  `head_sha`, `head_branch`, `name`, `status`, `conclusion`, `event`). A repository entry
+  `ci_runs_error` (text) makes both fail with that text. Without `ci_runs` they answer 404.
 * `api` accepts `--paginate` and returns the whole list in one object (the gate may use it).
 * `issue view <n> --json comments` returns {"comments": [...]} (empty for an unknown issue).
 * Anything that writes (pr merge, comment, review, edit, close, api -X ...) is recorded in
@@ -110,6 +118,21 @@ if args[:2] == ["pr", "view"]:
     s["resolved"] = repo
     save()
     print(json.dumps({"number": int(key), **pr}))
+elif args[:2] == ["run", "list"]:
+    state = lookup(repo)
+    if s.get("resolved") and repo.lower() != s["resolved"].lower():
+        fail("run list in " + repo + " but the pull request is in " + s["resolved"])
+    if "ci_runs_error" in state:
+        fail(state["ci_runs_error"])
+    if "ci_runs" not in state:
+        fail("404 no runs")
+    want_branch = next((args[i + 1] for i, a in enumerate(args) if a == "--branch"), None)
+    want_wf = next((args[i + 1] for i, a in enumerate(args) if a in ("--workflow", "-w")), None)
+    save()
+    print(json.dumps([
+        r for r in state["ci_runs"]
+        if want_branch in (None, r.get("headBranch")) and want_wf in (None, r.get("workflowName"))
+    ]))
 elif group == "api":
     path = next((a for a in args[1:] if a.startswith("repos/")), None)
     if path is None:
@@ -140,6 +163,22 @@ elif group == "api":
         save()
         print(json.dumps({"status": status, "ahead_by": 0, "behind_by": 0}))
     elif kind == "actions":
+        if len(parts) == 5 and parts[4] == "runs":
+            if "ci_runs_error" in state:
+                fail(state["ci_runs_error"])
+            if "ci_runs" not in state:
+                fail("404 no runs")
+            query = path.split("?", 1)[1] if "?" in path else ""
+            want = next((q[7:] for q in query.split("&") if q.startswith("branch=")), None)
+            save()
+            listed = [
+                {"id": r["databaseId"], "head_sha": r["headSha"], "head_branch": r["headBranch"],
+                 "name": r["workflowName"], "status": r["status"],
+                 "conclusion": r["conclusion"], "event": r["event"]}
+                for r in state["ci_runs"] if want in (None, r["headBranch"])
+            ]
+            print(json.dumps({"total_count": len(listed), "workflow_runs": listed}))
+            sys.exit(0)
         if len(parts) != 6 or parts[4] not in ("runs", "jobs"):
             fail("unsupported api call: " + " ".join(args))
         what = "workflow run" if parts[4] == "runs" else "job"
