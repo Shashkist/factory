@@ -77,6 +77,8 @@ def test_commit_files_merges_concatenated_pages_and_gate_holds_on_page_two():
     page2 = {"files": [{"filename": "tests/acceptance/test_x.py"}, {"filename": "src/g.py"}]}
 
     def run(args: list[str]) -> str:
+        if args[0] == "run":
+            return "[]"
         return json.dumps(page1) + json.dumps(page2)
 
     assert len(merge_gate._commit_files(run, "o/r", "abc")["files"]) == 302
@@ -306,6 +308,8 @@ def test_job_reason_holds(job, words):
 
 def _commits_run(files_by_oid: dict[str, list[str]]):
     def run(args: list[str]) -> str:
+        if args[0] == "run":
+            return "[]"
         files = files_by_oid[args[-1].split("/")[-1]]
         return json.dumps({"files": [{"filename": f} for f in files]})
 
@@ -326,6 +330,44 @@ def test_commit_reasons_ci_surface_hold_only_when_a_glob_is_given():
     assert merge_gate._commit_reasons(pr, run, "o/r") == []
     reasons = merge_gate._commit_reasons(pr, run, "o/r", ci_paths=["labs/ci/**"])
     assert len(reasons) == 1 and "exam" in reasons[0] and "CI surface" in reasons[0]
+
+
+def _runs_gh(files_by_oid, runs):
+    def run(args: list[str]) -> str:
+        if args[0] == "run":
+            if isinstance(runs, Exception):
+                raise runs
+            assert args[:4] == ["run", "list", "--branch", "f/1-x"] and "CI" in args
+            assert args[-2:] == ["-R", "o/r"]
+            return json.dumps([{"headSha": r} for r in runs])
+        return _commits_run(files_by_oid)(args)
+
+    return run
+
+
+def test_ci_rounds_are_distinct_run_shas_minus_exam_only_commits():
+    pr = {"headRefName": "f/1-x", "commits": [{"oid": "a1"}, {"oid": "B2"}, {"oid": "c3"}]}
+    files = {"a1": ["tests/acceptance/t.py"], "B2": ["x.py"], "c3": ["docs/d.md"]}
+    # a1 is exam-only (case-insensitive sha), c3 has no run, b2 re-run twice: one round.
+    run = _runs_gh(files, ["a1", "b2", "b2"])
+    assert merge_gate._commit_reasons(pr, run, "o/r", ci_workflow="CI") == []
+    run = _runs_gh(files, [f"s{i}" for i in range(6)])
+    assert merge_gate._commit_reasons(pr, run, "o/r", ci_workflow="CI") == [
+        "ci round 6 is over the limit of 5"
+    ]
+
+
+def test_unreadable_runs_hold_naming_ci_rounds():
+    pr = {"headRefName": "f/1-x", "commits": []}
+    reasons = merge_gate._commit_reasons(
+        pr, _runs_gh({}, RuntimeError("HTTP 502")), "o/r", ci_workflow="CI"
+    )
+    assert len(reasons) == 1 and reasons[0].startswith("ci rounds cannot be read")
+
+
+def test_ci_workflow_defaults_to_ci_without_a_profile(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert merge_gate._ci_workflow() == "CI"
 
 
 # ---- D36 (#102): the decision log ----

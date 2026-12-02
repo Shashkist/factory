@@ -8,11 +8,12 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Hashable
+from pathlib import Path
 from typing import Any
 
 import yaml
 
-from factory_tools import claims
+from factory_tools import claims, profile
 from factory_tools.ci.exam_integrity import _globs, _is_ci_surface, _is_code, _is_exam
 
 MAX_REVIEW_ROUNDS = 2
@@ -469,16 +470,38 @@ def _commit_files(run: claims.Run, repo: str | None, oid: str) -> dict[str, Any]
     return {"files": merged}
 
 
+def _ci_workflow() -> str:
+    """The PR's CI workflow: `ship.ci` of the project profile, `CI` when there is none."""
+    if Path(profile.DEFAULT_PATH).is_file():
+        prof, _ = profile.load_profile(profile.DEFAULT_PATH)
+        if prof is not None:
+            return prof.ship.ci
+    return profile.Ship().ci
+
+
+def _ci_run_shas(run: claims.Run, repo: str | None, branch: str, workflow: str) -> set[str]:
+    """The distinct head SHAs (lower case) of the branch's runs of the CI workflow (D89)."""
+    text = claims.scoped(run, repo)(
+        ["run", "list", "--branch", branch, "--workflow", workflow,
+         "--json", "headSha", "--limit", "1000"]
+    )
+    return {str(r["headSha"]).lower() for r in json.loads(text) if r.get("headSha")}
+
+
 def _commit_reasons(
     pr: dict[str, Any],
     run: claims.Run,
     repo: str | None,
     exam_paths: list[str] | None = None,
     ci_paths: list[str] | None = None,
+    ci_workflow: str | None = None,
 ) -> list[str]:
-    """Exam-with-code mixing per commit, CI rounds, and (with globs given) exam with CI surface."""
+    """Exam-with-code mixing per commit, CI rounds, and (with globs given) exam with CI surface.
+
+    A CI round is a CI run on a distinct head SHA whose commit is not exam-only (D89).
+    """
     reasons = []
-    ci_rounds = 0
+    exam_only: set[str] = set()
     all_names: list[str] = []
     for commit in pr.get("commits") or []:
         oid = commit["oid"]
@@ -490,10 +513,18 @@ def _commit_reasons(
             _is_code(n, exam_paths) for n in names
         ):
             reasons.append(f"commit {oid[:7]} changes tests/acceptance together with code")
-        if not (names and all(_is_exam(n, exam_paths) for n in names)):
-            ci_rounds += 1
-    if ci_rounds > MAX_CI_ROUNDS:
-        reasons.append(f"ci round {ci_rounds} is over the limit of {MAX_CI_ROUNDS}")
+        if names and all(_is_exam(n, exam_paths) for n in names):
+            exam_only.add(oid.lower())
+    try:
+        shas = _ci_run_shas(
+            run, repo, pr.get("headRefName") or "", ci_workflow or _ci_workflow()
+        )
+    except (RuntimeError, OSError, ValueError, KeyError, TypeError) as e:
+        reasons.append(f"ci rounds cannot be read: {str(e)[:100]}")
+    else:
+        ci_rounds = len(shas - exam_only)
+        if ci_rounds > MAX_CI_ROUNDS:
+            reasons.append(f"ci round {ci_rounds} is over the limit of {MAX_CI_ROUNDS}")
     if (
         (exam_paths is not None or ci_paths is not None)
         and any(_is_exam(n, exam_paths) for n in all_names)
@@ -542,7 +573,7 @@ def decide(
     """
     gh = claims.scoped(run, repo)
     fields = (
-        "number,author,body,headRefOid,isCrossRepository,commits,statusCheckRollup,comments,"
+        "number,author,body,headRefName,headRefOid,isCrossRepository,commits,statusCheckRollup,comments,"
         "url,closingIssuesReferences"
     )
     pr = json.loads(gh(["pr", "view", pr_number, "--json", fields]))
