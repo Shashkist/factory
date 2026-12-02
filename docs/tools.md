@@ -207,6 +207,8 @@ The line names the first failed condition in this order. Because GitHub evaluate
 
 The gate reads each run, the head's `ci.yml` and each compare once per PR. Without `--repo` the run is read both in the checkout's repository and under the repository its URL names; run ids are unique on GitHub, so both succeed only when the URL names the PR's repository.
 
+CI rounds (D89): a round is a run of the CI workflow (`ship.ci` of `.factory/factory.yaml`, default `CI`) on a distinct head SHA of the PR's branch, read with `gh run list --branch <headRefName> --workflow <ci>`. Re-runs of one SHA are one round; a SHA whose commit is exam-only (under `--exam-paths`) and commits without a run never count; more than 5 rounds holds with `ci round N is over the limit of 5`; runs that cannot be read hold with `ci rounds cannot be read`.
+
 ```
 factory-tools merge-gate 9 --repo owner/name --session lf-a1b2
 ```
