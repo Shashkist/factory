@@ -158,7 +158,7 @@ class TestClaiming:
         assert issue_lock.cmd_claim(args(steal=True, reason="session gone"), gh) == 0
         # D90: a steal posts a new comment; the stolen comment is left as it is.
         assert not gh.did("PATCH")
-        posted = gh.did("issue", "comment")[0]
+        posted = next(c for c in gh.calls if c[:2] == ["issue", "comment"])
         written = issue_lock.parse_claim(posted[posted.index("--body") + 1])
         assert written["stolen_from"] == "e-sign-e4"
         assert written["steal_reason"] == "session gone"
