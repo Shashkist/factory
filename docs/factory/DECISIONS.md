@@ -1067,3 +1067,15 @@ in force · factory · 2026-12-02 · revertible
 4. The title prefixes `Connect repository ` / `Disconnect repository ` (case-insensitive) count like the labels, with the same requester rules. The factory skill's orient line names both ways (label or title prefix), and the OpenCode copy is regenerated. Gap, left to a follow-up: the runner's work check (`runner.py`, REQUESTS) still looks at the labels only, so an unlabelled titled request is handled at the next pass that runs for another reason.
 **Alternatives.** Resume any PR naming the slug (turns the #129 case red); match the PR's head branch name instead of its title (the branch name is not unique to the factory).
 **Revert.** Treat every open PR naming the slug as "Already requested" again (drop the own-title rule) and drop the branch reuse in `repos.py`.
+
+## D92 · #162: setup follow-ups (pyproject without a project table, Node test files, reruns)
+in force · factory · 2026-12-02 · revertible
+
+**Context.** Review of #159 left four gaps in `factory-tools setup`.
+**Decision.**
+1. A `pyproject.toml` without a `[project]` table makes `uv run` fail, so setup writes `uv run --no-project --with pytest pytest` (and `uvx ruff check .`) in the profile and `uv run --no-project --with pytest pytest ...` as the exam command. With `[project]` nothing changes.
+2. The Node exam command globs the test extensions found under `tests/acceptance/` (`.test.mjs` when none; `.test.js` and/or `.test.mjs` when present), as separate arguments, not a brace, so it works in any shell.
+3. Labels are created after the push. The branch `factory/setup` is pushed with `--force`: setup only gets that far when no open pull request has it as head, so a leftover branch (closed PR) is ours and is rebuilt on the new default tip rather than failing on non-fast-forward.
+4. A kept `.github/workflows/factory.yml` whose `name:` is not `Factory` is left unchanged and setup prints a `warning:` line on stderr naming the path, the name found and `Factory`.
+**Alternatives.** Delete the remote branch first (two pushes, a window with no branch); `--force-with-lease` (needs the old value, which the fresh worktree does not know).
+**Revert.** Plain push, bare `uv run`, `.test.mjs` only, no warning.
