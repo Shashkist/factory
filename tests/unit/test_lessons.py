@@ -215,11 +215,18 @@ def test_fence_closer_may_have_indent_and_trailing_space(closer: str) -> None:
     assert lessons.render(blocks) == text
 
 
-@pytest.mark.parametrize("field", ["what", "title", "rule", "cause", "enforced_by"])
+@pytest.mark.parametrize("field", ["what", "title", "rule", "cause", "enforced_by", "root_cause"])
 @pytest.mark.parametrize("sep", ["\n", "\r"])
 def test_add_refuses_a_multi_line_value(tmp_path: Path, field: str, sep: str) -> None:
     f = tmp_path / "L.md"
     assert lessons._add(_args(f, **{field: f"a{sep}b"})) == 2
+    assert not f.exists()
+
+
+@pytest.mark.parametrize("link", ["#9\n", "https://example.com/a\rb"])
+def test_add_refuses_a_multi_line_link(tmp_path: Path, link: str) -> None:
+    f = tmp_path / "L.md"
+    assert lessons._add(_args(f, link=[link])) == 2
     assert not f.exists()
 
 

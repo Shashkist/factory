@@ -272,8 +272,9 @@ def _add(args: argparse.Namespace) -> int:
         "rule": args.rule,
         "cause": args.cause,
         "enforced-by": args.enforced_by,
+        "root-cause": args.root_cause,
     }
-    for name, value in values.items():
+    for name, value in [*values.items(), *(("link", x) for x in args.link)]:
         if any(c in value for c in ("\n", "\r")):
             print(f"lessons: --{name} must be a single line")
             return 2
