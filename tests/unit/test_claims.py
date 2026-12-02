@@ -3,7 +3,7 @@
 
 import json
 from argparse import Namespace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -307,3 +307,131 @@ def test_the_host_label_is_created_once_and_reread(
     first = claims.default_host()
     assert claims.default_host() == first
     assert (tmp_path / "host-label").read_text(encoding="utf-8").strip() == first
+
+
+class Issue:
+    """Fake gh with one issue #5 whose comments can be posted and edited."""
+
+    def __init__(self) -> None:
+        self.bodies: dict[int, str] = {}
+        self.next_id = 100
+
+    def seed(self, session: str, heartbeat_ago: int = 0, **extra: Any) -> int:
+        beat = (datetime.now(UTC) - timedelta(minutes=heartbeat_ago)).replace(microsecond=0)
+        data = {"session": session, "branch": "f/5-x", "worktree": "", "claimed": now_iso(),
+                "heartbeat": beat.isoformat(), "step": "x", **extra}
+        return self.post(claims.render(data))
+
+    def post(self, body: str) -> int:
+        self.bodies[self.next_id] = body
+        self.next_id += 1
+        return self.next_id - 1
+
+    def __call__(self, argv: list[str]) -> str:
+        if argv[:2] == ["issue", "view"]:
+            return json.dumps({"comments": [
+                {"body": b, "url": "u#issuecomment-" + str(i)} for i, b in self.bodies.items()
+            ]})
+        if argv[:2] == ["issue", "comment"]:
+            self.post(argv[argv.index("--body") + 1])
+        if argv[:1] == ["api"]:
+            self.bodies[int(argv[3].rsplit("/", 1)[1])] = argv[5][len("body="):]
+        return ""
+
+    def claim(self, session: str, *extra: str) -> int:
+        args = parse("claim", "5", "--session", session, "--branch", "f/5-x",
+                     "--host", "h", *extra)
+        return claims.cmd_claim(args, self)
+
+    def release(self, session: str) -> int:
+        return claims.cmd_release(parse("release", "5", "--session", session), self)
+
+    def found(self) -> bool:
+        return claims.find_claim(5, self)[0] is not None
+
+    def released(self, comment_id: int) -> bool:
+        parsed = claims.parse_claim(self.bodies[comment_id])
+        return parsed is not None and "released" in parsed
+
+
+def test_release_after_a_steal_hides_the_stolen_claim() -> None:
+    gh = Issue()
+    gh.seed("gone", heartbeat_ago=300)
+    assert gh.claim("s", "--steal", "--reason", "gone") == 0
+    assert gh.release("s") == 0
+    assert not gh.found()
+
+
+def test_a_plain_claim_over_a_quiet_claim_records_stolen_from() -> None:
+    gh = Issue()
+    gh.seed("gone", heartbeat_ago=300)
+    assert gh.claim("s") == 0
+    assert claims.find_all_claims(5, gh)[-1][0]["stolen_from"] == "gone"
+    assert gh.release("s") == 0
+    assert not gh.found()
+
+
+def test_a_repeated_claim_keeps_stolen_from() -> None:
+    gh = Issue()
+    gh.seed("gone", heartbeat_ago=300)
+    assert gh.claim("s") == 0
+    assert gh.claim("s") == 0
+    assert claims.find_all_claims(5, gh)[-1][0]["stolen_from"] == "gone"
+
+
+def test_release_retracts_every_older_comment_of_the_session() -> None:
+    gh = Issue()
+    gh.seed("s", heartbeat_ago=300)
+    assert gh.claim("s") == 0
+    assert gh.release("s") == 0
+    assert all("released" in c for c, _ in claims.find_all_claims(5, gh))
+    assert claims.cmd_heartbeat(parse("heartbeat", "5", "--session", "s"), gh) == 1
+
+
+def test_a_winning_reclaim_retracts_the_older_own_comment() -> None:
+    gh = Issue()
+    old = gh.seed("s", heartbeat_ago=300)
+    assert gh.claim("s") == 0
+    assert gh.released(old)
+
+
+def test_claims_without_stolen_from_do_not_hide_each_other() -> None:
+    a = ({"session": "a", "heartbeat": now_iso()}, 1)
+    b = ({"session": "b", "heartbeat": now_iso()}, 2)
+    assert claims._live([a, b], 60) == [a, b]
+    assert not claims._hidden({}, 1, [({}, 2)])
+
+
+def test_a_late_retraction_finds_the_new_comment_next_to_a_quiet_own_one() -> None:
+    gh = Issue()
+    quiet = gh.seed("s", heartbeat_ago=300)
+    gh.seed("rival")
+    lag = {"left": 1}
+
+    def lagging(argv: list[str]) -> str:
+        out = gh(argv)
+        if argv[:2] == ["issue", "view"] and lag["left"] and "-102" in out:
+            lag["left"] -= 1
+            data = json.loads(out)
+            data["comments"] = [c for c in data["comments"] if not c["url"].endswith("-102")]
+            return json.dumps(data)
+        return out
+
+    args = parse("claim", "5", "--session", "s", "--branch", "b", "--host", "h")
+    assert claims.cmd_claim(args, lagging) == 1
+    assert gh.released(102)
+    assert not gh.released(quiet)
+
+
+def test_release_puts_the_issue_back_in_the_pool() -> None:
+    labels: list[list[str]] = []
+    gh = Issue()
+    gh.seed("s")
+
+    def spy(argv: list[str]) -> str:
+        if argv[:2] == ["issue", "edit"]:
+            labels.append(argv[3:])
+        return gh(argv)
+
+    assert claims.cmd_release(parse("release", "5", "--session", "s"), spy) == 0
+    assert labels == [["--add-label", "status:ready", "--remove-label", "status:in-progress"]]
