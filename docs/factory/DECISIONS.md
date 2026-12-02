@@ -1164,3 +1164,15 @@ in force · factory · 2026-12-01 · revertible
 6. The spec (section 5.2) and `docs/profile.md` list both keys; the skill's ship step says where the gate reads the profile.
 **Alternatives.** Keep the working-directory default and make the skill pass `--profile <clone>/.factory/factory.yaml` (the PR's head or a stale clone decides the rule); read the profile at the PR's head (a PR could drop its own rule); per-repository keys in `repos.yaml` like LF's `docker_check` (a second place for project facts, which the profile is for).
 **Revert.** Read `.factory/factory.yaml` from the working directory again in `_profile_keys()` and drop the contents call; correct the #190 exam cases that pin the base-branch read.
+
+## D95 · #154: a verdict that re-approves a rebase names the head it re-approves
+in force · factory · 2026-12-02 · revertible
+
+**Context.** Past the review-round limit the gate wants every verdict before the latest to be CHANGES (D36). A PR approved past the limit that then conflicts with main needs a verdict for its new head after the rebase, and the gate had no form for it: #150 held on `review round 3 was not a CHANGES verdict, more followed` and was re-sequenced to a new PR (D54, D56).
+**Decision.**
+1. A verdict line may end with a rebase marker: `Review round <k>: APPROVE at <new sha> (rebase of <old sha>)` (7-40 hex each, one space before the parenthesis). The line is a verdict within the limit as well; the marker on a CHANGES verdict, or a malformed marker, makes the line no verdict at all (as any other trailing text does today).
+2. Past the limit, an APPROVE verdict is exempt from "was not a CHANGES verdict, more followed" when the verdict right after it is an APPROVE whose marker names it: the marker's old sha and the earlier verdict's sha are the same commit (one a prefix of the other). Chains work the same (round 4 re-approves round 3, round 5 re-approves round 4). Every other rule is unchanged: each round past the limit still needs a D-entry naming it, rounds stay strictly increasing, the latest verdict must be an APPROVE at the head.
+3. The gate does not check the rebase itself (it reads only the GitHub API). The reviewer who writes the marker verifies it with `git range-diff` (only conflict hunks differ), and says so in the verdict comment; past the limit, the round's D-entry records it.
+4. The skill's ship step says what to do when a reviewed PR conflicts after another merge: rebase (never merge main in), wait for green CI, a fresh reviewer verifies the rebase and the manager posts its verdict with the marker; or re-sequence to a new PR (D56) when the conflict changes the PR's own code.
+**Alternatives.** Compare patch-ids or a range-diff in the gate (needs a local clone of both heads; the gate is API-only); only document re-sequencing to a new PR (D56; costs a full fresh review and a new PR each time).
+**Revert.** Drop the marker from `VERDICT` and the exemption in `_review_reasons`; correct the #154 exam cases; the skill's ship step points to D56 again.
