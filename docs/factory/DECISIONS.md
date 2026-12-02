@@ -1067,3 +1067,15 @@ in force · factory · 2026-12-02 · revertible
 4. The title prefixes `Connect repository ` / `Disconnect repository ` (case-insensitive) count like the labels, with the same requester rules. The factory skill's orient line names both ways (label or title prefix), and the OpenCode copy is regenerated. Gap, left to a follow-up: the runner's work check (`runner.py`, REQUESTS) still looks at the labels only, so an unlabelled titled request is handled at the next pass that runs for another reason.
 **Alternatives.** Resume any PR naming the slug (turns the #129 case red); match the PR's head branch name instead of its title (the branch name is not unique to the factory).
 **Revert.** Treat every open PR naming the slug as "Already requested" again (drop the own-title rule) and drop the branch reuse in `repos.py`.
+
+## D91 · #180: a stale rerun's Deploy does not count for main's head (narrows D63)
+in force · factory · 2026-12-02 · revertible
+
+**Context.** A `workflow_run` Deploy's `head_sha` in the REST API is the default branch's head when it fires, not the commit it deploys. Real Learning Factory run 46320801834, titled "Deploy 6d9994c...", has head f7e55cf and shipped nothing. When commit Y's own Deploy failed and an older commit X's CI is rerun, the rerun's Deploy skips as stale, ends `success`, carries head Y, and D63 let it answer green for Y.
+**Decision.** A Deploy counts only if D63's test holds AND either (a) the CI run that completed last (by `updated_at`, at or before the Deploy's `created_at`) is also the newest CI run created for the Deploy's `head_sha`, or (b) the Deploy's run title is `Deploy <full 40-char sha>` naming the asked commit or a descendant of it on the default branch. When no CI run was created for the Deploy's head (a Deploy of a later head that has no CI of its own, the #138 case), (a) compares with the newest CI run created before the Deploy instead. A Deploy that does not count is skipped like a cancelled run: the next older Deploy decides, Y's own failed Deploy still makes it red, none yet or running is pending.
+**Why.** A rerun of an older CI run completes last but is not the newest created, which is what separates the stale Deploy it fires from a fresh one; the title names what the Deploy really deploys when the first test cannot tell.
+**Alternatives.** The literal OR of (a) or (b) alone, without D63's test: rejected, it makes the skipped stale Deploy 46320801834 (title names 6d9994c) green. Reading the Deploy job's steps: one more API call per run and a project-specific step name.
+**Revert.** Drop `_last_ci_is_newest` and `_names_commit` and their call in `decide` (`shipping.py`); D63 applies again.
+Decides: #180
+
+**Amendment 1 (review round 1).** Rule (b) holds only when the named commit is at or after the head of the newest CI run created before the Deploy (the run D63's test picked), not merely at or after the asked commit: a Deploy that skipped as stale for an older commit X it names does not count for X, because X is behind what CI had already passed. In (a) the fallback and the newest-created comparison consider only CI runs created before the Deploy.
