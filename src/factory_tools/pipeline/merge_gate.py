@@ -28,7 +28,10 @@ WORKFLOWS_REPO = "Shashkist/factory"
 CI_FILE = ".github/workflows/ci.yml"
 RAW = "Accept: application/vnd.github.raw+json"
 JOB_URL = re.compile(r"^https://github\.com/([^/\s]+/[^/\s]+)/actions/runs/(\d+)/job/(\d+)/?$")
-VERDICT = re.compile(r"^Review round (\d+): (APPROVE|CHANGES) at ([0-9a-fA-F]{7,40})\s*$")
+VERDICT = re.compile(
+    r"^Review round (\d+): (?:(APPROVE|CHANGES) at ([0-9a-fA-F]{7,40})"
+    r"|(APPROVE) at ([0-9a-fA-F]{7,40}) \(rebase of ([0-9a-fA-F]{7,40})\))\s*$"
+)
 DECIDES = re.compile(r"^Decides: #(\d+) round (\d+)(?:[ .].*)?$")
 D_HEADING = re.compile(r"^## D(\d+)\b")
 DECISIONS = "docs/factory/DECISIONS.md"
@@ -481,15 +484,25 @@ def _binding_reasons(checks: list[dict[str, Any]], exam_gate: str, reads: _Reads
     return reasons + reads.file_reasons + _matrix_reasons(checks, reads)
 
 
-def _verdicts(comments: list[dict[str, Any]], author: str) -> list[tuple[int, str, str]]:
+def _verdicts(comments: list[dict[str, Any]], author: str) -> list[tuple[int, str, str, str]]:
+    """Verdicts as (round, kind, sha, rebased-from sha or "") in comment order."""
     found = []
     for c in sorted(comments, key=lambda c: c.get("createdAt", "")):
         if (c.get("author") or {}).get("login") != author:
             continue
         m = VERDICT.match((c.get("body") or "").split("\n", 1)[0])
         if m:
-            found.append((int(m.group(1)), m.group(2), m.group(3).lower()))
+            kind = m.group(2) or m.group(4)
+            sha = (m.group(3) or m.group(5)).lower()
+            found.append((int(m.group(1)), kind, sha, (m.group(6) or "").lower()))
     return found
+
+
+def _reapproves(v: tuple[int, str, str, str], nxt: tuple[int, str, str, str]) -> bool:
+    """An APPROVE followed by an APPROVE whose rebase marker names the same commit."""
+    if v[1] != "APPROVE" or nxt[1] != "APPROVE" or not nxt[3]:
+        return False
+    return v[2].startswith(nxt[3]) or nxt[3].startswith(v[2])
 
 
 def _d_entries(path: str) -> list[tuple[int, str]]:
@@ -742,8 +755,8 @@ def decide(
                 f"review round {verdicts[0][0]} was not asked for by a CHANGES verdict on this PR"
             )
         tail = verdicts[max(0, min(at_limit, first_extra - 1)):]
-        for v in tail[:-1]:
-            if v[1] != "CHANGES":
+        for v, nxt in zip(tail, tail[1:], strict=False):
+            if v[1] != "CHANGES" and not _reapproves(v, nxt):
                 reasons.append(f"review round {v[0]} was not a CHANGES verdict, more followed")
         for a, b in zip(tail, tail[1:], strict=False):
             if b[0] <= a[0]:

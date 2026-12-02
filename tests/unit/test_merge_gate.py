@@ -46,7 +46,7 @@ def test_verdicts_use_first_line_and_author_only():
         c("b", f"Review round 1: CHANGES at {SHORT}", "1"),
         c("a", f"see Review round 3: APPROVE at {SHORT}", "3"),
     ]
-    assert merge_gate._verdicts(comments, "a") == [(2, "APPROVE", SHORT)]
+    assert merge_gate._verdicts(comments, "a") == [(2, "APPROVE", SHORT, "")]
 
 
 def test_commit_files_names_the_repository_in_the_path_never_dash_r():
@@ -680,3 +680,42 @@ def test_two_matrix_jobs_expanding_to_one_name_hold():
         }
     )
     assert any("'a', 'b'" in r for r in reads.file_reasons), reads.file_reasons
+
+
+OLD = "a" * 7
+NEW = "b" * 40
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        (f"Review round 3: APPROVE at {NEW} (rebase of {OLD})", (3, "APPROVE", NEW, OLD)),
+        (f"Review round 3: APPROVE at {NEW} (rebase of {OLD.upper()}) ", (3, "APPROVE", NEW, OLD)),
+        (f"Review round 3: CHANGES at {NEW} (rebase of {OLD})", None),
+        (f"Review round 3: APPROVE at {NEW}  (rebase of {OLD})", None),
+        (f"Review round 3: APPROVE at {NEW} (rebase of abc)", None),
+        (f"Review round 3: APPROVE at {NEW} (rebase of {OLD}) x", None),
+    ],
+)
+def test_rebase_marker_only_on_approve(line, expected):
+    c = {"author": {"login": "a"}, "body": line, "createdAt": "1"}
+    assert merge_gate._verdicts([c], "a") == ([expected] if expected else [])
+
+
+@pytest.mark.parametrize(
+    ("old", "marker", "ok"),
+    [
+        ("a" * 40, "a" * 7, True),
+        ("a" * 7, "a" * 40, True),
+        ("a" * 40, "c" * 7, False),
+    ],
+)
+def test_reapproves_same_commit_prefix_either_way(old, marker, ok):
+    first = (2, "APPROVE", old, "")
+    assert merge_gate._reapproves(first, (3, "APPROVE", NEW, marker)) is ok
+
+
+def test_reapproves_needs_approve_pair_and_marker():
+    assert not merge_gate._reapproves((2, "CHANGES", OLD, ""), (3, "APPROVE", NEW, OLD))
+    assert not merge_gate._reapproves((2, "APPROVE", OLD, ""), (3, "CHANGES", NEW, ""))
+    assert not merge_gate._reapproves((2, "APPROVE", OLD, ""), (3, "APPROVE", NEW, ""))
