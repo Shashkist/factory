@@ -1079,3 +1079,15 @@ in force · factory · 2026-12-02 · revertible
 Decides: #180
 
 **Amendment 1 (review round 1).** Rule (b) holds only when the named commit is at or after the head of the newest CI run created before the Deploy (the run D63's test picked), not merely at or after the asked commit: a Deploy that skipped as stale for an older commit X it names does not count for X, because X is behind what CI had already passed. In (a) the fallback and the newest-created comparison consider only CI runs created before the Deploy.
+
+## D92 · #162: setup follow-ups (pyproject without a project table, Node test files, reruns)
+in force · factory · 2026-12-02 · revertible
+
+**Context.** Review of #159 left four gaps in `factory-tools setup`.
+**Decision.**
+1. A `pyproject.toml` without a `[project]` table makes `uv run` fail, so setup writes `uv run --no-project --with pytest pytest` (and `uvx ruff check .`) in the profile and `uv run --no-project --with pytest pytest ...` as the exam command. With `[project]` nothing changes.
+2. The Node exam command globs the test extensions found under `tests/acceptance/` (`.test.mjs` when none; `.test.js` and/or `.test.mjs` when present), as separate arguments, not a brace, so it works in any shell.
+3. Labels are created after the push. The branch `factory/setup` is pushed with `--force`: setup only gets that far when no open pull request has it as head, so a leftover branch (closed PR) is ours and is rebuilt on the new default tip rather than failing on non-fast-forward.
+4. A kept `.github/workflows/factory.yml` whose `name:` is not `Factory` is left unchanged and setup prints a `warning:` line on stderr naming the path, the name found and `Factory`.
+**Alternatives.** Delete the remote branch first (two pushes, a window with no branch); `--force-with-lease` (needs the old value, which the fresh worktree does not know).
+**Revert.** Plain push, bare `uv run`, `.test.mjs` only, no warning.
