@@ -67,7 +67,7 @@ def test_entries_name_the_repo_dir_interval_and_path(tmp_path: Path) -> None:
     assert plist["StartInterval"] == 120
     assert plist["ProgramArguments"][-4:-2] == ["runner", "once"]
     assert plist["EnvironmentVariables"]["PATH"] == os.environ.get("PATH", "")
-    assert plist["StandardOutPath"].endswith("runner.log")
+    assert plist["StandardOutPath"].endswith("launchd.log")
     _, files = runner.entry("linux", 10, tmp_path)
     timer = next(t for p, t in files.items() if p.name.endswith(".timer"))
     assert "OnUnitActiveSec=10min" in timer
@@ -330,3 +330,116 @@ def test_linger_note_only_when_linger_is_off(
         monkeypatch.setattr(subprocess, "run", lambda argv, _d=done, **kw: _d)
         runner.linger_note()
         assert ("enable-linger tester" in capsys.readouterr().out) is shown
+
+
+# --- runner follow-ups (#160) ---
+
+
+def test_a_live_pid_started_after_the_lock_file_is_not_a_holder(monkeypatch) -> None:
+    monkeypatch.setattr(runner, "pid_alive", lambda pid: True)
+    monkeypatch.setattr(runner, "pid_started", lambda pid: 1000.0)
+    assert runner.is_holder(7, since=2000.0)  # started before the file was written
+    assert not runner.is_holder(7, since=100.0)  # reused pid
+    monkeypatch.setattr(runner, "pid_started", lambda pid: None)
+    assert runner.is_holder(7, since=100.0)  # unknown start: counts
+    monkeypatch.setattr(runner, "pid_alive", lambda pid: False)
+    assert not runner.is_holder(7, since=100.0)
+
+
+def test_this_process_has_a_start_time_in_the_past() -> None:
+    started = runner.pid_started(os.getpid())
+    assert started is not None and started <= time.time() + 2
+
+
+def test_a_refused_job_assignment_falls_back_to_taskkill(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    if sys.platform != "win32":
+        return
+    import ctypes
+
+    k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    monkeypatch.setattr(k32, "AssignProcessToJobObject", lambda *a: 0, raising=False)
+    fake_claude(monkeypatch, tmp_path, HANGS)
+    code, output, timed_out = runner.run_pass(tmp_path, 0.05)
+    pid = int((tmp_path / "child.pid").read_text(encoding="utf-8"))
+    try:
+        assert timed_out and "working" in output
+        assert gone(pid)
+    finally:
+        if runner.pid_alive(pid):
+            os.kill(pid, signal.SIGTERM)
+
+
+def test_interrupted_run_pass_raises_with_the_partial_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fake_claude(monkeypatch, tmp_path, HANGS)
+    timer = threading.Timer(3, lambda: signal.raise_signal(signal.SIGINT))
+    timer.start()
+    try:
+        with pytest.raises(runner.PassInterrupted) as caught:
+            runner.run_pass(tmp_path, 5)
+    finally:
+        timer.cancel()
+    assert "working" in caught.value.output
+
+
+def test_the_log_is_rotated_above_the_cap_and_kept_private(tmp_path: Path) -> None:
+    log = tmp_path / "runner.log"
+    log.write_text("x" * (runner.LOG_CAP + 1), encoding="utf-8")
+    runner.say(log, "fresh")
+    assert (tmp_path / "runner.log.1").stat().st_size == runner.LOG_CAP + 1
+    assert "fresh" in log.read_text(encoding="utf-8") and log.stat().st_size < 100
+    if sys.platform != "win32":
+        assert log.stat().st_mode & 0o777 == 0o600
+
+
+def test_systemd_escapes_percent_quote_and_backslash(monkeypatch, tmp_path: Path) -> None:
+    bs = chr(92)
+    assert runner.unit_env_quote('a"b' + bs + 'c%d') == "a" + bs + '"b' + bs * 2 + "c%%d"
+    monkeypatch.setenv("PATH", '/o"d')
+    repo = tmp_path / "5%"
+    _, files = runner.entry("linux", 10, repo)
+    service = next(t for p, t in files.items() if p.name.endswith(".service"))
+    assert "5%%" in service and 'PATH=/o\\"d"' in service
+
+
+def test_claims_are_read_once_and_a_failed_read_is_gh_failed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    reads: list[list[str]] = []
+
+    def claimed(repos: list[str], run: Any = None, failed: list[str] | None = None) -> list[Any]:
+        reads.append(repos)
+        return []
+
+    monkeypatch.setattr(runner.claims, "claimed", claimed)
+    monkeypatch.setattr(runner.claims, "_run", lambda args: "[]")
+    monkeypatch.setattr(
+        runner.pick, "pick",
+        lambda repos, names, run=None, claim_rows=None, failed=None: ([], failed or []),
+    )
+    assert runner.has_work(["o/r"], tmp_path / "p.yaml") is False
+    assert len(reads) == 1
+
+    def failing(repos: list[str], run: Any = None, failed: list[str] | None = None) -> list[Any]:
+        assert failed is not None
+        failed.append(repos[0])
+        return []
+
+    monkeypatch.setattr(runner.claims, "claimed", failing)
+    with pytest.raises(RuntimeError):
+        runner.has_work(["o/r"], tmp_path / "p.yaml")
+
+
+def test_the_prompt_never_says_zero_minutes() -> None:
+    assert runner.human_limit(0.25) == "15 seconds"
+    assert runner.human_limit(1) == "1 minute"
+    assert runner.human_limit(88.0) == "88 minutes"
+    assert "0 minutes" not in runner.pass_argv("claude", "c", 0.5)[2]
+
+
+def test_macos_entry_boots_the_job_out_first() -> None:
+    cmds, _ = runner.entry("macos", 5, Path("."))
+    assert cmds[0][1] == "bootout" and cmds[1][1] == "load"
