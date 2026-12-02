@@ -1204,6 +1204,16 @@ Decides: #277 round 3
 **Alternatives.** Re-sequence to a new PR for a full fresh review (D56); costs a third full review of the same code.
 **Revert.** Close #277 and re-sequence to a new PR.
 
+## D97 · #285 (#171) rebased onto #284 after its last-round APPROVE: round 3 re-approves the rebase (D95)
+in force · factory · 2026-12-02 · revertible
+
+Decides: #285 round 3
+
+**Context.** #285 (#171, rebuilt exam first from #283, whose round 1 was CHANGES) was approved in review round 2 (the last) at 07cd9bb. #284 (#132) merged first as 54adffa; both edit `docs/tools.md` (different sections).
+**Decision.** Rebase #285 onto main (no merge of main in). `git range-diff 252e328..07cd9bb 54adffa..3d41023`: all four commits identical; this entry's commit is the only addition. A fresh reviewer verifies the rebase; the verdict is posted as `Review round 3: APPROVE|CHANGES at <new head> (rebase of 07cd9bb...)` (D95, as D96).
+**Alternatives.** Re-sequence to a new PR for a full fresh review (D56); costs a third full review of the same code.
+**Revert.** Close #285 and re-sequence to a new PR.
+
 ## D98 · #291: a verdict covers decisions-only commits after it; a same-base rebase re-approval of a round counts once
 in force · factory · 2026-12-02 · revertible
 
