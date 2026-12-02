@@ -114,7 +114,7 @@ gh pr merge <pr> -R <repo> --squash --delete-branch --match-head-commit <that he
 
 The merge gate reads the project profile of `--repo` at the PR's base branch (not the working directory's), so run it from any checkout. Merge only when the merge gate prints `MERGE`; on `HOLD`, act on each reason it prints.
 
-When a reviewed PR conflicts after another merge, rebase it (never merge the default branch in), wait for green CI, and have a fresh reviewer verify the rebase with `git range-diff <old base>..<old head> <new base>..<new head>`. Then post `Review round <k>: APPROVE at <new sha> (rebase of <old sha>)`; past the review-round limit that round still needs its D-entry. When the conflict changes the PR's own code, re-sequence to a new PR instead.
+When a reviewed PR conflicts after another merge, rebase it (never merge the default branch in), wait for green CI, and have a fresh reviewer verify the rebase with `git range-diff <old base>..<old head> <new base>..<new head>`. Then post `Review round <k>: APPROVE at <new sha> (rebase of <old sha>)`; past the review-round limit that round still needs its D-entry. For a rebase past the review-round limit, commit that round's D-entry before the rebase is reviewed, so one verdict covers the final head. When the conflict changes the PR's own code, re-sequence to a new PR instead.
 
 Shipped means what the project says: for a repository with a deploy, the deploy run and the smoke check from "This project"; for one without, green CI on its default branch after the merge. Then run the smoke check for what this issue changed. Name what you expect to see, then look for it.
 
