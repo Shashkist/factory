@@ -23,7 +23,7 @@ Inputs:
 - the open issues labelled `from:retro` (`gh issue list -R <repo> --label from:retro`).
 
 Steps:
-1. If the newest report says `status: unfinished`, resume it. Otherwise `factory-tools retro report init --repo <owner/name> --date <YYYY-MM-DD> --facts <dir>/retro-facts.json` writes the skeleton and prints its path.
+1. If the newest report says `status: unfinished`, resume it. Otherwise run the flaky scan first: `factory-tools flaky scan --since <since of retro-facts.json> --repo <owner/name> --json <dir>/flaky.json` (add `--dry-run` in a dry run); exit 4 means no verdict, so item 4 stays "Not yet automated". Then `factory-tools retro report init --repo <owner/name> --date <YYYY-MM-DD> --facts <dir>/retro-facts.json --flaky <dir>/flaky.json` (leave `--flaky` out when the scan wrote no file) writes the skeleton, item 4 filled from the scan, and prints its path.
 2. Fill the nine items in the fixed order of the agenda:
    1. Previous retro actions: for each, did the "verify by" metric move? A "not working" action is reopened, or the rule of its lesson changes.
    2. What went wrong: each item with evidence, a root cause and a link.

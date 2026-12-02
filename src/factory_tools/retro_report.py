@@ -112,6 +112,11 @@ def run_init(args: Any) -> int:
             raise ValueError("not a JSON object")
     except (OSError, ValueError) as exc:
         return _usage(f"retro report init: cannot use --facts {args.facts}: {exc}")
+    if args.flaky:
+        try:
+            facts["flaky"] = json.loads(Path(args.flaky).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            return _usage(f"retro report init: cannot use --flaky {args.flaky}: {exc}")
     text = render(args.repo, args.date, facts)
     if args.dry_run:
         print(text)
@@ -334,6 +339,7 @@ def add_parsers(cmds: Any) -> None:
     i.add_argument("--repo", required=True, help="owner/name")
     i.add_argument("--date", type=retro._iso_date, required=True, help="YYYY-MM-DD")
     i.add_argument("--facts", required=True, help="retro-facts.json of `retro collect`")
+    i.add_argument("--flaky", help="the --json file of `flaky scan`: fills item 4")
     i.add_argument("--profile", default=profile_mod.DEFAULT_PATH)
     i.add_argument("--dry-run", action="store_true", help="print the report, write nothing")
     i.set_defaults(func=run_init)
