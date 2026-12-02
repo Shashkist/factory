@@ -36,6 +36,14 @@ One pass is one run of the manager skill. It works over every repository in the 
 | `planning` | `planning.spec` (required when set) and `planning.keep_ready` (5) | planning off |
 | `owner_files` | `owner_files.decisions` and `owner_files.owner` | `.factory/DECISIONS.md`, `.factory/OWNER.md` |
 
+## design (skill)
+
+`/factory:design` comes before the work loop. From the user's idea or brief it writes `docs/design.md` (intent, goals, non-goals, constraints and the main pieces), asks only the questions whose answers change what gets built, and records every assumption in the decisions file (`owner_files.decisions`). It reads `CLAUDE.md` and the repository, and no profile key of its own.
+
+## plan (skill)
+
+`/factory:plan` follows `design`. It reads `docs/design.md` and slices it into GitHub issues with `gh issue create`, in dependency order so the `#n` numbers exist. Each issue has a goal, testable acceptance criteria, one `Depends on #n` (or `Depends on none`) line, the labels `status:ready`, `priority:p<k>` and `type:...`, and fits one PR of about 400 lines or less. Label names follow the profile's `labels` map. It records its assumptions in the decisions file and ends with `factory-tools pick` to show the first slices.
+
 ## factory (skill)
 
 The manager. It runs the pass above, reports live progress with `factory-tools progress add`, dispatches the four agents, and decides, merges and closes. It never blocks: it decides, records the decision and moves on.
