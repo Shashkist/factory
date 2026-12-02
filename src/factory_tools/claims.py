@@ -255,16 +255,27 @@ def default_host() -> str:
     a fresh label for this run only, and says so on stderr.
     """
     path = _config_dir() / "host-label"
-    try:
-        stored = path.read_text(encoding="utf-8").strip()
-        if HOST_LABEL.fullmatch(stored):
-            return stored
-    except OSError:
-        pass
+    def stored_label() -> str | None:
+        try:
+            stored = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+        return stored if HOST_LABEL.fullmatch(stored) else None
+
+    found = stored_label()
+    if found:
+        return found
     label = "host-" + os.urandom(4).hex()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(label + NL, encoding="utf-8")
+        # Exclusive: two sessions starting together keep one label.
+        with open(path, "x", encoding="utf-8") as f:
+            f.write(label + NL)
+    except FileExistsError:
+        if path.is_file():
+            return stored_label() or label
+        print("note: the host label could not be kept in " + str(path.parent)
+              + "; using a fresh one for this run", file=sys.stderr)
     except OSError:
         print("note: the host label could not be kept in " + str(path.parent)
               + "; using a fresh one for this run", file=sys.stderr)
@@ -296,7 +307,7 @@ def render(claim: Claim) -> str:
 
 def retraction(session: str, reason: str, runner: Any = None) -> str:
     """A claim withdrawn. Same marker, so the next reader finds one comment."""
-    data: dict[str, Any] = {"released": now(), "by": session, "reason": reason}
+    data: dict[str, Any] = {"released": now(), "by": session, "session": session, "reason": reason}
     if runner:
         data["runner"] = runner
     payload = json.dumps(data)
@@ -326,6 +337,11 @@ def find_all_claims(number: int, run: Run = _run) -> list[tuple[Claim, int | Non
     return out
 
 
+def _id(comment_id: int | None) -> int:
+    """A comment id for ordering: a claim with no id sorts last."""
+    return comment_id if comment_id is not None else 10**18
+
+
 def _live(
     claims: list[tuple[Claim, int | None]], stale_after: float
 ) -> list[tuple[Claim, int | None]]:
@@ -339,9 +355,13 @@ def _live(
     out = [
         (c, cid)
         for c, cid in fresh
-        if not any(o.get("stolen_from") == c.get("session") and o is not c for o, _ in fresh)
+        if not any(
+            o.get("stolen_from") == c.get("session") and _id(oid) > _id(cid)
+            for o, oid in fresh
+            if o is not c
+        )
     ]
-    return sorted(out, key=lambda x: x[1] if x[1] is not None else 0)
+    return sorted(out, key=lambda x: _id(x[1]))
 
 
 def find_claim(
@@ -357,13 +377,14 @@ def find_claim(
     live = _live(claims, stale_after)
     if live:
         return live[0]
-    stolen = {
-        c.get("stolen_from") for c, _ in claims
-        if "released" not in c and c.get("stolen_from")
-    }
     quiet = [
         (c, cid) for c, cid in claims
-        if "released" not in c and c.get("session") not in stolen
+        if "released" not in c
+        and not any(
+            o.get("stolen_from") == c.get("session") and _id(oid) > _id(cid)
+            for o, oid in claims
+            if "released" not in o and o is not c
+        )
     ]
     return quiet[-1] if quiet else (None, None)
 
@@ -415,10 +436,12 @@ def cmd_claim(args: Any, run: Run = _run) -> int:
     # id, unless my own live comment has a lower one.
     others = [(c, cid) for c, cid in live if c.get("session") != args.session]
     blocker = None
-    if others and (own is None or own not in live or (others[0][1] or 0) < (own_id or 0)):
+    if others and (own is None or own not in live or _id(others[0][1]) < _id(own_id)):
         blocker = others[0][0]
 
-    if blocker and not args.steal:
+    # A session with a quiet claim of its own posts anew and lets the read-back decide.
+    quiet_own = own is not None and own not in live
+    if blocker and not args.steal and not quiet_own:
         age = age_minutes(blocker.get("heartbeat", ""))
         print(
             "#" + str(args.number) + " is claimed by " + str(blocker.get("session"))
@@ -457,8 +480,12 @@ def cmd_claim(args: Any, run: Run = _run) -> int:
         claim["stolen_from"] = target.get("session")
         claim["steal_reason"] = args.reason
 
-    # Only the session's own live comment is edited; everything else is a new comment.
-    write_comment(args.number, render(claim), None if steals else own_id, run)
+    # Only the session's own LIVE comment is edited; a quiet one would keep its old
+    # low id and beat a rival that posted first. Everything else is a new comment.
+    own_live = own is not None and own in live
+    write_comment(
+        args.number, render(claim), own_id if own_live and not steals else None, run
+    )
 
     # READ AFTER WRITE, because the write is not a lock.
     #
@@ -474,14 +501,17 @@ def cmd_claim(args: Any, run: Run = _run) -> int:
     # down rather than both charging ahead.
     claims_now = find_all_claims(args.number, run)
     if _own(claims_now, args.session) is None:
-        # My write is not in the read-back (a lagging read): count it, last in id order.
-        claims_now.append((claim, 10**18))
+        # My write is not in the read-back (a lagging read): read once more.
+        claims_now = find_all_claims(args.number, run)
+    if _own(claims_now, args.session) is None:
+        # Still absent: count it, last in id order.
+        claims_now.append((claim, None))
     live_now = _live(claims_now, args.stale_after)
     mine = _own(claims_now, args.session)
     if live_now and live_now[0][0].get("session") != args.session:
         winner = str(live_now[0][0].get("session"))
         # Retract MY comment, by id: never the winner's.
-        if mine is not None and mine[1] is not None and mine[1] < 10**18:
+        if mine is not None and mine[1] is not None:
             write_comment(
                 args.number,
                 retraction(args.session, "stood down: " + winner + " claimed first"),
@@ -532,7 +562,7 @@ def cmd_heartbeat(args: Any, run: Run = _run) -> int:
     others = [(c, cid) for c, cid in live if c.get("session") != args.session]
     # A live claim of another session wins over mine when mine is quiet or stolen
     # from, or when it has the lower comment id: say so, write nothing.
-    if others and (own not in live or (others[0][1] or 0) < (comment_id or 0)):
+    if others and (own not in live or _id(others[0][1]) < _id(comment_id)):
         print(
             "#" + str(args.number) + " is " + str(others[0][0].get("session"))
             + "'s, not yours.",

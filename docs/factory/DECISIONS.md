@@ -1088,3 +1088,10 @@ in force · factory · 2026-12-02 · revertible
 5. `status` and `stale` show the newest live claim of an issue, and hide a claim named in a live claim's `stolen_from` (a stolen comment is left as it is now, so without this both would show).
 **Amendment 2 (2026-12-02, code of #198).** Where two unrelated live claims coexist (no `stolen_from` links them), `status` shows the race winner, the one with the lowest comment id.
 A claim that no live claim names in `stolen_from` is never hidden, so `stale` still lists a quiet claim when no live claim of the issue exists.
+
+**Amendment 3 (review round 1 on PR #241).**
+1. A claim is hidden as stolen only by a live claim with a higher comment id that names its session in `stolen_from`; a steal-back therefore leaves exactly one holder.
+2. A re-claim edits its own comment only when that comment is live; a quiet own comment is not edited, a new comment is posted and the lowest-live-id rule decides (the loser says `Stood down`, naming the winner).
+3. A loser that cannot see its own comment in the read-back re-reads once and retracts by the id found.
+4. `default_host` creates the label file exclusively and re-reads it when it already exists.
+5. A claim with no comment id sorts last, not first.
