@@ -560,3 +560,64 @@ def test_the_raw_machine_name_and_its_hash_never_reach_a_comment_or_the_output(l
         assert label not in seen
     assert lab.host_file.is_file()
     assert NAME_ONE.lower() not in lab.host_file.read_text(encoding="utf-8").lower()
+
+
+# --- D90 amendment 1 items 3-5 -------------------------------------------------------------------
+
+
+def test_stealing_a_live_claim_posts_a_new_comment_and_the_stolen_session_is_told(
+    lab: Lab,
+) -> None:
+    live = claim_text("vps-sess", "f/5-vps", heartbeat_ago=1, runner=RIVAL)
+    live_id = lab.seed(5, live, ["status:ready", "status:in-progress"])
+    start = lab.calls_so_far()
+    r = lab.claim("laptop-sess", "--steal", "--reason", "vps runner is wedged")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert live_id not in lab.patched(start)
+    assert lab.comment(live_id)["body"] == live
+    assert len(lab.comments()) == 2
+    claim = payload_of(lab.body_of_session("laptop-sess")[1])
+    assert claim["stolen_from"] == "vps-sess"
+    assert claim["steal_reason"] == "vps runner is wedged"
+    beat = lab.heartbeat("vps-sess")
+    assert beat.returncode != 0, beat.stdout + beat.stderr
+    assert "laptop-sess" in beat.stdout + beat.stderr
+
+
+def test_a_loser_says_stood_down_and_names_the_winner(lab: Lab) -> None:
+    lab.add_hook(rival_hook("rival-sess", 0, 1))
+    r = lab.claim("sess-m")
+    assert r.returncode == 1, r.stdout + r.stderr
+    out = r.stdout + r.stderr
+    assert "Stood down" in out
+    assert "rival-sess" in out
+
+
+@pytest.mark.parametrize("heartbeat_ago", [1, 300], ids=["stolen-live", "stolen-stale"])
+def test_status_json_hides_a_claim_named_in_a_live_claims_stolen_from(
+    lab: Lab, heartbeat_ago: float
+) -> None:
+    old = claim_text("vps-sess", "f/5-vps", heartbeat_ago=heartbeat_ago, runner=RIVAL)
+    lab.seed(5, old, ["status:ready", "status:in-progress"])
+    r = lab.claim("laptop-sess", "--steal", "--reason", "taking over")
+    assert r.returncode == 0, r.stdout + r.stderr
+    rows = lab.status_rows()
+    assert [x["claim"]["session"] for x in rows if x["number"] == 5] == ["laptop-sess"]
+
+
+def test_status_json_shows_the_newest_live_claim_not_the_stale_one_left_behind(lab: Lab) -> None:
+    stale = claim_text("gone-a", "f/5-x", heartbeat_ago=300, runner=RIVAL)
+    lab.seed(5, stale, ["status:ready", "status:in-progress"])
+    assert lab.claim("sess-a").returncode == 0
+    rows = [x for x in lab.status_rows() if x["number"] == 5]
+    assert [x["claim"]["session"] for x in rows] == ["sess-a"]
+
+
+def test_stale_does_not_list_a_claim_that_a_live_claim_names_in_stolen_from(lab: Lab) -> None:
+    old = claim_text("vps-sess", "f/5-vps", heartbeat_ago=300, runner=RIVAL)
+    lab.seed(5, old, ["status:ready", "status:in-progress"])
+    r = lab.claim("laptop-sess", "--steal", "--reason", "taking over")
+    assert r.returncode == 0, r.stdout + r.stderr
+    out = lab.run("stale", "--older-than", "90", "--repo", REPO)
+    assert out.returncode == 0, out.stderr
+    assert "vps-sess" not in out.stdout
