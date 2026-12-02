@@ -214,6 +214,11 @@ def decide(
             continue
         if run["conclusion"] != "success" and run["conclusion"] not in _RED:
             continue
+        # #250: checked before the time and ancestry rules, so a rollback created before the
+        # head's CI ended is not skipped; the server may run an older commit, and an older green
+        # Deploy proves nothing.
+        if run.get("event") == "workflow_dispatch" and not _dispatch_counts(run, sha, gh):
+            break
         head = run["head_sha"]
         if head != sha:
             if _parse(run["created_at"]) < not_before:
@@ -223,8 +228,6 @@ def decide(
                 break
             if relation not in _AHEAD:
                 continue
-        if run.get("event") == "workflow_dispatch" and not _dispatch_counts(run, sha, gh):
-            break  # #250: the server may run an older commit; an older green Deploy proves nothing
         if (  # last: only a run that passed every stop rule above is worth a CI history lookup
             ci_runs is not None
             and run.get("event") == "workflow_run"
