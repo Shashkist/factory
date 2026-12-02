@@ -142,17 +142,25 @@ def _last_ci_is_newest(
 _TITLE = re.compile(r"Deploy ([0-9a-f]{40})")
 
 
+def _titled(run: dict[str, Any]) -> str | None:
+    match = _TITLE.fullmatch(str(run.get("name") or run.get("display_title") or "").strip())
+    return match.group(1) if match else None
+
+
+def _dispatch_counts(run: dict[str, Any], sha: str, gh: Gh) -> bool:
+    """#250: a dispatched Deploy naming a commit counts only for that commit or an ancestor."""
+    named = _titled(run)
+    return named is None or named == sha or _compare(gh, sha, named) in _AHEAD
+
+
 def _names_commit(run: dict[str, Any], ci_head: str, gh: Gh) -> bool:
     """#180: the run title ``Deploy <full sha>`` names ``ci_head`` or a descendant of it.
 
     ``ci_head`` is the head of the newest CI run created before the Deploy, itself at or after
     the asked commit: a title naming an older commit is a stale rerun's Deploy.
     """
-    match = _TITLE.fullmatch(str(run.get("name") or run.get("display_title") or "").strip())
-    if not match:
-        return False
-    named = match.group(1)
-    return named == ci_head or _compare(gh, ci_head, named) in _AHEAD
+    named = _titled(run)
+    return named is not None and (named == ci_head or _compare(gh, ci_head, named) in _AHEAD)
 
 
 def _counts(
@@ -205,6 +213,8 @@ def decide(
                 break
             if relation not in _AHEAD:
                 continue
+        if run.get("event") == "workflow_dispatch" and not _dispatch_counts(run, sha, gh):
+            continue
         if (  # last: only a run that passed every stop rule above is worth a CI history lookup
             ci_runs is not None
             and run.get("event") == "workflow_run"
