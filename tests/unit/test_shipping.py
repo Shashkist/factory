@@ -303,6 +303,44 @@ def test_a_title_older_than_the_newest_ci_head_does_not_count() -> None:
     assert shipping.decide([ok], b, "main", long_gh, ci_runs=ci)[0] == "green"
 
 
+def test_a_dispatched_deploy_counts_only_for_the_commit_its_title_names_or_an_ancestor() -> None:
+    a, b, c = "a" * 40, "b" * 40, "c" * 40
+    order = [a, b, c]
+
+    def long_gh(args: list[str]) -> str:
+        base, _, head = args[1].rpartition("/")[2].partition("...")
+        ahead = order.index(base) <= order.index(head)
+        return json.dumps({"status": "ahead" if ahead else "behind"})
+
+    cases = ((c, "green"), (b, "green"), (a, "pending"), (None, "green"), ("short", "green"))
+    for named, want in cases:
+        d = {**run(9, c, created=9), "event": "workflow_dispatch"}
+        d["name"] = "Deploy " + named if named else "Run workflow"
+        assert shipping.decide([d], b, "main", long_gh)[0] == want
+
+
+def test_a_rollback_dispatch_stops_the_scan_over_an_older_green_deploy() -> None:
+    a, b, c = "a" * 40, "b" * 40, "c" * 40
+    order = [a, b, c]
+
+    def long_gh(args: list[str]) -> str:
+        base, _, head = args[1].rpartition("/")[2].partition("...")
+        base, head = (next((k for k in order if k.startswith(v)), v) for v in (base, head))
+        if base not in order or head not in order:
+            raise RuntimeError("gh api failed: HTTP 404")
+        if base == head:
+            return json.dumps({"status": "identical"})
+        ahead = order.index(base) < order.index(head)
+        return json.dumps({"status": "ahead" if ahead else "behind"})
+
+    dispatched = {**run(5, c, created=5), "event": "workflow_dispatch"}
+    green = run(3, c, created=3)
+    cases = ((a, "pending"), (a[:7], "pending"), ("0" * 40, "pending"), (b[:7], "green"))
+    for named, want in cases:
+        dispatched["name"] = "Deploy " + named
+        assert shipping.decide([dispatched, green], b, "main", long_gh)[0] == want, named
+
+
 def test_a_ci_run_created_after_the_deploy_does_not_make_it_stale() -> None:
     ci = [run(9, "b", created=9, updated=9), run(3, "b", created=3, updated=4)]
     assert shipping.decide([deploy(5, "b", 6)], "b", "main", gh, ci_runs=ci)[0] == "green"
