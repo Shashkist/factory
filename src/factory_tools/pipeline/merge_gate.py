@@ -524,12 +524,20 @@ def _covering(pr: dict[str, Any], run: claims.Run, repo: str | None, decisions: 
     for oid in reversed(oids):
         if oid != covered[-1]:
             continue
-        files = _commit_files(run, repo, oid).get("files", [])
+        info = _commit_files(run, repo, oid)
+        files = info.get("files", [])
         names = [n for f in files for n in (f["filename"], f.get("previous_filename")) if n]
         if not names or any(n != decisions for n in names):
             break
         i = oids.index(oid)
         if i == 0:
+            break
+        # A merge commit lists its files against the first parent only, and a commit whose
+        # parent is not the one before it in the list has other history behind it.
+        parents = info.get("parents")
+        if parents is not None and (
+            len(parents) != 1 or str(parents[0].get("sha", "")).lower() != oids[i - 1]
+        ):
             break
         covered.append(oids[i - 1])
     return covered
@@ -582,6 +590,7 @@ def _commit_files(run: claims.Run, repo: str | None, oid: str) -> dict[str, Any]
     text = run(["api", "--paginate", path])
     decoder = json.JSONDecoder()
     merged: list[Any] = []
+    parents: list[Any] | None = None
     pos = 0
     while pos < len(text):
         if text[pos].isspace():
@@ -589,7 +598,9 @@ def _commit_files(run: claims.Run, repo: str | None, oid: str) -> dict[str, Any]
             continue
         page, pos = decoder.raw_decode(text, pos)
         merged.extend(page.get("files") or [])
-    return {"files": merged}
+        if parents is None and "parents" in page:
+            parents = page["parents"] or []
+    return {"files": merged} if parents is None else {"files": merged, "parents": parents}
 
 
 def _ci_workflow() -> str:
