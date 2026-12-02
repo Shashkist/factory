@@ -621,3 +621,74 @@ def test_stale_does_not_list_a_claim_that_a_live_claim_names_in_stolen_from(lab:
     out = lab.run("stale", "--older-than", "90", "--repo", REPO)
     assert out.returncode == 0, out.stderr
     assert "vps-sess" not in out.stdout
+
+
+# --- review round 1: steal-back, a quiet own claim, the host label's folder ----------------------
+
+
+def test_a_steal_back_leaves_exactly_one_holder_and_every_command_agrees(lab: Lab) -> None:
+    assert lab.claim("sess-a").returncode == 0
+    first = lab.run("claim", "5", "--session", "sess-b", "--branch", "f/5-x", "--repo", REPO,
+                    "--steal", "--reason", "a is wedged")  # fmt: skip
+    assert first.returncode == 0, first.stdout + first.stderr
+    back = lab.claim("sess-a", "--steal", "--reason", "b took it by mistake")
+    assert back.returncode == 0, back.stdout + back.stderr
+
+    # An older steal never hides a newer claim: A's newest comment is the one that stands.
+    rows = [x for x in lab.status_rows() if x["number"] == 5]
+    assert [x["claim"]["session"] for x in rows] == ["sess-a"]
+    stale = lab.run("stale", "--older-than", "0", "--repo", REPO)
+    assert stale.returncode == 0, stale.stderr
+    assert "sess-b" not in stale.stdout
+    picked = lab.run("pick", "--repo", REPO)
+    assert picked.returncode == 0, picked.stderr
+    assert [ln.split("\t")[0] for ln in picked.stdout.splitlines()] == [REPO + "#6"]
+
+    # A third session cannot take it, and leaves no live claim behind.
+    third = lab.claim("sess-c")
+    assert third.returncode != 0, third.stdout + third.stderr
+    assert [c for c in lab.comments_of("sess-c") if is_live(c["body"])] == []
+    assert lab.heartbeat("sess-a").returncode == 0
+    assert lab.heartbeat("sess-b").returncode != 0
+    assert [x["claim"]["session"] for x in lab.status_rows() if x["number"] == 5] == ["sess-a"]
+
+
+def test_a_quiet_own_claim_is_not_edited_to_win_a_new_comment_is_posted(lab: Lab) -> None:
+    quiet = claim_text("sess-m", "f/5-x", heartbeat_ago=300, claimed_offset=-310, runner=RIVAL)
+    quiet_id = lab.seed(5, quiet, ["status:ready", "status:in-progress"])
+    rival = claim_text("rival-sess", "f/5-rival", runner=RIVAL)
+    rival_id = lab.seed(5, rival)
+    assert rival_id > quiet_id
+    start = lab.calls_so_far()
+
+    r = lab.claim("sess-m")
+
+    out = r.stdout + r.stderr
+    assert r.returncode != 0, out
+    assert "Stood down" in out
+    assert "rival-sess" in out
+    assert quiet_id not in lab.patched(start), "a quiet own claim was edited to win"
+    assert lab.comment(quiet_id)["body"] == quiet
+    assert lab.comment(rival_id)["body"] == rival
+    assert rival_id not in lab.patched(start)
+    posted = [c for c in lab.comments() if c["id"] > rival_id]
+    assert len(posted) == 1, "the claim must be posted anew, with an id above the rival's"
+    assert payload_of(posted[0]["body"])["session"] == "sess-m"
+    assert not is_live(posted[0]["body"]), "the loser retracts its new comment"
+    # The rival is the only live holder.
+    assert lab.heartbeat("rival-sess").returncode == 0
+    rows = [x for x in lab.status_rows() if x["number"] == 5]
+    assert [x["claim"]["session"] for x in rows][-1:] == ["rival-sess"]
+    assert "status:in-progress" in lab.labels()
+
+
+def test_the_shared_world_keeps_the_host_label_in_its_own_temporary_config_folder(
+    tmp_path: Path,
+) -> None:
+    """A plain #140 World (no Lab override) must never write the label into the user's folder."""
+    base = tmp_path / "plain"
+    base.mkdir()
+    plain = World(base)
+    r = plain.claim("sess-a")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (base / "local-config" / "factory-tools" / "host-label").is_file()
