@@ -1,6 +1,7 @@
 """Exam #214: the merge gate counts CI runs, not commits, as CI rounds.
 
-NO NETWORK. The contract is decision D89 in docs/factory/DECISIONS.md. Driven as `factory-tools merge-gate 9 --session ...` against the fake `gh`
+NO NETWORK. The contract is decision D89 in docs/factory/DECISIONS.md.
+Driven as `factory-tools merge-gate 9 --session ...` against the fake `gh`
 (fake_gh_merge_gate.py), as the older merge-gate exams do. Background: D80 (#212 held with
 "ci round 6 is over the limit of 5" after one CI run, because its decision commits and code
 commits were counted one by one).
