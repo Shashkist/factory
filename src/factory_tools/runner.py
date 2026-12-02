@@ -34,6 +34,7 @@ LABEL = "dev.factory.runner"
 UNIT = "factory-runner"
 DEFAULT_MAX_MINUTES = 110.0
 BG_WAIT_MS = "3600000"  # headless claude stops background subagents 10 min after the last turn
+LOG_CAP = 1024 * 1024  # runner.log is rotated above this size
 LOCK_BYTE = 4096  # Windows locks this byte, so the pid in the first bytes stays readable
 AGENTS = ("claude", "opencode")
 REVIEW = "status:in-review"
@@ -42,13 +43,13 @@ REQUESTS = ("connect-repo", "disconnect-repo")
 PROMPT = (
     "You are the manager of this software factory, running one pass. Load the plugin skill "
     "'factory:factory' and follow it from the state file. Decide yourself, commit by explicit "
-    "paths, and stop after about {minutes:.0f} minutes of work, leaving the state file current."
+    "paths, and stop after about {limit} of work, leaving the state file current."
 )
 
 OPENCODE_PROMPT = (
     "You are the manager of this software factory, running one pass. Load the skill 'factory' "
     "and follow it from the state file. Decide yourself, commit by explicit paths, and stop "
-    "after about {minutes:.0f} minutes of work, leaving the state file current."
+    "after about {limit} of work, leaving the state file current."
 )
 
 #: A pass that is signed out. The early warning "sign-in ends ..." is not a failure.
@@ -62,6 +63,15 @@ def signed_out(output: str) -> bool:
     return any("sign-in ends" not in ln and SIGN_IN.search(ln) for ln in output.splitlines())
 
 
+def human_limit(minutes: float) -> str:
+    """The time limit for the prompt: whole minutes, seconds below a minute (never "0 minutes")."""
+    if minutes >= 1:
+        n = round(minutes)
+        return f"{n} minute" + ("" if n == 1 else "s")
+    n = max(1, round(minutes * 60))
+    return f"{n} second" + ("" if n == 1 else "s")
+
+
 def stop_after(max_minutes: float) -> float:
     """When the pass is asked to stop: 20 minutes before the kill (half for small limits)."""
     return max(max_minutes - 20, max_minutes / 2)
@@ -70,19 +80,29 @@ def stop_after(max_minutes: float) -> float:
 # --- the lock ---
 
 
+def _kernel32() -> Any:
+    """kernel32 with the OpenProcess prototype set once: a handle is pointer-sized."""
+    import ctypes
+
+    k32 = ctypes.windll.kernel32  # type: ignore[attr-defined,unused-ignore]
+    k32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+    k32.OpenProcess.restype = ctypes.c_void_p
+    return k32
+
+
 def pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
     if sys.platform == "win32":
         import ctypes
 
-        k32 = ctypes.windll.kernel32  # type: ignore[attr-defined,unused-ignore]
+        k32 = _kernel32()
         handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
         if not handle:
             return False
         code = ctypes.c_ulong()
-        ok = k32.GetExitCodeProcess(handle, ctypes.byref(code))
-        k32.CloseHandle(handle)
+        ok = k32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code))
+        k32.CloseHandle(ctypes.c_void_p(handle))
         return bool(ok) and code.value == 259  # STILL_ACTIVE
     try:
         os.kill(pid, 0)
@@ -91,6 +111,43 @@ def pid_alive(pid: int) -> bool:
     except OSError:
         return False
     return True
+
+
+def pid_started(pid: int) -> float | None:
+    """When the process started (epoch seconds), or None when that cannot be read."""
+    if sys.platform == "win32":
+        import ctypes
+
+        k32 = _kernel32()
+        handle = k32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return None
+        times = (ctypes.c_ulonglong * 4)()  # creation, exit, kernel, user (FILETIME)
+        ok = k32.GetProcessTimes(
+            ctypes.c_void_p(handle), *(ctypes.byref(times, 8 * i) for i in range(4))
+        )
+        k32.CloseHandle(ctypes.c_void_p(handle))
+        return (times[0] - 116444736000000000) / 1e7 if ok else None
+    try:  # `etime` is [[dd-]hh:]mm:ss on Linux and macOS
+        done = subprocess.run(
+            ["ps", "-o", "etime=", "-p", str(pid)], capture_output=True, text=True, check=False
+        )
+        days, _, clock = done.stdout.strip().rpartition("-")
+        secs = 0
+        for part in clock.split(":"):
+            secs = secs * 60 + int(part)
+        return time.time() - secs - (int(days) * 86400 if days else 0)
+    except (OSError, ValueError):
+        return None
+
+
+def is_holder(pid: int, since: float) -> bool:
+    """A live pid holds the lock only when its process started before the file was last written
+    (a later start is a reused pid). When the start time is unknown the pid counts."""
+    if not pid_alive(pid):
+        return False
+    started = pid_started(pid)
+    return started is None or started <= since + 2  # etime has a resolution of a second
 
 
 def parse_pid(text: str) -> int | None:
@@ -135,7 +192,8 @@ def take_lock(path: Path) -> int | None:
 
     The OS lock is taken first and only then is the file read or written, so two runners can
     never both pass. A live pid in the file also counts as held (written by a holder that
-    could not use the OS lock); the pid is information, a dead or unreadable one is ignored.
+    could not use the OS lock) if its process started before the file's modification time; the
+    pid is information, a dead, unreadable or reused one is ignored.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     for _ in range(5):
@@ -152,7 +210,8 @@ def take_lock(path: Path) -> int | None:
                 os.close(fd)
                 continue
         holder = parse_pid(os.read(fd, 64).decode("utf-8", errors="replace"))
-        if holder is not None and holder != os.getpid() and pid_alive(holder):
+        mtime = os.fstat(fd).st_mtime
+        if holder is not None and holder != os.getpid() and is_holder(holder, mtime):
             os.close(fd)
             return None
         os.ftruncate(fd, 0)
@@ -187,10 +246,22 @@ def default_lock() -> Path:
 
 
 def say(log: Path, text: str, stamp: bool = True) -> None:
-    """Print a line and append it to the log (a scheduler discards what is printed)."""
+    """Print a line and append it to the log (a scheduler discards what is printed). A log above
+    LOG_CAP becomes `<log>.1` (one older generation); a new log is private (0600)."""
     print(text)
+    # Rotation is not under the runner lock (a line is written after the lock is released), so
+    # two writers can rotate at once: at worst one line lands in `.1` or one older generation is
+    # replaced early. os.replace is atomic, so no line is torn.
     try:
-        with log.open("a", encoding="utf-8") as f:
+        if log.exists() and log.stat().st_size > LOG_CAP:
+            os.replace(log, log.with_name(log.name + ".1"))
+    except OSError:
+        pass
+    try:
+        fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            if sys.platform != "win32":  # an older, wider log becomes private too
+                os.fchmod(fd, 0o600)
             f.write((datetime.now().isoformat(timespec="seconds") + "  " if stamp else "") + text)
             f.write("\n")
     except OSError:
@@ -210,13 +281,16 @@ def _issues(repo: str, *args: str) -> list[dict[str, Any]]:
 def has_work(repos: list[str], profile_path: Path) -> bool:
     """Ready and unclaimed, in flight (an open `f/` pull request, a claim gone stale, a closed
     issue still in review) or a connect request. RuntimeError when gh fails."""
-    lines, failed = pick.pick(repos, pick._label_names(str(profile_path)))
+    failed: list[str] = []
+    rows = claims.claimed(repos, failed=failed)  # read once; pick gets them
+    lines, failed = pick.pick(repos, pick._label_names(str(profile_path)), claim_rows=rows,
+                              failed=failed)
     if failed:
         raise RuntimeError("gh could not read " + ", ".join(failed))
     if lines:
         return True
     stale = claims.DEFAULT_STALE_AFTER.total_seconds() / 60
-    if any(r["age"] >= stale and not r["claim"].get("blocked") for r in claims.claimed(repos)):
+    if any(r["age"] >= stale and not r["claim"].get("blocked") for r in rows):
         return True
     for repo in repos:
         prs = json.loads(
@@ -286,8 +360,16 @@ def kill_tree(proc: subprocess.Popen[bytes], job: Any) -> None:
 def pass_argv(agent: str, exe: str, minutes: float) -> list[str]:
     stop = stop_after(minutes)
     if agent == "opencode":
-        return [exe, "run", "--agent", "manager", OPENCODE_PROMPT.format(minutes=stop)]
-    return [exe, "-p", PROMPT.format(minutes=stop), "--permission-mode", "auto"]
+        return [exe, "run", "--agent", "manager", OPENCODE_PROMPT.format(limit=human_limit(stop))]
+    return [exe, "-p", PROMPT.format(limit=human_limit(stop)), "--permission-mode", "auto"]
+
+
+class PassInterrupted(SystemExit):
+    """The runner was told to stop during a pass; the pass tree is gone. Carries the output."""
+
+    def __init__(self, code: Any, output: str) -> None:
+        super().__init__(code)
+        self.output = output
 
 
 def run_pass(repo_dir: Path, minutes: float, agent: str = "claude") -> tuple[int, str, bool]:
@@ -317,8 +399,9 @@ def run_pass(repo_dir: Path, minutes: float, agent: str = "claude") -> tuple[int
         if job:
             k32 = ctypes.windll.kernel32  # type: ignore[attr-defined,unused-ignore]
             k32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-            k32.AssignProcessToJobObject(job, handle)
-        ctypes.windll.ntdll.NtResumeProcess(handle)  # type: ignore[attr-defined,unused-ignore]
+            if not k32.AssignProcessToJobObject(job, handle):
+                k32.CloseHandle(ctypes.c_void_p(job))
+                job = None  # kill_tree then falls back to taskkill /T
     chunks: list[bytes] = []
     stream = proc.stdout
     assert stream is not None
@@ -344,7 +427,14 @@ def run_pass(repo_dir: Path, minutes: float, agent: str = "claude") -> tuple[int
                 pass
     timed_out = False
     deadline = time.monotonic() + minutes * 60
+    interrupted: SystemExit | None = None
     try:
+        if sys.platform == "win32":
+            import ctypes
+
+            ctypes.windll.ntdll.NtResumeProcess(  # type: ignore[attr-defined,unused-ignore]
+                ctypes.c_void_p(int(proc._handle))  # type: ignore[attr-defined]
+            )
         while True:  # short waits: a wait with one long timeout is not interrupted on Windows
             try:
                 proc.wait(timeout=max(0.0, min(0.5, deadline - time.monotonic())))
@@ -353,17 +443,26 @@ def run_pass(repo_dir: Path, minutes: float, agent: str = "claude") -> tuple[int
                 if time.monotonic() >= deadline:
                     timed_out = True
                     break
+    except SystemExit as e:  # a signal: the output so far is not dropped
+        interrupted = e
     finally:
-        kill_tree(proc, job)
-        proc.wait()
-        reader.join(10)
-        for sig, handler in previous.items():
-            signal.signal(sig, handler)
-        if job and sys.platform == "win32":
-            import ctypes
+        for sig in previous:  # first: a second signal must not cut the cleanup short
+            signal.signal(sig, signal.SIG_IGN)
+        try:
+            kill_tree(proc, job)
+            proc.wait()
+            reader.join(10)
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+            if job and sys.platform == "win32":
+                import ctypes
 
-            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(job))  # type: ignore[attr-defined,unused-ignore]
-    return proc.returncode, b"".join(chunks).decode("utf-8", errors="replace"), timed_out
+                ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(job))  # type: ignore[attr-defined,unused-ignore]
+    output = b"".join(chunks).decode("utf-8", errors="replace")
+    if interrupted is not None:
+        raise PassInterrupted(interrupted.code, output)
+    return proc.returncode, output, timed_out
 
 
 def once(a: argparse.Namespace) -> int:
@@ -389,8 +488,16 @@ def once(a: argparse.Namespace) -> int:
             say(log, "no work: nothing ready, in flight or requested")
             return 0
         code, output, timed_out = run_pass(repo_dir, a.max_minutes, agent)
-    finally:
+    except PassInterrupted as e:
         release_lock(fd, lock)
+        fd = -1
+        if e.output.strip():
+            say(log, e.output.rstrip(), stamp=False)
+        say(log, "interrupted: the pass was stopped")
+        raise
+    finally:
+        if fd >= 0:
+            release_lock(fd, lock)
     if output.strip():
         say(log, output.rstrip(), stamp=False)
     if timed_out:
@@ -443,6 +550,11 @@ def unit_quote(text: str) -> str:
     return text.replace("%", "%%").replace("$", "$$")
 
 
+def unit_env_quote(text: str) -> str:
+    """The inside of a quoted `Environment=` value: `\\` and `"` escaped, `%` doubled."""
+    return text.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+
+
 def line_break_in(cmd: list[str]) -> str | None:
     """A message when an argument holds a line break (it would end a cron or unit line)."""
     if any("\n" in c or "\r" in c for c in cmd):
@@ -468,20 +580,26 @@ def entry(
         ]
         return [create], {}
     if os_name == "macos":
-        log = str(state_dir() / "runner.log")
+        log = str(state_dir() / "launchd.log")  # not runner.log: the runner writes that itself
         plist = {
             "Label": LABEL, "ProgramArguments": cmd, "StartInterval": every * 60,
             "WorkingDirectory": str(repo_dir), "RunAtLoad": True,
             "EnvironmentVariables": {"PATH": path_env},
-            "StandardOutPath": log, "StandardErrorPath": log,
+            "StandardOutPath": "/dev/null",  # the runner writes runner.log itself
+            "StandardErrorPath": log, "Umask": 63,  # tracebacks only; files stay 0600
         }
         path = agent_path()
-        return [["launchctl", "load", "-w", str(path)]], {path: plistlib.dumps(plist).decode()}
+        uid = getattr(os, "getuid", lambda: 501)()
+        loading = [
+            ["launchctl", "bootout", f"gui/{uid}/{LABEL}"],  # a re-install: unload it first
+            ["launchctl", "load", "-w", str(path)],
+        ]
+        return loading, {path: plistlib.dumps(plist).decode()}
     unit_dir = unit_directory()
     service = (
         "[Unit]\nDescription=Factory runner, one manager pass\n\n[Service]\nType=oneshot\n"
-        f"WorkingDirectory={repo_dir}\n"
-        f'Environment="PATH={path_env.replace("%", "%%")}"\n'
+        f"WorkingDirectory={str(repo_dir).replace('%', '%%')}\n"
+        f'Environment="PATH={unit_env_quote(path_env)}"\n'
         f"ExecStart={unit_quote(shlex.join(cmd))}\n"
     )
     timer = (
@@ -625,7 +743,8 @@ def install(a: argparse.Namespace) -> int:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
     for c in cmds:
-        if subprocess.run(c, check=False).returncode != 0:
+        unload = c[1:2] == ["bootout"]  # fails when it is not loaded: quiet, and no error
+        if subprocess.run(c, check=False, capture_output=unload).returncode != 0 and not unload:
             print("failed: " + subprocess.list2cmdline(c))
             return 1
     print("installed")

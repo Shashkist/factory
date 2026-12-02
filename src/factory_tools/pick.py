@@ -100,12 +100,16 @@ def _dep_open(
 
 
 def pick(
-    repos: list[str], names: dict[str, str], run: claims.Run = claims._run
+    repos: list[str], names: dict[str, str], run: claims.Run = claims._run,
+    claim_rows: list[claims.Row] | None = None, failed: list[str] | None = None,
 ) -> tuple[list[str], list[str]]:
-    """(output lines best first, repositories that could not be read)."""
+    """(output lines best first, repositories that could not be read). A caller that already
+    read the claims passes `claim_rows` and the `failed` list of that read."""
     label = names["ready"]
-    failed: list[str] = []
-    busy = {(r["repo"], r["number"]) for r in claims.claimed(repos, run, failed)}
+    failed = [] if failed is None else failed
+    if claim_rows is None:
+        claim_rows = claims.claimed(repos, run, failed)
+    busy = {(r["repo"], r["number"]) for r in claim_rows}
     states: dict[tuple[str, int], bool] = {}
     rows: list[tuple[int, str, str]] = []
     for repo in repos:
