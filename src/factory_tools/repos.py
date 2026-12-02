@@ -134,14 +134,32 @@ def _open_pr(cwd: Path, base: str, branch: str, title: str, body: str, repo: str
     return url.strip().splitlines()[-1]
 
 
-def _branch_state(cwd: Path, branch: str, title: str) -> str:
-    """`none` when the branch is not on origin, `own` when its tip is the factory's commit
-    (an earlier run pushed it), else `foreign`."""
+def _branch_state(cwd: Path, base: str, branch: str, title: str, files: dict[str, str]) -> str:
+    """`none` when the branch is not on origin, `own` when it is exactly what the factory would
+    push now (one commit titled `title` on an ancestor of origin/<base>, changing exactly
+    `files`, with the same content), else `foreign`."""
     if not _on_remote(cwd, branch):
         return "none"
     _fetch(cwd, branch)
-    subject = _run(["git", "log", "-1", "--format=%s", f"origin/{branch}"], cwd).strip()
-    return "own" if subject == title else "foreign"
+    tip = f"origin/{branch}"
+    try:
+        if _run(["git", "rev-list", "--count", f"origin/{base}..{tip}"], cwd).strip() != "1":
+            return "foreign"
+        if _run(["git", "log", "-1", "--format=%s", tip], cwd).strip() != title:
+            return "foreign"
+        anc = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", f"{tip}~1", f"origin/{base}"],
+            cwd=cwd,
+            capture_output=True,
+        )
+        if anc.returncode != 0:
+            return "foreign"
+        changed = _run(["git", "diff", "--name-only", "-z", f"{tip}~1", tip], cwd)
+    except RuntimeError:  # a root commit, an unreadable ref
+        return "foreign"
+    if set(changed.split("\0")) - {""} != set(files):
+        return "foreign"
+    return "own" if all(_show(cwd, tip, f) == t for f, t in files.items()) else "foreign"
 
 
 def _add(text: str, entry: dict[str, str]) -> str:
@@ -263,16 +281,6 @@ class _Request:
             )
         return state == "foreign"
 
-    def branch_taken(self, cwd: Path, branch: str) -> bool:
-        taken = _on_remote(cwd, branch)
-        if taken:
-            self.say(
-                f"The branch {branch} already exists and was left as it is. "
-                "Remove it, then comment here.",
-                False,
-            )
-        return taken
-
     def disconnect(self) -> None:
         e, slug, branch = self.entry, self.slug, f"f/disconnect-{self.name}"
         if e is None:
@@ -285,17 +293,18 @@ class _Request:
                 "edit the list by hand.",
                 False,
             )
-        elif not (self.already_requested(branch) or self.branch_taken(self.here, branch)):
+        elif not self.already_requested(branch):
             folder = Path(e.get("clone", self.name)).name
-            pr = _branch_pr(
-                self.here,
-                self.base,
-                branch,
-                {REPOS: _remove(self.text, slug)},
-                f"chore(factory): disconnect {slug}",
-                f"Disconnects {slug}. Requested in {self.ref()}.",
-                self.origin,
-            )
+            title = f"chore(factory): disconnect {slug}"
+            files = {REPOS: _remove(self.text, slug)}
+            body = f"Disconnects {slug}. Requested in {self.ref()}."
+            state = _branch_state(self.here, self.base, branch, title, files)
+            if self.foreign(state, branch):
+                return
+            if state == "own":
+                pr = _open_pr(self.here, self.base, branch, title, body, self.origin)
+            else:
+                pr = _branch_pr(self.here, self.base, branch, files, title, body, self.origin)
             self.say(
                 f"Disconnected {slug}. Repositories list PR: {pr}\n"
                 f"The clone is left in place in the folder {folder}.",
@@ -343,7 +352,9 @@ class _Request:
         if clone.exists() and not self.is_clone(clone):
             self.say(f"The folder {name} exists and is not a clone of {slug}.", False)
             return
-        state = "none" if entry_pr else _branch_state(self.here, branch, title)
+        new = {"repo": slug, "clone": path, "ship": self.ship, "visibility": self.visibility}
+        files = {REPOS: _add(self.text, new)}
+        state = "none" if entry_pr else _branch_state(self.here, self.base, branch, title, files)
         if self.foreign(state, branch):
             return
         if not clone.exists():
@@ -353,17 +364,18 @@ class _Request:
         _fetch(clone, default)
         profile = _profile_files(clone, default, self.ship)
         existing = self.open_pr(slug, PROFILE_BRANCH, False) if profile else None
-        profile_pr = str(existing["url"]) if existing else None
         ptitle = "chore(factory): starter profile"
+        if existing and existing.get("title") != ptitle:  # not the factory's profile PR
+            self.foreign("foreign", PROFILE_BRANCH)
+            return
+        profile_pr = str(existing["url"]) if existing else None
         pstate = "none"
         if profile and not profile_pr:
-            pstate = _branch_state(clone, PROFILE_BRANCH, ptitle)
+            pstate = _branch_state(clone, default, PROFILE_BRANCH, ptitle, profile)
             if self.foreign(pstate, PROFILE_BRANCH):
                 return
         if not entry_pr:
-            new = {"repo": slug, "clone": path, "ship": self.ship, "visibility": self.visibility}
             body = f"Connects {slug} ({self.ship}). Requested in {self.ref()}."
-            files = {REPOS: _add(self.text, new)}
             if state == "own":
                 entry_pr = _open_pr(self.here, self.base, branch, title, body, self.origin)
             else:
