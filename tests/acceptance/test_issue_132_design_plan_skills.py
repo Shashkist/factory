@@ -11,8 +11,10 @@ Contracts the plan skill must meet (the exam reads them from the skill, never fr
   template  the FIRST fenced code block of `plan/SKILL.md` whose info string contains the word
             `issue-template` (for example ```` ```markdown issue-template ````) is the issue body
             template. It has a goal part and a testable acceptance criteria part (the words
-            "goal" and "acceptance criteria", case-insensitive, and the criteria as a checkbox
-            list `- [ ] ...`) and exactly one dependency line that starts (after optional list or
+            "goal" and "acceptance criteria", case-insensitive) whose criteria are a checkbox
+            list (`- [ ] ...` lines, anywhere in the template, at least one of them after the
+            line naming "acceptance criteria" and before the dependency line) and exactly one
+            dependency line that starts (after optional list or
             bold marks) with `Depends on`, followed by a placeholder. The exam replaces that
             whole line with `Depends on #n, #m` or `Depends on none`, and fills nothing else.
   labels    the skill's `gh issue create` example shows `--label` options. Together they name
@@ -158,6 +160,18 @@ def labels_of_the_skill() -> list[str]:
     found = re.findall(r"--label[ =]+[\"']?([^\s\"'\\]+)", skill_text("plan"))
     assert found, "the plan skill's gh issue create shows no --label"
     return found
+
+
+CHECKBOX = re.compile(r"^[ 	]*[-*+][ 	]+\[[ x]\]", re.I)
+
+
+def criteria_are_checkboxes(t: str) -> bool:
+    lines = t.splitlines()
+    crit = [i for i, ln in enumerate(lines) if has(ln, r"acceptance criteria")]
+    dep = [i for i, ln in enumerate(lines) if DEPENDS_LINE.match(ln)]
+    if not crit or not dep:
+        return False
+    return any(CHECKBOX.match(lines[i]) for i in range(crit[0] + 1, dep[0]))
 
 
 def test_template_has_goal_testable_criteria_and_one_dependency_line() -> None:
