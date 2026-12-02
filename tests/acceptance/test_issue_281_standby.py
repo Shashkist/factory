@@ -25,6 +25,21 @@ fits the progress log as it is):
              A run that starts no pass (no work) writes neither event.
   Time limit unchanged in meaning: it counts awake minutes only. A standby neither ends a pass
              early nor extends it.
+  Windows    On Windows `time.monotonic()` COUNTS sleep (GetTickCount64 / QueryPerformanceCounter),
+             so the wall-minus-awake difference above is 0 there. The exam therefore also runs
+             the child with BOTH `time.time` and `time.monotonic` jumping together
+             (FAKE_CLOCK=windows). The contract that holds on every platform and for either
+             fix (an unbiased awake clock where the OS has one, or gap detection): a tick of
+             the wait loop whose gap on the wall clock OR on the monotonic clock exceeds the
+             expected tick interval (at most 0.5 s) by at least STANDBY_GAP_MINUTES (5) is a
+             standby. `asleep_minutes` is that gap in minutes. The gap does not count toward
+             the time limit, and pass-end's awake_minutes leaves it out, so wall - awake is the
+             jump whichever clocks moved. The Linux model above (only the wall clock) stays.
+  UTC        `at` of `standby`, `pass-end` and `pass-start` events is timezone-aware UTC: ends
+             with `+00:00` or `Z`, and is the real current time (the exam runs with TZ=Asia/Tokyo).
+  No pass    the runner writes `pass-start` (UTC) first for each pass it runs, so
+             `progress.current_pass` and the retro's pass count see the pass. A pass whose agent
+             binary is missing (exit 127) writes no `pass-end`.
   Manager    plugin/skills/factory/SKILL.md and its generated copy
              plugin/opencode/.opencode/skills/factory/SKILL.md say: after a standby event check
              every dispatched worker; a worker whose stream ended is re-dispatched at once from its
@@ -36,13 +51,14 @@ import os
 import re
 import subprocess
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from helpers import ROOT, env
 from test_issue_133_runner import READY, REPO, World, issue
 
-from factory_tools import progress
+from factory_tools import progress, retro_collect
 
 CLOCK_PATCH = '''
 
@@ -64,6 +80,28 @@ def _fake_time():
 
 
 _clock.time = _fake_time
+
+if os.environ.get("FAKE_CLOCK") == "windows":
+    # Windows: time.monotonic() counts sleep, so it jumps with the wall clock.
+    _real_mono = _clock.monotonic
+
+    def _fake_mono():
+        _fake_time()  # refreshes the offset
+        return _real_mono() + _last[0]
+
+    _clock.monotonic = _fake_mono
+
+if os.environ.get("FAKE_NO_AGENT"):
+    import shutil as _shutil
+
+    _which2 = _shutil.which
+
+    def _no_agent_which(cmd, *a, **k):
+        if os.path.basename(str(cmd)).lower().split(".")[0] in ("claude", "opencode"):
+            return None
+        return _which2(cmd, *a, **k)
+
+    _shutil.which = _no_agent_which
 '''
 
 FAKE_PASS = '''\
@@ -117,11 +155,12 @@ class StandbyWorld(World):
         site.write_text(site.read_text(encoding="utf-8") + CLOCK_PATCH, encoding="utf-8")
         self.events = base / "progress.jsonl"
 
-    def go(self, mode: str, jumps: str = "", minutes: str = "5") -> tuple[int, str]:
+    def go(self, mode: str, jumps: str = "", minutes: str = "5",
+           extra: dict[str, str] | None = None) -> tuple[int, str]:
         argv = ["runner", "once", "--repo", REPO, "--repo-dir", str(self.repo_dir),
                 "--lock", str(self.lock), "--max-minutes", minutes]
         return self.run(*argv, mode=mode, extra={
-            "LF_PROGRESS_FILE": str(self.events), "FAKE_JUMPS": jumps})
+            "LF_PROGRESS_FILE": str(self.events), "FAKE_JUMPS": jumps, **(extra or {})})
 
     def log(self, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
         monkeypatch.setenv("LF_PROGRESS_FILE", str(self.events))
@@ -256,6 +295,151 @@ def test_a_quiet_worker_with_no_gap_is_a_stall_not_a_standby(
     assert end.get("result") == "timeout", end
     assert 0.04 <= num(end, "awake_minutes") <= 0.5, end
     assert abs(num(end, "wall_minutes") - num(end, "awake_minutes")) < 0.2, end
+
+
+# --- Windows clocks: monotonic counts sleep there (blocking finding 1 of review round 1) ---
+
+WIN = {"FAKE_CLOCK": "windows"}
+
+
+def test_windows_clocks_a_standby_where_both_clocks_jump_is_one_standby_event(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = StandbyWorld(tmp_path)
+    rc, text = w.go("ok", jumps="45", extra=WIN)  # a 5 minute limit would kill this pass
+    assert rc == 0, text
+    evs = w.log(monkeypatch)
+    standby = kinds(evs, "standby")
+    assert len(standby) == 1, evs
+    assert 44 <= num(standby[0], "asleep_minutes") <= 46, standby
+    end = kinds(evs, "pass-end")
+    assert len(end) == 1 and end[0].get("result") == "done", evs
+    wall, awake = num(end[0], "wall_minutes"), num(end[0], "awake_minutes")
+    assert 0.02 < awake < 1.5, end
+    assert 44 <= wall - awake <= 46, end
+
+
+def test_windows_clocks_a_standby_does_not_count_toward_the_time_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = StandbyWorld(tmp_path)
+    rc, text = w.go("stall", jumps="120", minutes="0.1", extra=WIN)
+    assert rc == 124 and "time limit" in text.lower(), text
+    evs = w.log(monkeypatch)
+    standby = kinds(evs, "standby")
+    assert len(standby) == 1 and 119 <= num(standby[0], "asleep_minutes") <= 121, evs
+    end = kinds(evs, "pass-end")[0]
+    assert end.get("result") == "timeout", end
+    # killed after 0.1 awake minutes, not at the jump (about 0.025 min in) and not much later
+    assert 0.09 <= num(end, "awake_minutes") <= 0.6, end
+    assert 119 <= num(end, "wall_minutes") - num(end, "awake_minutes") <= 121, end
+
+
+def test_windows_clocks_two_standbys_are_two_events(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = StandbyWorld(tmp_path)
+    rc, text = w.go("ok", jumps="30,40", extra=WIN)
+    assert rc == 0, text
+    evs = w.log(monkeypatch)
+    minutes = sorted(num(e, "asleep_minutes") for e in kinds(evs, "standby"))
+    assert len(minutes) == 2, evs
+    assert 29 <= minutes[0] <= 31 and 39 <= minutes[1] <= 41, minutes
+
+
+def test_windows_clocks_a_small_gap_is_not_a_standby(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = StandbyWorld(tmp_path)
+    rc, text = w.go("ok", jumps="3", extra=WIN)
+    assert rc == 0, text
+    evs = w.log(monkeypatch)
+    assert kinds(evs, "standby") == [], evs
+    end = kinds(evs, "pass-end")[0]
+    assert num(end, "wall_minutes") - num(end, "awake_minutes") < 0.5, end
+
+
+# --- UTC event times (blocking finding 2) ---
+
+TOKYO = {"TZ": "Asia/Tokyo"}
+
+
+def utc_near(value: object, *, shifts: tuple[float, ...] = (0.0,)) -> None:
+    """`value` is an ISO time with a UTC zone and within 5 minutes of real UTC now (plus one of
+    `shifts` minutes: the fake wall clock of the runner is ahead after a jump)."""
+    assert isinstance(value, str) and value, value
+    assert value.endswith("+00:00") or value.endswith("Z"), f"not UTC: {value!r}"
+    at = datetime.fromisoformat(value)
+    assert at.tzinfo is not None and at.utcoffset() == timedelta(0), value
+    now = datetime.now(UTC)
+    assert any(abs((at - now).total_seconds() - m * 60) < 300 for m in shifts), (
+        f"{value} is not the current UTC time"
+    )
+
+
+def test_standby_and_pass_end_times_are_utc_with_a_zone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = StandbyWorld(tmp_path)
+    rc, text = w.go("ok", jumps="45", extra=TOKYO)
+    assert rc == 0, text
+    evs = w.log(monkeypatch)
+    for kind in ("standby", "pass-end"):
+        (e,) = kinds(evs, kind)
+        utc_near(e.get("at"), shifts=(0.0, 45.0))  # time.time()-based stamps are 45 min ahead
+
+
+def test_a_pass_without_standby_writes_utc_times_close_to_now(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = StandbyWorld(tmp_path)
+    rc, text = w.go("ok", extra=TOKYO)
+    assert rc == 0, text
+    evs = w.log(monkeypatch)
+    for kind in ("pass-start", "pass-end"):
+        (e,) = kinds(evs, kind)
+        utc_near(e.get("at"))
+
+
+# --- a pass that never started, and the pass-start event ---
+
+
+def test_a_missing_agent_binary_writes_no_pass_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = StandbyWorld(tmp_path)
+    rc, text = w.go("ok", extra={"FAKE_NO_AGENT": "1"})
+    assert rc != 0, text
+    assert "not on path" in text.lower(), text
+    assert kinds(w.log(monkeypatch), "pass-end") == []
+
+
+def test_the_runner_writes_a_pass_start_so_the_pass_is_one_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = StandbyWorld(tmp_path)
+    rc, text = w.go("ok", jumps="45")
+    assert rc == 0, text
+    evs = w.log(monkeypatch)
+    order = [e.get("kind") for e in evs]
+    assert order == ["pass-start", "standby", "pass-end"], order
+    assert [e.get("kind") for e in progress.current_pass(evs)] == order
+    today = datetime.now(UTC).date()
+    stats = retro_collect._passes(retro_collect.Window(today - timedelta(days=1), today))
+    assert stats["count"] == 1, stats
+    assert stats["timeouts"] == 0, stats
+
+
+def test_a_timed_out_pass_is_counted_as_a_timeout_by_the_retro(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = StandbyWorld(tmp_path)
+    rc, text = w.go("stall", minutes="0.05")
+    assert rc == 124, text
+    w.log(monkeypatch)
+    today = datetime.now(UTC).date()
+    stats = retro_collect._passes(retro_collect.Window(today - timedelta(days=1), today))
+    assert stats["count"] == 1 and stats["timeouts"] == 1, stats
 
 
 # --- criterion 2: the manager skill ---
