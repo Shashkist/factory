@@ -30,10 +30,13 @@ TITLES = (
 )
 MAX_ACTIONS = 7
 LABEL = "from:retro"
+LABEL_COLOR = "5319e7"
+LABEL_DESCRIPTION = "Action opened by a retro"
 RANK = {"p0": 0, "p1": 1, "p2": 2}
 _HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*$")
 _AGENDA = re.compile(r"^(\d)\.\s+(.*)$")
 _WATCHED = re.compile(r"^#{1,6}\s+Watched\s*$", re.M)
+_ACTIONS = re.compile(r"^#{1,6}\s+Actions\s*$", re.M)
 _ITEM = re.compile(r"^(?:[-*]|\d+\.)\s+")
 _LINK = re.compile(r"#\d+|https?://\S+|\bD\d+\b|\bL\d+\b")
 _VERIFY = re.compile(r"\s*(\w+(?:\.\w+)*)\s*(<=|>=|==|!=|<|>)\s*(-?\d+(?:\.\d+)?)\s*")
@@ -66,7 +69,7 @@ def _previous_lines(facts: dict[str, Any]) -> list[str]:
         verdict = "unknown" if met is None else "working" if met else "not working"
         lines.append(
             f"- #{a.get('issue')} {v.get('metric')} now {v.get('current')} "
-            f"(Verify by: {v.get('metric')} {v.get('op')} {v.get('value')}), "
+            f"(target: {v.get('metric')} {v.get('op')} {v.get('value')}), "
             f"{a.get('state')}: {verdict}"
         )
     return lines
@@ -197,7 +200,10 @@ def _with_actions(text: str, opened: list[str], watched: list[str]) -> str:
     m = _WATCHED.search(text)
     head, tail = (text[: m.start()], text[m.start() :]) if m else (text, "")
     if opened:
-        head = head.rstrip("\n") + "\n\n" + "\n".join(opened) + "\n\n"
+        if _ACTIONS.search(head):
+            head = head.rstrip("\n") + "\n" + "\n".join(opened) + "\n\n"
+        else:
+            head = head.rstrip("\n") + "\n\n## Actions\n\n" + "\n".join(opened) + "\n\n"
     if watched:
         tail = tail.rstrip("\n") + "\n" if tail else "## Watched\n\n"
         tail += "\n".join(watched) + "\n"
@@ -220,9 +226,13 @@ def run_actions(args: Any) -> int:
         for c in ranked:
             repo = c.get("repo") or args.repo
             if repo not in known:
-                out = _gh("issue", "list", "-R", repo, "--label", LABEL, "--json", "number,title")
+                out = _gh(
+                    "issue", "list", "-R", repo, "--label", LABEL, "--limit", "1000",
+                    "--json", "number,title",
+                )  # fmt: skip
                 known[repo] = {str(i.get("title")) for i in json.loads(out or "[]")}
             if c["title"] not in known[repo]:
+                known[repo].add(c["title"])
                 todo.append((repo, c))
     except (RuntimeError, ValueError) as exc:
         return _usage(f"retro actions: {exc}")
@@ -237,10 +247,17 @@ def run_actions(args: Any) -> int:
             continue
         verify = " ".join(c["verify_by"].split())
         body = f"{c.get('body') or ''}\n\nVerify by: {verify}\n".lstrip("\n")
+        if repo not in labelled:
+            labelled.add(repo)
+            try:
+                _gh(
+                    "label", "create", LABEL, "-R", repo, "--color", LABEL_COLOR,
+                    "--description", LABEL_DESCRIPTION,
+                )  # fmt: skip
+            except RuntimeError as exc:
+                if "already exists" not in str(exc):
+                    print(f"retro actions: warning: {exc}", file=sys.stderr)
         try:
-            if repo not in labelled:
-                _gh("label", "create", LABEL, "-R", repo, "--force")
-                labelled.add(repo)
             url = _gh(
                 "issue", "create", "-R", repo, "--title", c["title"], "--label", LABEL,
                 "--label", f"priority:{c['priority']}", "--body-file", "-", stdin=body,
@@ -248,7 +265,8 @@ def run_actions(args: Any) -> int:
         except RuntimeError as exc:
             print(f"retro actions: {exc}", file=sys.stderr)
             code = 1
-            break
+            watched.append(f"- {c['title']} ({c['priority']}, {repo}; {verify})")
+            continue
         m = _ISSUE_URL.search(url)
         ref = f"{repo}#{m.group(1)}" if m else repo
         print(f"opened {ref} {c['title']}")
