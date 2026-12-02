@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -248,7 +249,10 @@ def _list(args: argparse.Namespace) -> int:
     path = _locate(args)
     if path is None:
         return 2
-    entries = entries_of(_load(path))
+    blocks = _load(path)
+    if blocks.unclosed:
+        print("lessons: warning: unclosed code fence in the ledger", file=sys.stderr)
+    entries = entries_of(blocks)
     if not args.orient:
         for e in entries:
             print(line_of(e))
@@ -273,9 +277,10 @@ def _add(args: argparse.Namespace) -> int:
         "cause": args.cause,
         "enforced-by": args.enforced_by,
         "root-cause": args.root_cause,
+        "date": args.date or datetime.date.today().isoformat(),
     }
     for name, value in [*values.items(), *(("link", x) for x in args.link)]:
-        if any(c in value for c in ("\n", "\r")):
+        if "".join(value.splitlines()) != value:
             print(f"lessons: --{name} must be a single line")
             return 2
     for name in ("rule", "enforced-by"):
@@ -312,7 +317,7 @@ def _add(args: argparse.Namespace) -> int:
         n = max((e.number for e in entries), default=0) + 1
         status = "open" if args.enforced_by == PROSE else "enforced"
         fields = [
-            ("date", args.date or datetime.date.today().isoformat()),
+            ("date", values["date"]),
             ("cause", cause),
             ("root cause", args.root_cause),
             ("what happened", args.what),

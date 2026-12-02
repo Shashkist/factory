@@ -272,3 +272,30 @@ def test_keys_in_a_fenced_example_are_ignored() -> None:
     assert e.get("rule") == "real"
     e.set("rule", "new")
     assert e.lines == ["## L1 · r", "cause: b", "```", "rule: fake", "```", "rule: new"]
+
+
+@pytest.mark.parametrize("value", ["2026-01-01\n", "2026 0101", "2026\x850101"])
+def test_add_refuses_a_multi_line_date(tmp_path: Path, value: str) -> None:
+    f = tmp_path / "L.md"
+    assert lessons._add(_args(f, date=value)) == 2
+    assert not f.exists()
+
+
+@pytest.mark.parametrize("value", ["a b", "a\x85b", "a\x0bb"])
+def test_add_refuses_every_line_break_parse_honours(tmp_path: Path, value: str) -> None:
+    f = tmp_path / "L.md"
+    assert lessons._add(_args(f)) == 0
+    before = f.read_text(encoding="utf-8")
+    assert lessons._add(_args(f, what=value)) == 2
+    assert f.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("orient", [False, True])
+def test_list_warns_on_an_unclosed_fence(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], orient: bool
+) -> None:
+    f = tmp_path / "L.md"
+    f.write_text("# T\n\n## How\n\n```\n## L1 · r\n", encoding="utf-8")
+    ns = argparse.Namespace(file=str(f), orient=orient, cap=5)
+    assert lessons._list(ns) == 0
+    assert "unclosed code fence" in capsys.readouterr().err
