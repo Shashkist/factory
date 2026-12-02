@@ -109,6 +109,18 @@ ship:
   deploy: Deploy
 ```
 
+### `heavy_check` and `changes_check`
+
+Optional, non-empty strings naming CI checks, read by `factory-tools merge-gate` from the profile of `--repo` at the PR's base branch (or from the file `--profile` names). Absent means no rule.
+
+- `heavy_check`: the check a `.github/workflows/` change needs (for example `docker`). Every check named so, or `name (` followed by a matrix leg, must conclude `SUCCESS` on a PR that changes a workflow file (either side of a rename, in any commit); skipped, missing or pending holds the PR. Without a workflow change a `SKIPPED` heavy check holds unless `changes_check` concluded `SUCCESS`.
+- `changes_check`: the path-filter check (for example `changes`) whose success makes a skipped heavy check believable.
+
+```yaml
+heavy_check: docker
+changes_check: changes
+```
+
 ## Retrospective
 
 ### `retro`

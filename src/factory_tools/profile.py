@@ -118,6 +118,8 @@ class ShippingProfile(Profile):
 
     ship: Ship = field(default_factory=Ship)
     retro: Retro = field(default_factory=Retro)
+    heavy_check: str | None = None
+    changes_check: str | None = None
 
 
 def _join(base: str, key: str | int) -> str:
@@ -300,7 +302,8 @@ class _Validator:
         )
 
     def profile(self, data: Any) -> ShippingProfile | None:
-        names = {f.name for f in fields(Profile)} | {"ship", "retro"}
+        extra = {"ship", "retro", "heavy_check", "changes_check"}
+        names = {f.name for f in fields(Profile)} | extra
         m = self.mapping(data, "", names)
         if m is None:
             return None
@@ -330,6 +333,9 @@ class _Validator:
             kw["ship"] = self.ship(m["ship"], "ship")
         if "retro" in m:
             kw["retro"] = self.retro(m["retro"], "retro")
+        for key in ("heavy_check", "changes_check"):
+            if key in m:
+                kw[key] = self.string(m[key], key, True)
         if self.problems:
             return None
         optional = ("smoke", "planning")
@@ -384,6 +390,13 @@ def load_profile(
         text = Path(path).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         return None, [Problem("", f"cannot read {path}: {exc}", fatal=True)]
+    return load_profile_text(text, root)
+
+
+def load_profile_text(
+    text: str, root: Path | None = None
+) -> tuple[ShippingProfile | None, list[Problem]]:
+    """Validate profile text (what `load_profile` does after reading the file)."""
     loader = _Loader(text)
     try:
         try:

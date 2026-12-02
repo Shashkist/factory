@@ -501,7 +501,13 @@ def _decide_rounds(monkeypatch, tmp_path, rounds):
     ]
     pr = {"number": 9, "author": {"login": "me"}, "body": "", "headRefOid": R_HEAD,
           "comments": comments, "closingIssuesReferences": []}
-    return merge_gate.decide("9", "s", run=lambda args: json.dumps(pr), decisions=str(log))
+
+    def run(args):
+        if args[:1] == ["api"] and "/contents/" in args[1]:
+            raise RuntimeError("gh: Not Found (HTTP 404)")  # no profile, no rule (D83)
+        return json.dumps(pr)
+
+    return merge_gate.decide("9", "s", run=run, decisions=str(log))
 
 
 @pytest.mark.parametrize("rounds", [

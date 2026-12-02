@@ -5,8 +5,10 @@ Prints `MERGE`, or one `HOLD: <reason>` line per reason. Exit 0 / 1. Read-only.
 
 from __future__ import annotations
 
+import base64
 import json
 import re
+import urllib.parse
 from collections.abc import Hashable
 from pathlib import Path
 from typing import Any
@@ -14,7 +16,8 @@ from urllib.parse import quote
 
 import yaml
 
-from factory_tools import claims, profile
+from factory_tools import claims
+from factory_tools import profile as profile_mod
 from factory_tools.ci.exam_integrity import _globs, _is_ci_surface, _is_code, _is_exam
 
 MAX_REVIEW_ROUNDS = 2
@@ -29,6 +32,8 @@ VERDICT = re.compile(r"^Review round (\d+): (APPROVE|CHANGES) at ([0-9a-fA-F]{7,
 DECIDES = re.compile(r"^Decides: #(\d+) round (\d+)(?:[ .].*)?$")
 D_HEADING = re.compile(r"^## D(\d+)\b")
 DECISIONS = "docs/factory/DECISIONS.md"
+PROFILE = ".factory/factory.yaml"
+WORKFLOWS_DIR = ".github/workflows/"
 CLOSES = re.compile(r"^\s*closes\s+#(\d+)\s*$", re.IGNORECASE | re.MULTILINE)
 
 
@@ -43,7 +48,7 @@ def _check_reasons(checks: list[dict[str, Any]], exam_gate: str = EXAM_GATE) -> 
     reasons = []
     for c in checks:
         name = c.get("name") or c.get("context") or "?"
-        state = (c.get("conclusion") or c.get("state") or "").upper()
+        state = _check_state(c)
         if c.get("status", "COMPLETED") != "COMPLETED" or state in ("", "PENDING", "EXPECTED"):
             reasons.append(f"{name} is pending")
         elif state not in PASSED or (
@@ -55,6 +60,79 @@ def _check_reasons(checks: list[dict[str, Any]], exam_gate: str = EXAM_GATE) -> 
     if not any((c.get("name") or c.get("context")) == exam_gate for c in checks):
         reasons.append(f"{exam_gate} has not run")
     return reasons
+
+
+def _check_state(c: dict[str, Any]) -> str:
+    return (c.get("conclusion") or c.get("state") or "").upper()
+
+
+def _heavy_reasons(
+    checks: list[dict[str, Any]], names: list[str], heavy: str, changes: str | None
+) -> list[str]:
+    """The heavy check must have run on a workflow change (every leg SUCCESS); a SKIPPED one is
+    believed without a workflow change only when the path-filter check concluded SUCCESS."""
+    legs = [
+        c for c in checks
+        if (n := c.get("name") or c.get("context") or "") == heavy or n.startswith(heavy + " (")
+    ]
+    if any(n.startswith(WORKFLOWS_DIR) for n in names):
+        if not legs or any(_check_state(c) != "SUCCESS" for c in legs):
+            return [f"a workflow changed and the {heavy} check did not conclude success"]
+        return []
+    if any(_check_state(c) == "SKIPPED" for c in legs) and not any(
+        (c.get("name") or c.get("context")) == changes and _check_state(c) == "SUCCESS"
+        for c in checks
+    ):
+        return [f"{heavy} was skipped and {changes or 'no path-filter check'} did not succeed"]
+    return []
+
+
+def _profile_keys(
+    path: str | None, gh: claims.Run, base: str
+) -> tuple[str | None, str | None, list[str]]:
+    """The heavy_check and changes_check keys, and a HOLD reason when the profile is unusable.
+
+    `--profile PATH` wins: that file only. Without it the profile is the one of the gate's
+    repository at the PR's base branch (D83); not found means no rule, any other failure holds.
+    The working directory's profile is never read.
+    """
+    if path is not None:
+        prof, problems = profile_mod.load_profile(path)
+    else:
+        remote = _remote_profile(gh, base)
+        if remote is None:
+            return None, None, []
+        if isinstance(remote, str):
+            return None, None, [remote]
+        prof, problems = remote
+    if prof is None:
+        why = problems[0].message if problems else "invalid"
+        return None, None, [f"the profile cannot be used: {why}"]
+    return prof.heavy_check, prof.changes_check, []
+
+
+def _remote_profile(gh: claims.Run, base: str) -> Any:
+    """None (no profile), a HOLD reason (str), or the loader's (profile, problems)."""
+    ref = urllib.parse.quote(base, safe="")
+    try:
+        text = gh(["api", f"repos/{{owner}}/{{repo}}/contents/{PROFILE}?ref={ref}"])
+    except (RuntimeError, OSError) as exc:
+        if "404" in str(exc) or "not found" in str(exc).lower():
+            return None
+        return f"the profile at the base branch cannot be read: {exc}"
+    try:
+        data = json.loads(text)
+        if not isinstance(data, dict) or data.get("type") != "file":
+            raise ValueError("not a file")
+        raw = data.get("content")
+        if not isinstance(raw, str) or not raw:
+            raise ValueError("no content")
+        decoded = base64.b64decode(raw, validate=False)
+        if base64.b64encode(decoded).decode() != "".join(raw.split()):
+            raise ValueError("content is not base64")
+        return profile_mod.load_profile_text(decoded.decode("utf-8"))
+    except ValueError as exc:
+        return f"the profile at the base branch cannot be used: {exc}"
 
 
 class _NotPlain:
@@ -388,7 +466,7 @@ def _binding_reasons(checks: list[dict[str, Any]], exam_gate: str, reads: _Reads
     reasons = []
     for c in checks:
         name = c.get("name") or c.get("context") or ""
-        state = (c.get("conclusion") or c.get("state") or "").upper()
+        state = _check_state(c)
         if c.get("status", "COMPLETED") != "COMPLETED" or state != "SUCCESS":
             continue
         if name == exam_gate:
@@ -473,11 +551,11 @@ def _commit_files(run: claims.Run, repo: str | None, oid: str) -> dict[str, Any]
 
 def _ci_workflow() -> str:
     """The PR's CI workflow: `ship.ci` of the project profile, `CI` when there is none."""
-    if Path(profile.DEFAULT_PATH).is_file():
-        prof, _ = profile.load_profile(profile.DEFAULT_PATH)
+    if Path(profile_mod.DEFAULT_PATH).is_file():
+        prof, _ = profile_mod.load_profile(profile_mod.DEFAULT_PATH)
         if prof is not None:
             return prof.ship.ci
-    return profile.Ship().ci
+    return profile_mod.Ship().ci
 
 
 def _ci_run_shas(run: claims.Run, repo: str | None, branch: str, workflow: str) -> set[str]:
@@ -537,6 +615,7 @@ def _commit_reasons(
     ci_paths: list[str] | None = None,
     ci_workflow: str | None = None,
     decisions: str = DECISIONS,
+    seen: list[str] | None = None,
 ) -> list[str]:
     """Exam-with-code mixing per commit, CI rounds, and (with globs given) exam with CI surface.
 
@@ -561,6 +640,8 @@ def _commit_reasons(
             bool(names) and all(_is_exam(n, exam_paths) for n in names),
             bool(names) and all(n == decisions for n in names),
         ))
+    if seen is not None:
+        seen += all_names
     try:
         shas = _ci_run_shas(
             run, repo, pr.get("headRefName") or "", ci_workflow or _ci_workflow()
@@ -611,6 +692,7 @@ def decide(
     ci_paths: list[str] | None = None,
     decisions: str = DECISIONS,
     notes: list[str] | None = None,
+    profile: str | None = None,
 ) -> list[str]:
     """The HOLD reasons for a pull request; empty means MERGE.
 
@@ -620,7 +702,7 @@ def decide(
     gh = claims.scoped(run, repo)
     fields = (
         "number,author,body,headRefName,headRefOid,isCrossRepository,commits,statusCheckRollup,comments,"
-        "url,closingIssuesReferences"
+        "url,closingIssuesReferences,baseRefName"
     )
     pr = json.loads(gh(["pr", "view", pr_number, "--json", fields]))
     head = pr["headRefOid"].lower()
@@ -676,7 +758,12 @@ def decide(
                 for n, ks in sorted(by_entry.items())
             ]
 
-    reasons += _commit_reasons(pr, run, repo, exam_paths, ci_paths, decisions=decisions)
+    names: list[str] = []
+    reasons += _commit_reasons(pr, run, repo, exam_paths, ci_paths, decisions=decisions, seen=names)
+    heavy, changes, broken = _profile_keys(profile, gh, str(pr.get("baseRefName") or "main"))
+    reasons += broken
+    if heavy:
+        reasons += _heavy_reasons(checks, names, heavy, changes)
     return reasons + _claim_reasons(pr, session, gh)
 
 
@@ -689,6 +776,7 @@ def run_command(args: Any) -> int:
         ci_paths=_globs(args.ci_paths),
         decisions=args.decisions,
         notes=notes,
+        profile=args.profile,
     )
     for r in reasons:
         print("HOLD: " + r)
