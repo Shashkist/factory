@@ -67,7 +67,9 @@ def test_entries_name_the_repo_dir_interval_and_path(tmp_path: Path) -> None:
     assert plist["StartInterval"] == 120
     assert plist["ProgramArguments"][-4:-2] == ["runner", "once"]
     assert plist["EnvironmentVariables"]["PATH"] == os.environ.get("PATH", "")
-    assert plist["StandardOutPath"].endswith("launchd.log")
+    assert plist["StandardOutPath"] == "/dev/null"
+    assert plist["StandardErrorPath"].endswith("launchd.log")
+    assert plist["Umask"] == 63
     _, files = runner.entry("linux", 10, tmp_path)
     timer = next(t for p, t in files.items() if p.name.endswith(".timer"))
     assert "OnUnitActiveSec=10min" in timer
@@ -393,6 +395,16 @@ def test_the_log_is_rotated_above_the_cap_and_kept_private(tmp_path: Path) -> No
     assert "fresh" in log.read_text(encoding="utf-8") and log.stat().st_size < 100
     if sys.platform != "win32":
         assert log.stat().st_mode & 0o777 == 0o600
+
+
+def test_an_older_wide_log_becomes_private(tmp_path: Path) -> None:
+    if sys.platform == "win32":
+        return
+    log = tmp_path / "runner.log"
+    log.write_text("old", encoding="utf-8")
+    log.chmod(0o644)
+    runner.say(log, "next")
+    assert log.stat().st_mode & 0o777 == 0o600
 
 
 def test_systemd_escapes_percent_quote_and_backslash(monkeypatch, tmp_path: Path) -> None:

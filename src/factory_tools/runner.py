@@ -80,19 +80,29 @@ def stop_after(max_minutes: float) -> float:
 # --- the lock ---
 
 
+def _kernel32() -> Any:
+    """kernel32 with the OpenProcess prototype set once: a handle is pointer-sized."""
+    import ctypes
+
+    k32 = ctypes.windll.kernel32  # type: ignore[attr-defined,unused-ignore]
+    k32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+    k32.OpenProcess.restype = ctypes.c_void_p
+    return k32
+
+
 def pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
     if sys.platform == "win32":
         import ctypes
 
-        k32 = ctypes.windll.kernel32  # type: ignore[attr-defined,unused-ignore]
+        k32 = _kernel32()
         handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
         if not handle:
             return False
         code = ctypes.c_ulong()
-        ok = k32.GetExitCodeProcess(handle, ctypes.byref(code))
-        k32.CloseHandle(handle)
+        ok = k32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code))
+        k32.CloseHandle(ctypes.c_void_p(handle))
         return bool(ok) and code.value == 259  # STILL_ACTIVE
     try:
         os.kill(pid, 0)
@@ -108,8 +118,7 @@ def pid_started(pid: int) -> float | None:
     if sys.platform == "win32":
         import ctypes
 
-        k32 = ctypes.windll.kernel32  # type: ignore[attr-defined,unused-ignore]
-        k32.OpenProcess.restype = ctypes.c_void_p
+        k32 = _kernel32()
         handle = k32.OpenProcess(0x1000, False, pid)
         if not handle:
             return None
@@ -240,6 +249,9 @@ def say(log: Path, text: str, stamp: bool = True) -> None:
     """Print a line and append it to the log (a scheduler discards what is printed). A log above
     LOG_CAP becomes `<log>.1` (one older generation); a new log is private (0600)."""
     print(text)
+    # Rotation is not under the runner lock (a line is written after the lock is released), so
+    # two writers can rotate at once: at worst one line lands in `.1` or one older generation is
+    # replaced early. os.replace is atomic, so no line is torn.
     try:
         if log.exists() and log.stat().st_size > LOG_CAP:
             os.replace(log, log.with_name(log.name + ".1"))
@@ -248,6 +260,8 @@ def say(log: Path, text: str, stamp: bool = True) -> None:
     try:
         fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as f:
+            if sys.platform != "win32":  # an older, wider log becomes private too
+                os.fchmod(fd, 0o600)
             f.write((datetime.now().isoformat(timespec="seconds") + "  " if stamp else "") + text)
             f.write("\n")
     except OSError:
@@ -432,15 +446,19 @@ def run_pass(repo_dir: Path, minutes: float, agent: str = "claude") -> tuple[int
     except SystemExit as e:  # a signal: the output so far is not dropped
         interrupted = e
     finally:
-        kill_tree(proc, job)
-        proc.wait()
-        reader.join(10)
-        for sig, handler in previous.items():
-            signal.signal(sig, handler)
-        if job and sys.platform == "win32":
-            import ctypes
+        for sig in previous:  # first: a second signal must not cut the cleanup short
+            signal.signal(sig, signal.SIG_IGN)
+        try:
+            kill_tree(proc, job)
+            proc.wait()
+            reader.join(10)
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+            if job and sys.platform == "win32":
+                import ctypes
 
-            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(job))  # type: ignore[attr-defined,unused-ignore]
+                ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(job))  # type: ignore[attr-defined,unused-ignore]
     output = b"".join(chunks).decode("utf-8", errors="replace")
     if interrupted is not None:
         raise PassInterrupted(interrupted.code, output)
@@ -567,7 +585,8 @@ def entry(
             "Label": LABEL, "ProgramArguments": cmd, "StartInterval": every * 60,
             "WorkingDirectory": str(repo_dir), "RunAtLoad": True,
             "EnvironmentVariables": {"PATH": path_env},
-            "StandardOutPath": log, "StandardErrorPath": log,
+            "StandardOutPath": "/dev/null",  # the runner writes runner.log itself
+            "StandardErrorPath": log, "Umask": 63,  # tracebacks only; files stay 0600
         }
         path = agent_path()
         uid = getattr(os, "getuid", lambda: 501)()
@@ -724,7 +743,8 @@ def install(a: argparse.Namespace) -> int:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
     for c in cmds:
-        if subprocess.run(c, check=False).returncode != 0 and c[1:2] != ["bootout"]:  # not loaded
+        unload = c[1:2] == ["bootout"]  # fails when it is not loaded: quiet, and no error
+        if subprocess.run(c, check=False, capture_output=unload).returncode != 0 and not unload:
             print("failed: " + subprocess.list2cmdline(c))
             return 1
     print("installed")
