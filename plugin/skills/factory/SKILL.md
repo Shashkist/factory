@@ -138,6 +138,8 @@ Prune after the release, run from the clone of the repository the issue belongs 
 
 ## 8 - Loop or stop
 
+- **After a standby.** The runner writes a `standby` event to the progress log when the laptop slept during the pass (read the `standby` events there). After one, check every dispatched worker: a worker whose stream ended is re-dispatched at once, from its worktree state, and not waited on. A stall with no standby is still reported as a stall.
+
 Go to step 1 until **about 90 minutes of work or 3 merged PRs**. Then stop cleanly: no half-done branch without a claim note. The wait budget of step 6 applies here too: a merged issue whose CI or Deploy is still running when the budget is spent is a pending close in the state file, and the pass ends clean. The state file lists the in-flight work the next session resumes.
 
 ## Never
