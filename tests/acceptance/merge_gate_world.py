@@ -332,7 +332,7 @@ class Gate:
         for i, c in enumerate(pr.get("commits") or []):
             listed = self.files.get(c["oid"], [])
             names = [f if isinstance(f, str) else f["filename"] for f in listed]
-            if not (names and all("tests/acceptance/" in n for n in names)):
+            if not (names and all(n.startswith("tests/acceptance/") for n in names)):
                 runs.append(ci_run(c["oid"], run_id=7000 + i, branch=pr.get("headRefName", BRANCH)))
         return runs
 

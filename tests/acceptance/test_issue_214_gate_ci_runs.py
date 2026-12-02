@@ -1,6 +1,6 @@
 """Exam #214: the merge gate counts CI runs, not commits, as CI rounds.
 
-NO NETWORK. Driven as `factory-tools merge-gate 9 --session ...` against the fake `gh`
+NO NETWORK. The contract is decision D89 in docs/factory/DECISIONS.md. Driven as `factory-tools merge-gate 9 --session ...` against the fake `gh`
 (fake_gh_merge_gate.py), as the older merge-gate exams do. Background: D80 (#212 held with
 "ci round 6 is over the limit of 5" after one CI run, because its decision commits and code
 commits were counted one by one).
@@ -15,11 +15,14 @@ The contract pinned here:
 * Re-runs of the same SHA are one round. A branch with 6 commits and 1 CI run is round 1;
   6 distinct SHAs with runs are "ci round 6 is over the limit of 5" (the message shape of the
   older exams, so they stay green).
+* Exam-only SHAs never count (D89 item 2): a SHA whose commit is exam-only under the gate's exam
+  globs (default `tests/acceptance/**`, or `--exam-paths`) is not a round even when it has a
+  run. Without the option a nested exam commit is code and its run counts.
 * A commit that changes only the decisions file never counts on its own: it is a round only if
   a CI run exists for its SHA, which falls out of the run rule and is pinned explicitly.
 * The #212 shape (4 exam commits, 4 decision commits, 2 code commits, 1 run) gives no
   ci-round reason.
-* Replaced PRs (choice for the manager to record as a D-entry): the rounds of a PR named in
+* Replaced PRs (D89 item 4): the rounds of a PR named in
   the body as "Replaces #n" are NOT counted. A "Replaces #n" body changes nothing. The review
   limit already follows rounds across PRs through the D-entries.
 * If the runs cannot be read (gh fails) the gate holds with a reason naming the CI rounds;
@@ -39,6 +42,9 @@ from merge_gate_world import (
     ci_run,
     code_commits,
 )
+
+NESTED_GLOB = "labs/*/tests/acceptance/**"
+NESTED_EXAM = "labs/x/tests/acceptance/test_issue_5_x.py"
 
 DECISIONS_FILE = "docs/factory/DECISIONS.md"
 LIMIT_MESSAGE = "ci round 6 is over the limit of 5"
@@ -164,3 +170,33 @@ def test_unreadable_runs_hold_in_another_repository_too(make):
     gh.ci_runs_error = "HTTP 502: bad gateway"
     result = gh.run("--repo", OTHER)
     assert_single_hold(result, "ci round")
+
+
+def _with_exam_commits(make, exam_file: str, n_exam: int, **over) -> Gate:
+    """n_exam exam-only commits, each with a CI run, then 1 code commit (HEAD) with a run."""
+    exam = [format(100 + i, "040x") for i in range(n_exam)]
+    gh = make(commits=[{"oid": o} for o in exam] + [{"oid": HEAD}], **over)
+    gh.files = {o: [exam_file] for o in exam}
+    gh.files[HEAD] = [CODE_FILE]
+    gh.ci_runs = [ci_run(o, run_id=100 + i) for i, o in enumerate(exam + [HEAD])]
+    return gh
+
+
+def test_an_exam_only_commit_with_a_run_does_not_count(make):
+    # Six runs, five of them on exam-only commits: one round.
+    _no_ci_round_reason(_with_exam_commits(make, EXAM_FILE, 5).run())
+
+
+def test_many_exam_only_runs_never_reach_the_limit(make):
+    _no_ci_round_reason(_with_exam_commits(make, EXAM_FILE, 8).run())
+
+
+def test_a_nested_exam_only_commit_with_a_run_does_not_count_with_the_option(make):
+    gh = _with_exam_commits(make, NESTED_EXAM, 5)
+    _no_ci_round_reason(gh.run("--exam-paths", NESTED_GLOB))
+
+
+def test_a_nested_exam_only_commit_with_a_run_counts_without_the_option(make):
+    # The same six SHAs with runs, no option: the nested commits are code, round 6.
+    result = _with_exam_commits(make, NESTED_EXAM, 5).run()
+    assert_single_hold(result, LIMIT_MESSAGE)
