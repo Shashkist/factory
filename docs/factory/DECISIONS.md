@@ -1028,3 +1028,15 @@ in force · factory · 2026-12-01 · revertible
 3. The exam's fake `gh` is made safe for concurrent calls (a lock around its state file) in an exam-only commit before the code; its answers do not change. No GraphQL: the call shapes stay those the fake serves.
 **Alternatives.** One GraphQL query per page for runs, check runs and timelines (about 25 calls; the fake would need a GraphQL server, a larger exam change for one criterion); jobs for runs on the default branch only (drops the slow PR jobs a retro wants to see); fetch every run's jobs and accept the rate limit (fails on a second run within the hour).
 **Revert.** Read jobs for every run again (drop the 50 bound and `slowest_jobs_runs`) and call `gh` sequentially; the lock in the fake can stay.
+
+## D87 · #160: runner lock pid tolerance, a capped runner.log, launchd stdout to /dev/null
+in force · factory · 2026-12-02 · revertible
+
+**Context.** #160 hardens the runner: a reused pid must not block the lock, the log must not grow without bound, and the macOS agent must not keep a second full copy of the log. Review round 1 found that `say()` prints every line, which launchd sends to `StandardOutPath`: pointed at a file, that is an unrotated copy of `runner.log`.
+**Decision.**
+1. A live pid in a leftover lock file counts as a holder when its process started before the file's mtime plus 2 s (process start times have a one-second resolution on Linux and macOS). A start time that cannot be read counts as a holder: a pass is never started twice because of a failed read.
+2. `runner.log` is capped at 1 MiB: above that it becomes `runner.log.1` (one older generation, replaced each time) and a fresh file starts. The log is opened 0600 and `fchmod` to 0600 on POSIX, so an older 0644 log is tightened on its next write. Rotation is not done under the runner lock, because lines are written after the lock is released; two writers rotating at once can at worst put one line in `.1` or replace the older generation early (`os.replace` is atomic, no line is torn). A comment in `say()` says so.
+3. The macOS plist sets `StandardOutPath` to `/dev/null` (the runner writes `runner.log` itself) and `StandardErrorPath` to `launchd.log` (tracebacks only), with `Umask` 63 (0600 files).
+4. Items 7 and 10 of #160 stay open. Item 7 (`pythonw.exe` and an `/XML` task definition for the Windows task, so no console window opens and the task also runs on battery) is marked "consider" in the issue and changes how the scheduled task of an installed runner is created; it waits for a Windows install trial. Item 10 offers keeping the documented one-entry-per-machine rule, and that rule stays as documented. The exam pins neither.
+**Alternatives.** Rotate `launchd.log` as well (a second rotation to keep correct for text that is almost always empty); take the runner lock around every log write (restructures `once` for a race with no lasting effect); treat an unknown start time as not a holder (can start two passes).
+**Revert.** Point `StandardOutPath` back at `launchd.log` and drop `Umask`; drop the 2 s tolerance; remove the cap and `fchmod` from `say()`.
