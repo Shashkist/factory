@@ -29,6 +29,7 @@ TITLES = (
     "Improvements to the factory itself",
 )
 MAX_ACTIONS = 7
+FACTORY_REPO = "Shashkist/factory"
 LABEL = "from:retro"
 LABEL_COLOR = "5319e7"
 LABEL_DESCRIPTION = "Action opened by a retro"
@@ -210,6 +211,29 @@ def _with_actions(text: str, opened: list[str], watched: list[str]) -> str:
     return head + tail
 
 
+def _section(text: str, heading: re.Pattern[str]) -> list[str]:
+    m = heading.search(text)
+    if not m:
+        return []
+    rest = text[m.end() :]
+    nxt = re.search(r"^#{1,6}\s", rest, re.M)
+    return (rest[: nxt.start()] if nxt else rest).splitlines()
+
+
+def _listed_actions(text: str) -> int:
+    """How many action items the report already lists under its Actions heading."""
+    return sum(1 for ln in _section(text, _ACTIONS) if _ITEM.match(ln))
+
+
+def _watched_titles(text: str) -> set[str]:
+    titles = set()
+    for ln in _section(text, _WATCHED):
+        m = re.match(r"^[-*]\s+(.*?) \(p\d", ln)
+        if m:
+            titles.add(m.group(1))
+    return titles
+
+
 def run_actions(args: Any) -> int:
     try:
         raw = json.loads(Path(args.candidates).read_text(encoding="utf-8"))
@@ -222,9 +246,16 @@ def run_actions(args: Any) -> int:
         return _usage("retro actions: nothing posted. " + "; ".join(bad))
     known: dict[str, set[str]] = {}
     todo = []
+    already = _listed_actions(text)
+    watched_before = _watched_titles(text)
     try:
         for c in ranked:
             repo = c.get("repo") or args.repo
+            if repo.lower() not in (args.repo.lower(), FACTORY_REPO.lower()):
+                print(f"retro actions: refused {repo}: not the reviewed repo", file=sys.stderr)
+                continue
+            if c["title"] in watched_before:
+                continue
             if repo not in known:
                 out = _gh(
                     "issue", "list", "-R", repo, "--label", LABEL, "--limit", "1000",
@@ -237,11 +268,12 @@ def run_actions(args: Any) -> int:
     except (RuntimeError, ValueError) as exc:
         return _usage(f"retro actions: {exc}")
     opened, watched = [], []
-    for repo, c in todo[MAX_ACTIONS:]:
+    room = max(MAX_ACTIONS - already, 0)
+    for repo, c in todo[room:]:
         watched.append(f"- {c['title']} ({c['priority']}, {repo}; {c['verify_by'].strip()})")
     code = 0
     labelled: set[str] = set()
-    for repo, c in todo[:MAX_ACTIONS]:
+    for repo, c in todo[:room]:
         if args.dry_run:
             print(f"would open {repo} {c['title']}")
             continue

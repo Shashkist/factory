@@ -91,9 +91,10 @@ def _run_actions(
     monkeypatch: pytest.MonkeyPatch,
     cands: list[dict[str, str]],
     fail: tuple[str, ...] = (),
+    report: str = "## 9. X\n\ntext\n",
 ) -> tuple[int, str, list[tuple[str, ...]]]:
     (tmp_path / "c.json").write_text(json.dumps(cands), encoding="utf-8")
-    (tmp_path / "r.md").write_text("## 9. X\n\ntext\n", encoding="utf-8")
+    (tmp_path / "r.md").write_text(report, encoding="utf-8")
     calls: list[tuple[str, ...]] = []
 
     def fake(*args: str, stdin: str | None = None) -> str:
@@ -129,8 +130,8 @@ def test_two_same_title_candidates_open_one_issue(
 def test_cross_repository_action_line_is_under_actions_and_not_reread(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _, text, _ = _run_actions(tmp_path, monkeypatch, [_cand("X", repo="s/f")])
-    assert "## Actions" in text and "- s/f#" in text and "Verify by:" in text
+    _, text, _ = _run_actions(tmp_path, monkeypatch, [_cand("X", repo="Shashkist/factory")])
+    assert "## Actions" in text and "- Shashkist/factory#" in text and "Verify by:" in text
     folder = tmp_path / "retros"
     folder.mkdir()
     (folder / "2026-11-01.md").write_text("status: complete\n" + text, encoding="utf-8")
@@ -157,8 +158,50 @@ def test_a_failing_issue_create_goes_to_watched_and_later_ones_still_open(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     code, text, calls = _run_actions(
-        tmp_path, monkeypatch, [_cand("Bad", repo="x/y"), _cand("Good")], fail=("x/y",)
+        tmp_path,
+        monkeypatch,
+        [_cand("Bad", repo="Shashkist/factory"), _cand("Good")],
+        fail=("Shashkist/factory",),
     )
     assert code == 1
     assert text.index("## Watched") < text.index("Bad") and "- #" in text
     assert [c for c in calls if c[:2] == ("issue", "create")][-1][5] == "Good"
+
+
+def _creates(calls: list[tuple[str, ...]]) -> list[tuple[str, ...]]:
+    return [c for c in calls if c[:2] == ("issue", "create")]
+
+
+def test_two_runs_with_ten_candidates_open_seven_in_total(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cands = [_cand(f"T{i}") for i in range(10)]
+    _, text, first = _run_actions(tmp_path, monkeypatch, cands)
+    _, text2, second = _run_actions(tmp_path, monkeypatch, cands, report=text)
+    assert len(_creates(first)) == 7 and len(_creates(second)) == 0
+    assert text2.count("\n- #") == 7
+
+
+def test_a_resumed_run_after_three_opened_opens_at_most_four(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    done = "## 9. X\n\n## Actions\n\n" + "".join(f"- #{n} (p1) Verify by: a\n" for n in (1, 2, 3))
+    cands = [_cand(f"T{i}") for i in range(10)]
+    _, text, calls = _run_actions(tmp_path, monkeypatch, cands, report=done)
+    assert len(_creates(calls)) == 4 and text.count("\n- #") == 7
+
+
+def test_watched_entries_are_not_reopened(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rep = "## 9. X\n\n## Watched\n\n- Old one (p1, o/r; a.m <= 1)\n"
+    cands = [_cand("Old one"), _cand("New")]
+    _, _, calls = _run_actions(tmp_path, monkeypatch, cands, report=rep)
+    made = _creates(calls)
+    assert len(made) == 1 and made[0][5] == "New"
+
+
+def test_a_foreign_repository_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cands = [_cand("Evil", repo="other/thing"), _cand("Fine")]
+    _, _, calls = _run_actions(tmp_path, monkeypatch, cands)
+    assert len(_creates(calls)) == 1 and "other/thing" in capsys.readouterr().err
