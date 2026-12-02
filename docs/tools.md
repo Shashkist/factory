@@ -467,6 +467,8 @@ One pass at a time: the lock is an OS lock held on an open handle for the whole 
 
 Every result line and the pass output are appended to `runner.log` beside the lock (default folder: `%LOCALAPPDATA%\factory-tools` on Windows, `$XDG_STATE_HOME/factory-tools` or `~/.local/state/factory-tools` elsewhere), because a scheduler discards what is printed. `runner.log` is capped at 1 MiB: above that it becomes `runner.log.1` (one older generation, replaced each time) and a fresh file starts; on Linux and macOS it is created with mode 0600. A pass interrupted by a signal (or Ctrl+Break) writes its partial output and an `interrupted` line, then the runner exits non-zero with the lock released. The claim comments are read once per tick; a failed read is `gh failed`. When the limit is below a minute the prompt says seconds. On Windows, if the job object refuses the pass, the time limit falls back to `taskkill /T`.
 
+Progress events: the time limit counts awake time. When a tick sees the wall clock ahead of the awake clock by 5 minutes or more (the laptop slept), `once` appends `{"kind":"standby","at":...,"asleep_minutes":...}` to the progress events file at once, one per standby; after a pass that started it appends one `{"kind":"pass-end","at":...,"result":"done"|"timeout"|"failed","wall_minutes":...,"awake_minutes":...}`. A run that starts no pass writes neither. The manager re-dispatches workers whose streams broke across a standby.
+
 Exit codes: 0 pass done, no work, lock held, `gh` failed (the next tick retries) or a pass with no output (a warning line); 1 the pass failed or no repository; 3 signed out (`sign in again`, only when the pass failed); 124 time limit; 2 usage error.
 
 ### `factory-tools runner install`
