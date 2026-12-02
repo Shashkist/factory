@@ -270,7 +270,7 @@ def run_actions(args: Any) -> int:
         m = _ISSUE_URL.search(url)
         ref = f"{repo}#{m.group(1)}" if m else repo
         print(f"opened {ref} {c['title']}")
-        mine = "" if repo == args.repo else repo
+        mine = "" if repo.lower() == args.repo.lower() else repo
         opened.append(f"- {mine}#{m.group(1) if m else '?'} ({c['priority']}) Verify by: {verify}")
     if not args.dry_run and (opened or watched):
         report.write_text(_with_actions(text, opened, watched), encoding="utf-8", newline="\n")
