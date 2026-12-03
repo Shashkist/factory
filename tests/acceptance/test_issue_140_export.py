@@ -281,7 +281,12 @@ def test_export_without_out_exits_non_zero_and_writes_nothing(tmp_path: Path) ->
 def test_check_fails_and_names_a_stray_agent_file(tmp_path: Path) -> None:
     assert export("--agent", "opencode", "--out", str(tmp_path)).returncode == 0
     rogue = tmp_path / ".opencode" / "agents" / "rogue.md"
-    rogue.write_text("---\nmode: subagent\n---\nrogue\n", encoding="utf-8")
+    note = next(
+        line
+        for line in read(tmp_path / ".opencode" / "agents" / "reviewer.md").splitlines()
+        if "generated from plugin" in line
+    )
+    rogue.write_text(f"---\nmode: subagent\n---\n{note}\n\nrogue\n", encoding="utf-8")
     r = export("--agent", "opencode", "--check", "--out", str(tmp_path))
     assert r.returncode != 0
     assert ".opencode/agents/rogue.md" in (r.stdout + r.stderr).replace("\\", "/")
