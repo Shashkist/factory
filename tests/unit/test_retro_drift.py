@@ -159,3 +159,60 @@ def test_report_with_unclosed_fence_exits_2_and_is_untouched(tmp_path, capsys):
     assert rep.read_text(encoding="utf-8") == body
     assert "unclosed code fence" in capsys.readouterr().err
 
+
+
+def test_from_import_name_is_a_submodule_only_inside_the_resolved_package(tmp_path):
+    _tree(
+        tmp_path,
+        {
+            "a/config.py": "settings = 1\n",
+            "a/run.py": "from config import settings\n",
+            "b/lib/config/__init__.py": "",
+            "b/lib/config/settings.py": "",
+        },
+    )
+    assert d.area_imports(tmp_path, {"a": ("a/**",), "b": ("b/**",)}) == []
+
+
+def test_from_import_of_a_submodule_and_a_namespace_package_still_report(tmp_path):
+    _tree(
+        tmp_path,
+        {
+            "b/pkg/__init__.py": "",
+            "b/pkg/sub.py": "",
+            "c/ns/mod.py": "",
+            "a/run.py": "from pkg import sub\nfrom ns import mod\n",
+        },
+    )
+    areas = {k: (f"{k}/**",) for k in "abc"}
+    assert d.area_imports(tmp_path, areas) == [
+        "drift area-import a/run.py:1 a -> b pkg.sub",
+        "drift area-import a/run.py:2 a -> c ns.mod",
+    ]
+
+
+def test_top_level_name_never_resolves_into_a_regular_package(tmp_path):
+    _tree(
+        tmp_path,
+        {
+            "labs/manager/app/__init__.py": "",
+            "labs/manager/app/docker.py": "",
+            "labs/manager/app/yaml.py": "",
+            "labs/manager/app/tasks.py": "",
+            "labs/deploy/smoke/run.py": "import docker\nimport yaml\nimport tasks\n",
+        },
+    )
+    areas = {"manager": ("labs/manager/**",), "deploy": ("labs/deploy/**",)}
+    assert d.area_imports(tmp_path, areas) == []
+
+
+def test_files_outside_every_area_do_not_make_a_tie(tmp_path):
+    _tree(tmp_path, {"a/util.py": "", "x/util.py": "", "b/run.py": "import util\n"})
+    assert d.area_imports(tmp_path, {"a": ("a/**",), "b": ("b/**",)}) == [
+        "drift area-import b/run.py:1 b -> a util"
+    ]
+
+
+def test_build_and_dist_folders_are_not_scanned(tmp_path):
+    _tree(tmp_path, {"build/x.py": "", "dist/y.py": "", "z.py": ""})
+    assert d.python_files(tmp_path) == ["z.py"]

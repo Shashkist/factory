@@ -19,7 +19,8 @@ from typing import Any
 from factory_tools import profile as profile_mod
 from factory_tools import retro
 
-_SKIP_DIRS = {".git", ".hg", ".venv", "venv", "node_modules", "__pycache__", ".tox", ".mypy_cache"}
+_SKIP_DIRS = {".git", ".hg", ".venv", "venv", "node_modules", "__pycache__", ".tox", ".mypy_cache",
+              "build", "dist"}
 _MAP_HEADING = re.compile(r"^#{1,6}\s+module map\s*#*\s*$", re.I)
 _FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 _ENTRY = re.compile(r"^## (D\d+)\b")
@@ -120,6 +121,13 @@ def _root_holds(files: set[str], name: str) -> bool:
     )
 
 
+def _in_regular_package(cand: str, path: str, files: set[str]) -> bool:
+    """True when the candidate is a submodule of a regular package (its folder has __init__.py)."""
+    base = cand.removesuffix("/__init__.py").removesuffix(".py")
+    folder = base[: -len(path)].rstrip("/")
+    return (f"{folder}/__init__.py" if folder else "__init__.py") in files
+
+
 def area_imports(root: Path, areas: dict[str, tuple[str, ...]]) -> list[str]:
     files = python_files(root)
     fileset = set(files)
@@ -137,12 +145,31 @@ def area_imports(root: Path, areas: dict[str, tuple[str, ...]]) -> list[str]:
         for c in cands:
             if c.removesuffix("/__init__.py").removesuffix(".py") == own:
                 return c
+        cands = [c for c in cands if not _in_regular_package(c, path, fileset)]
         for c in cands:
             if area_of(c, areas) == src_area:
                 return c
-        if len({area_of(c, areas) for c in cands}) > 1:
+        if len({a for a in (area_of(c, areas) for c in cands) if a}) > 1:
             return None
         return cands[0] if cands else None
+
+    def target_of(mod: str, name: str | None, src: str, src_area: str) -> tuple[str, str | None]:
+        """The module a (from-)import loads: ``mod.name`` only inside the package ``mod`` is."""
+        base = resolve(mod, src, src_area)
+        if not name or name == "*":
+            return mod, base
+        sub = f"{mod}.{name}"
+        if base is None:
+            if index.get(mod.replace(".", "/")):
+                return mod, None
+            found = resolve(sub, src, src_area)
+            return (sub, found) if found else (mod, None)
+        if base.endswith("/__init__.py") or base == "__init__.py":
+            pkg = base.removesuffix("__init__.py")
+            for f in sorted(fileset):
+                if f == f"{pkg}{name}.py" or f.startswith(f"{pkg}{name}/"):
+                    return sub, f
+        return mod, base
 
     items = set()
     for f in files:
@@ -154,11 +181,7 @@ def area_imports(root: Path, areas: dict[str, tuple[str, ...]]) -> list[str]:
         except (OSError, UnicodeDecodeError):
             continue
         for line, mod, names in imports(text):
-            targets: list[tuple[str, str | None]] = []
-            for name in names or (None,):
-                sub = resolve(f"{mod}.{name}", f, src_area) if name and name != "*" else None
-                targets.append((f"{mod}.{name}", sub) if sub else (mod, resolve(mod, f, src_area)))
-            for tmod, target in targets:
+            for tmod, target in [target_of(mod, n, f, src_area) for n in names or (None,)]:
                 dst_area = area_of(target, areas) if target else None
                 if dst_area is not None and dst_area != src_area:
                     items.add(f"drift area-import {f}:{line} {src_area} -> {dst_area} {tmod}")
