@@ -162,3 +162,6 @@ def add_commands(groups: Any) -> None:
     from factory_tools import retro_report
 
     retro_report.add_parsers(cmds)
+    from factory_tools import retro_security
+
+    retro_security.add_parser(cmds)
