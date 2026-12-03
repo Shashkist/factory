@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_tools import profile as profile_mod
-from factory_tools import retro
+from factory_tools import retro, signals
 
 JSON_NAME = "retro-facts.json"
 MD_NAME = "retro-facts.md"
@@ -245,6 +245,21 @@ def _passes(win: Window) -> dict[str, Any]:
     }
 
 
+def _errors(today: date, issues: list[dict[str, Any]]) -> dict[str, Any]:
+    rows = []
+    for i in issues:
+        made = _ts(i.get("createdAt"))
+        if "type:error" in _names(i) and str(i.get("state")).lower() == "open" and made:
+            rows.append({
+                "issue": i["number"],
+                "title": scrub(str(i.get("title", ""))),
+                "age_days": (today - made.date()).days,
+                "count": signals.newest_count(i),
+            })  # fmt: skip
+    rows.sort(key=lambda r: (-r["age_days"], -r["count"], r["issue"]))
+    return {"open": rows}
+
+
 def _incidents(win: Window, issues: list[dict[str, Any]]) -> dict[str, Any]:
     inc = [i for i in issues if "type:incident" in _names(i)]
     shut = [i for i in inc if win.has(i.get("closedAt"))]
@@ -387,7 +402,7 @@ def collect(
     owned = prof.owner_files if prof else profile_mod.OwnerFiles()
     win = Window(since, until)
     listed = _gh("issue", "list", "-R", repo, "--state", "all", "--limit", LIMIT, "--json",
-                 "number,state,labels,createdAt,closedAt,comments")  # fmt: skip
+                 "number,title,state,labels,body,createdAt,closedAt,comments")  # fmt: skip
     decisions = _read(root / owned.decisions)
     facts: dict[str, Any] = {
         "repo": repo,
@@ -401,6 +416,7 @@ def collect(
         "decisions": _decisions(decisions, _baseline(root, win, owned.decisions)),
         "owner": _owner(_read(root / owned.owner), _baseline(root, win, owned.owner)),
         "needs_owner": {"issue_days": _needs_owner(repo, win, listed)},
+        "errors": _errors(until, listed),
     }
     folder = root / Path(owned.decisions).parent / "retros"
     states = {i["number"]: str(i.get("state", "")).lower() for i in listed}

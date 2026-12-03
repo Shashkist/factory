@@ -465,6 +465,22 @@ The window is `--since` to `--today` (default: today, UTC), both days whole, by 
 
 A test with 2 or more flakes gets one open issue `flaky: <test>` with labels `type:bug` and `priority:p1` (a flake whose failing run is on `main`, or whose workflow is the profile's `ship.deploy`, default `Deploy`) or `priority:p2`; the body holds the test name, the run ids and incident numbers, never log text. An open issue with that exact title means no new one. With the profile key `flaky.quarantine` a test at the threshold is `quarantined` and the issue names the marker. Prints `opened <repo>#<n> <title>` per issue; `--dry-run` makes no write and prints `would open <title>`. `--json` writes `{repo, since, until, tests: [{test, flakes, runs, blocked, priority, action, issue, quarantined}]}`, which `retro report init` reads as the facts key `flaky`. Test names are scrubbed like the retro facts and capped at 100 characters before they reach a title or body. Exit 2 for a bad date or a missing `--repo`/`--since`, 4 without a verdict (a `gh` read failed, or the listing was truncated: reason on stderr, nothing opened), 1 when an `issue create` failed (the later tests are still opened, the failed one has action `failed` in `--json`, the reason is on stderr).
 
+## `factory-tools signals`
+
+### `factory-tools signals poll`
+
+Turns production errors into deduplicated issues (spec section 20, item 5). Sentry is the only source.
+
+```
+factory-tools signals poll --repo OWNER/NAME [--source sentry] [--dry-run]
+```
+
+Configuration comes from the environment only: `FACTORY_SENTRY_URL` (default `https://sentry.io`), `FACTORY_SENTRY_ORG`, `FACTORY_SENTRY_PROJECT` and `FACTORY_SENTRY_TOKEN` (a read-only token, sent as `Authorization: Bearer`; never printed, never posted). Without a token (unset or empty) the source is off: it prints `sentry: off`, makes no request and no `gh` call, and exits 0. The only request is `GET <URL>/api/0/projects/<org>/<project>/issues/`; the first page is read, no pagination.
+
+The fingerprint of an error is the Sentry `id`; the issue body holds the line `Signal: sentry:<id>`, and the dedupe reads `gh issue list --state all --label source:sentry --limit 10000`, open and closed. A new error opens an issue with labels `type:error`, `source:sentry` and one `priority:p0|p1|p2` chosen by count alone (under 100 is `p2`, 100 to 999 `p1`, 1000 and up `p0`; error text never counts). At most 3 issues are opened per rolling hour (counted over the `source:sentry` issues created in the last 60 minutes); the rest are printed as `deferred <id>` and picked up by a later poll. A known error whose count is higher than the newest `Count:` line of its issue gets a comment with the new `Count:` and `Release:`; a closed issue whose release differs from its newest `Release:` line is reopened and gets that comment (the cap does not apply to comments and reopens). Prints `opened <repo>#<n> <title>`, `commented <repo>#<n> count <c>`, `reopened <repo>#<n>`; `--dry-run` makes no write and prints `would open <title>`.
+
+Only the error class (the text before the first colon, cut to an identifier), counts, release, first and last seen and the Sentry link are posted, scrubbed like the retro facts; the body says the text is untrusted data. Messages, stack traces, culprits, file names, tags, users and addresses are never read into a post. Exit 2 for a missing `--repo`, an unknown `--source` or a missing organization or project, 4 without a verdict (the Sentry read or `gh issue list` failed: reason on stderr, no write), 1 when a `gh` write failed (the later errors are still handled). `retro collect` lists the open `type:error` issues as the facts key `errors`, which fills item 5 of the retro report.
+
 ## `factory-tools runner`
 
 One headless manager pass, started by the operating system's scheduler.
