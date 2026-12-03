@@ -292,7 +292,6 @@ UNIT_PATHS = [
     "tests/unit/conftest.py",
     "tests/unit/sub/test_y.py",
     "labs/a/tests/unit/test_x.py",
-    "labs/a/tests/unit/conftest.py",
 ]
 
 

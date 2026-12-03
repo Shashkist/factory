@@ -82,7 +82,9 @@ def test_edit_rights_follow_tools_and_disallowed_tools() -> None:
 
 
 def test_exam_rules_come_from_the_target_profile(tmp_path: Path) -> None:
-    defaults = (export.DEFAULT_EXAM, export.DEFAULT_UNIT, (), export.DEFAULT_HOOKS)
+    nested = export._exam_rules(None)[2]
+    assert "*/tests/unit/conftest.py" in nested
+    defaults = (export.DEFAULT_EXAM, export.DEFAULT_UNIT, nested, export.DEFAULT_HOOKS)
     assert export._exam_rules(None) == defaults
     assert export._exam_rules(tmp_path) == defaults
     (tmp_path / ".factory").mkdir()

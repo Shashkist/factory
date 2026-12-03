@@ -38,6 +38,20 @@ permission:
     '*/setup.cfg': allow
     tests/unit/*: deny
     '*/tests/unit/*': deny
+    '*/tests/unit/.pytest.ini': allow
+    '*/tests/unit/*/.pytest.ini': allow
+    '*/tests/unit/.pytest.toml': allow
+    '*/tests/unit/*/.pytest.toml': allow
+    '*/tests/unit/conftest.py': allow
+    '*/tests/unit/*/conftest.py': allow
+    '*/tests/unit/pytest.ini': allow
+    '*/tests/unit/*/pytest.ini': allow
+    '*/tests/unit/pytest.toml': allow
+    '*/tests/unit/*/pytest.toml': allow
+    '*/tests/unit/setup.cfg': allow
+    '*/tests/unit/*/setup.cfg': allow
+    '*/tests/unit/tox.ini': allow
+    '*/tests/unit/*/tox.ini': allow
     '*.pth': allow
     sitecustomize*: allow
     '*/sitecustomize*': allow

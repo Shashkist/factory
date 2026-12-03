@@ -68,3 +68,16 @@ def test_a_quoted_marker_phrase_is_not_the_marker(tmp_path: Path) -> None:
     path = tmp_path / "AGENTS.md"
     path.write_text("nothing generated from plugin here\n", encoding="utf-8")
     assert not export._ours(path)
+
+
+def test_default_rules_deny_nested_unit_config_after_the_unit_allow() -> None:
+    perm = export._role_permission("implementer", {}, *export._exam_rules(None)[:2], (), ())
+    first, unit, after, hooks = export._exam_rules(None)
+    edit = export._role_permission("implementer", {}, first, unit, hooks, after)["edit"]
+    keys = list(edit)
+    for name in ("conftest.py", "tox.ini"):
+        for g in (f"*/tests/unit/{name}", f"*/tests/unit/*/{name}"):
+            assert edit[g] == "deny"
+            assert keys.index(g) > keys.index("*/tests/unit/*")
+    assert "tests/unit/conftest.py" not in edit
+    assert perm
