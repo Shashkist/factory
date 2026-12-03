@@ -1234,3 +1234,43 @@ Decides: #285 round 4
 **Revert.** Close #285 and re-sequence to a new PR.
 
 **Amendment 1 (2026-12-03).** The round 4 verdict was posted (APPROVE at d461646, rebase of 275188b), but the gate still held: after the rebase neither round 3 sha is in the commit list, so D98 (2) cannot pair the two round 3 verdicts ("review round 3 was not a CHANGES verdict, more followed"). The gap is #295. #285 is closed and its branch re-sequenced as a new PR (D56) with a full fresh review round 1; that PR's history starts clean, so no past-limit round needs this entry any more. Revert: when #295 ships, the D95/D98 path works again for such sequences.
+
+## D100 · #173: the security review reads pip-audit JSON and an optional guard log; npm audit is a follow-up
+in force · factory · 2026-12-03 · revertible
+
+**Context.** Review round 1 of #298 (#173), item 9: the issue lists `npm audit` next to `pip-audit`/OSV, and "denied commands" from a guard log, but `--audit` reads only pip-audit's JSON and nothing in the factory writes the `--guard-log` format, so the narrowed scope had no D-entry.
+**Decision.** (1) `--audit` reads the JSON of `pip-audit -f json` (the `dependencies` list with `vulns`). `npm audit --json` support is split into a follow-up issue (p3); until then a Node stack's audit is reported by the retro agent from its own `npm audit` run, through the same disclosure routing. (2) `--guard-log` reads a JSON-lines file with `at`, `decision` and `rule` fields (the shape the LF guard and a future factory guard can append to). No factory component writes it today: the option is optional, the retro skill passes it only when the project names such a file, and its absence is a supported state (the report says no guard log was read). `docs/tools.md` documents both formats.
+**Why.** The factory's own repository and Learning Factory's manager are Python; one audit format with exams beats two half-tested parsers in the last review round. A guard-log reader with a documented format lets a guard start logging later without another change here.
+**Alternatives.** Parse both audit formats now (more surface in the last review round, no exam for npm). Drop `--guard-log` (loses the issue's guard signal once a guard logs).
+**Revert.** Add the npm format to `read_audit` (the follow-up), or remove `--guard-log` and its docs line.
+
+## D101 · #302 (#173): the manager fixes the last-round CHANGES; a fresh reviewer verifies it as round 3
+in force · factory · 2026-12-03 · revertible
+
+Decides: #302 round 3
+
+**Context.** #302 re-sequences #298 (#173) after its round 1 CHANGES. Review round 2, the last round (`review_rounds: 2`), was CHANGES at 0609d8e: every round 1 finding was fixed, but two blocking items broke the same rules in new ways. B1: the skill dispatched the fresh-context reviewer after the retro agent, so its findings could open up to 7 more issues past the cap in a second `retro actions` run. B2: a use of the whole `secrets` context (`toJSON(secrets)`) and a job-level `permissions` block removed without a top-level one gave no finding.
+**Decision.** The manager has both items fixed on the branch in one code commit: the reviewer runs before the agent's actions step and its findings join the single capped `retro actions` run (nothing opened under `--dry-run`); `new-secret-ref <path> all-secrets` and job-level `permissions-removed` are findings, with unit tests. Cheap wording items (round 2 N2, N5) ride along. A fresh reviewer verifies the fix and re-runs the round 1 and round 2 repros; the manager posts its verdict as `Review round 3: APPROVE|CHANGES at <head>`. The other round 2 non-blocking items (N1, N3, N4, N6) are split into #304.
+**Why.** The rules the review named are now met by code and prose at a small, local diff; a third full exam round trip for two shapes would re-sequence the PR a second time (L11).
+**Alternatives.** Re-sequence again with exam cases for B1 and B2 first (another full review round). Merge as is and split B1 and B2 (leaves a cap bypass and two silent widenings on main).
+**Revert.** Revert the fix commit; B1 and B2 return as open findings for a new issue.
+
+### D101 amendment 1 · 2026-12-03 · #302 round 4
+
+Decides: #302 round 4
+
+**Context.** Review round 3 at 970ab59 found B2 fixed and B1 not: (1) every reviewer finding became a capped candidate, so on a public repository a vulnerability it reports would become a public `from:retro` issue (spec section 20 Privacy); (2) the skill placed the reviewer as step 5, after the agent had run, with a `<start>` base no tool prints.
+**Decision.** One prose commit (b40897d), no code change: the skill runs `retro collect` itself, takes the period start from `retro-facts.json`, and dispatches the reviewer first, with the base named as a command (`git rev-list -1 --first-parent --before=<date>T00:00:00Z HEAD`, the base `retro security` resolves for a date; empty tree when none) and told to try to refute. Each finding carries a kind (`vulnerability`, `data-exposure`, `hygiene`); the single retro dispatch then routes them as the command routes its lines: on a public repository vulnerability, data exposure or an unknown kind goes only to the advisory route, only hygiene becomes a capped candidate; on a private one all become candidates. Round 3 N5 (refute) is in the fix; N2-N4 go to #304. A fresh reviewer verifies, re-running the round 3 blocking items and the round 1 and 2 samples, and the manager posts `Review round 4: ...`. No third re-sequence (L11).
+**Why.** The fix is prose only and the exam's R5 phrases still hold; another exam round trip for prose would re-sequence a third time.
+**Alternatives.** Drop the reviewer step from this issue and split it into a new issue (leaves the issue's reviewer criterion unmet). A `retro security --print-base` flag (code and exam change for a value git already gives).
+**Revert.** Revert b40897d; round 3 B1 returns as an open finding for a new issue.
+
+### D101 amendment 2 · 2026-12-03 · #302 round 5
+
+Decides: #302 round 5
+
+**Context.** Review round 4 at 8c4d728 found round 3 fixed for public repositories and two prose gaps: (1) in a private repository every finding became a candidate, and a methodology cause sent it to the public `Shashkist/factory`, so a vulnerability detail could still reach a public issue; (2) `--before=<date>T00:00:00Z` includes a commit at exactly midnight, which `_window` (strictly before) leaves in the window.
+**Decision.** One prose commit (f154ced): security items (`secret`, `dependency`, reviewer `vulnerability`, `data-exposure` or unknown kind) are routed by the visibility of the repository they would be filed in; they become candidates only in the retro's own private repository and never get another `repo`; a methodology cause goes to a private advisory draft on `Shashkist/factory` or the owner item. The base is `--before=<the day before>T23:59:59Z`. Round 4 non-blocking N1-N4 ride along (the manager writes the reviewer's lines to the file; the three kinds defined, "when in doubt not hygiene"; a missing or empty file is said in item 6; `<dir>` outside the repository in the agent's input). A fresh reviewer verifies, re-running the round 3 and 4 repros; the manager posts `Review round 5: ...`. On CHANGES the leftovers go to #304 and the manager decides the merge under this entry (L11).
+**Why.** Both items are prose with a named rule and repro; the code and the exam are unchanged since round 3.
+**Alternatives.** Drop the reviewer step to a new issue (leaves the criterion unmet).
+**Revert.** Revert f154ced; round 4 findings return as open.
