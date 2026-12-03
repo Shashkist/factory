@@ -91,14 +91,8 @@ def cand(title: str, kind: str | None, prio: str = "p1", **more: Any) -> dict[st
 
 
 def private_methodology(**more: Any) -> dict[str, Any]:
-    return cand(
-        PRIVATE_TITLE,
-        "methodology",
-        body=PRIVATE_BODY,
-        public_title=PUBLIC_TITLE,
-        public_body=PUBLIC_BODY,
-        **more,
-    )
+    kwargs: dict[str, Any] = {"public_title": PUBLIC_TITLE, "public_body": PUBLIC_BODY, **more}
+    return cand(PRIVATE_TITLE, "methodology", body=PRIVATE_BODY, **kwargs)
 
 
 def run_actions(
