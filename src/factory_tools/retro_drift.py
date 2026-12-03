@@ -1,6 +1,6 @@
 """``factory-tools retro drift``: the declared design against the code (spec section 20, item 3).
 
-Offline and read-only (D105). Three checks: an import between two declared areas, a module the
+Offline and read-only (D106). Three checks: an import between two declared areas, a module the
 spec's module map names that is gone from the tree, and an in-force decision whose ``Subject:``
 file is gone. With ``--report`` only agenda section 3 of the retro report is rewritten.
 """
