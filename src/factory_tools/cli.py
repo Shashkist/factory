@@ -9,6 +9,7 @@ from pathlib import Path
 
 from factory_tools import (
     claims,
+    docs_check,
     export,
     flaky,
     lessons,
@@ -66,6 +67,7 @@ def build_parser() -> argparse.ArgumentParser:
     retro.add_commands(groups)
     flaky.add_commands(groups)
     signals.add_commands(groups)
+    docs_check.add_commands(groups)
 
     meth = groups.add_parser("methodology", help="the methodology plugin")
     meth_cmds = meth.add_subparsers(dest="command", required=True)
