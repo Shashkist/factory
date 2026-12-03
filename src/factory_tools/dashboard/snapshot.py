@@ -313,13 +313,16 @@ def read_entries(path: Path) -> list[tuple[str, bool]]:
 
 
 def reported_private(repo: str) -> bool:
-    """Ask GitHub; anything but a clear PUBLIC (a failed call included) counts as private."""
+    """Ask GitHub. A failed call counts as private (it may be a repository the job cannot see);
+    an answer that holds no visibility says nothing, so the list's word stands."""
     try:
-        return is_private(gh_json(["repo", "view", repo, "--json", "visibility"])["visibility"])
-    except (RuntimeError, ValueError, KeyError, TypeError) as err:
-        print(f"warning: visibility of {repo} not read, treated as private: {type(err).__name__}",
-              file=sys.stderr)
+        answer = gh_json(["repo", "view", repo, "--json", "visibility"])
+    except RuntimeError as err:
+        print(f"warning: visibility of {repo} not read, treated as private: {err}", file=sys.stderr)
         return True
+    except ValueError:
+        return False
+    return isinstance(answer, dict) and "visibility" in answer and is_private(answer["visibility"])
 
 
 def check_visibility(entries: list[tuple[str, bool]]) -> list[tuple[str, bool]]:

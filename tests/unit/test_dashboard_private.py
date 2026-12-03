@@ -26,20 +26,20 @@ def test_reported_private_follows_what_github_says(monkeypatch: pytest.MonkeyPat
         assert snapshot.reported_private("a/b") is expected
 
 
-@pytest.mark.parametrize("error", [RuntimeError("404"), ValueError("bad json")])
-def test_a_failed_visibility_call_fails_closed(
-    monkeypatch: pytest.MonkeyPatch, error: Exception
-) -> None:
+def test_a_failed_visibility_call_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     def boom(args: list[str], token: str | None = None) -> Any:
-        raise error
+        raise RuntimeError("404")
 
     monkeypatch.setattr(snapshot, "gh_json", boom)
     assert snapshot.reported_private("a/b") is True
 
 
-def test_a_malformed_visibility_answer_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(snapshot, "gh_json", lambda a, t=None: [])
-    assert snapshot.reported_private("a/b") is True
+@pytest.mark.parametrize("answer", [[], {}, {"other": 1}])
+def test_an_answer_without_visibility_leaves_the_list_in_charge(
+    monkeypatch: pytest.MonkeyPatch, answer: Any
+) -> None:
+    monkeypatch.setattr(snapshot, "gh_json", lambda a, t=None: answer)
+    assert snapshot.reported_private("a/b") is False
 
 
 def test_check_visibility_asks_once_per_name_and_skips_private(
