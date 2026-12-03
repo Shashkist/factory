@@ -4,10 +4,20 @@ mode: subagent
 permission:
   bash:
     git push*:main: deny
+    /usr/bin/git push*:main: deny
+    /usr/local/bin/git push*:main: deny
     git push*:main *: deny
+    /usr/bin/git push*:main *: deny
+    /usr/local/bin/git push*:main *: deny
     git push* main: deny
+    /usr/bin/git push* main: deny
+    /usr/local/bin/git push* main: deny
     git push* main *: deny
+    /usr/bin/git push* main *: deny
+    /usr/local/bin/git push* main *: deny
     git push*refs/heads/main*: deny
+    /usr/bin/git push*refs/heads/main*: deny
+    /usr/local/bin/git push*refs/heads/main*: deny
   edit: allow
 ---
 <!-- generated from plugin/agents/retro.md by factory-tools export, do not edit -->
