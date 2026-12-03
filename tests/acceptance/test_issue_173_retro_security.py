@@ -89,7 +89,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from helpers import env
+from helpers import ROOT, env
 
 # A fake token, built at runtime so this file holds no secret-shaped literal.
 FAKE_TOKEN = "gh" + "p_" + "Q7x" * 12
@@ -511,3 +511,356 @@ def test_missing_since_is_a_usage_error(tmp_path: Path) -> None:
     p = repo.run()
     assert p.returncode == 2
     assert "--since" in p.stderr and "invalid choice" not in p.stderr
+
+
+# ==== review round 1: the general rules behind the blocking findings =============================
+#
+# Contract additions (all offline, same command line as above):
+#
+# R1  Every piece of text copied out of the repository into the output (a path, a ref, a commit
+#     message, git's own error text) passes the same secret filter as file content. A secret-shaped
+#     string in a path or a commit message is itself a `secret` finding (rule `github-token` for a
+#     `ghp_` token) whose file field is a placeholder (any text without a space and without the
+#     value). A workflow file whose NAME holds a token is still judged as a workflow, but the name
+#     is never printed. Exit 4 prints a FIXED reason: never git's stderr and never the argument.
+# R2  Credential types: a fine-grained GitHub token (`github_pat_` + 82 of [A-Za-z0-9_]) and an
+#     Anthropic API key (`sk-ant-` + at least 40 of [A-Za-z0-9_-]) are `secret` findings (any rule
+#     name, one word). The value is never printed.
+# R3  Workflow checks judge parsed YAML, not lines: flow style (`permissions: {contents: write}`),
+#     quoted keys and values, flow-style and quoted `uses`, `docker://` images (not 40-hex, so
+#     unpinned), composite actions (`.github/actions/**/action.yml|yaml`, same checks as
+#     workflows) and `secrets: inherit` (kind `new-secret-ref`, rule `inherit`). A workflow path
+#     with a space is recognised; no output line has a tab or trailing white space.
+# R4  The window is `git rev-list <base>..HEAD` over ALL commits, merges included: the base is the
+#     `--since` ref, or for a date the newest commit on HEAD's first-parent line committed before
+#     that date. A commit dated before the date, merged inside the window, is scanned. For a merge
+#     commit the combined diff is judged: a secret that only the merge resolution adds is reported.
+# R5  The skill step runs inside the agenda (see the text assertions at the end).
+
+TOKEN_A = "gh" + "p_" + "R4m" * 12
+TOKEN_B = "gh" + "p_" + "S5n" * 12
+TOKEN_C = "gh" + "p_" + "T6o" * 12
+FINE_GRAINED = "github" + "_pat_" + ("Kq3_" * 20 + "Kq")
+ANTHROPIC = "sk" + "-ant-" + "api03-" + "Zr8Lm2Qx" * 10
+assert len(FINE_GRAINED) == len("github_pat_") + 82
+
+
+def pieces(secret: str) -> list[str]:
+    body = secret.split("_", 1)[1] if "_" in secret else secret
+    return [secret, secret[:10], secret[-10:], body[:12], body[-12:]]
+
+
+def assert_no_value(r: Result, *secrets: str) -> None:
+    for text in (r.proc.stdout, r.proc.stderr):
+        for secret in secrets:
+            for piece in pieces(secret):
+                assert piece not in text, (piece[:4], text)
+
+
+def secret_lines(r: Result) -> list[str]:
+    return r.findings("secret")
+
+
+def window_run(repo: Repo, *argv: str) -> Result:
+    before = repo.snapshot()
+    return Result(repo, repo.run(*argv), before)
+
+
+def rules_for(r: Result, kind: str, path: str) -> list[str]:
+    rx = re.compile(rf"{kind} {re.escape(path)}(:\d+)? (\S+)")
+    return sorted(m.group(2) for x in r.lines if (m := rx.fullmatch(x)))
+
+
+# ---- R1: text from the repository passes the same filter ------------------------------------
+
+
+def test_workflow_named_after_a_token_never_prints_the_token(tmp_path: Path) -> None:
+    repo = Repo(tmp_path)
+    start = repo.commit({"README.md": "base\n"}, "2026-11-10T10:00:00+00:00")
+    name = f".github/workflows/{TOKEN_A}.yml"
+    repo.commit({name: "name: X\non: push\npermissions: write-all\njobs: {}\n"},
+                "2026-11-20T10:00:00+00:00")  # fmt: skip
+    r = ok(window_run(repo, "--since", start))
+    assert_no_value(r, TOKEN_A)
+    assert [x for x in r.findings("workflow-permissions") if x.endswith(" write-all")], r.lines
+    assert secret_lines(r), r.lines
+
+
+def test_plain_file_named_after_a_token_is_a_secret_finding_with_a_placeholder(
+    tmp_path: Path,
+) -> None:
+    repo = Repo(tmp_path)
+    start = repo.commit({"README.md": "base\n"}, "2026-11-10T10:00:00+00:00")
+    repo.commit({f"notes/{TOKEN_A}.txt": "hello\n"}, "2026-11-20T10:00:00+00:00")
+    r = ok(window_run(repo, "--since", start))
+    found = secret_lines(r)
+    assert len(found) == 1 and re.fullmatch(r"secret \S+ github-token", found[0]), r.lines
+    assert_no_value(r, TOKEN_A)
+    routes = r.routes()
+    assert routes and all(x.startswith("route advisory-draft secret ") for x in routes), routes
+
+
+def test_token_in_a_commit_message_is_a_finding_and_never_printed(tmp_path: Path) -> None:
+    repo = Repo(tmp_path)
+    start = repo.commit({"README.md": "base\n"}, "2026-11-10T10:00:00+00:00")
+    (repo.cwd / "README.md").write_text("changed\n", encoding="utf-8")
+    repo.git("add", "README.md")
+    repo.git("commit", "-q", "-m", f"rotate the key {TOKEN_B}", date="2026-11-20T10:00:00+00:00")
+    r = ok(window_run(repo, "--since", start))
+    found = secret_lines(r)
+    assert len(found) == 1 and re.fullmatch(r"secret \S+ github-token", found[0]), r.lines
+    assert_no_value(r, TOKEN_B)
+
+
+def test_no_verdict_prints_a_fixed_reason_not_git_text_or_the_argument(tmp_path: Path) -> None:
+    repo = Repo(tmp_path)
+    repo.commit({"README.md": "x\n"}, "2026-11-10T10:00:00+00:00")
+    p = repo.run("--since", TOKEN_C)
+    assert p.returncode == 4 and p.stdout == ""
+    assert p.stderr.strip()
+    for piece in pieces(TOKEN_C):
+        assert piece not in p.stderr, p.stderr
+    assert "fatal" not in p.stderr.lower(), p.stderr
+    q = repo.run("--since", "no-such-ref-173b")
+    assert q.returncode == 4 and "fatal" not in q.stderr.lower(), q.stderr
+
+
+# ---- R2: more credential types --------------------------------------------------------------
+
+
+def test_fine_grained_github_token_and_anthropic_key_are_secret_findings(tmp_path: Path) -> None:
+    repo = Repo(tmp_path)
+    start = repo.commit({"README.md": "base\n"}, "2026-11-10T10:00:00+00:00")
+    repo.commit(
+        {
+            "config/pat.env": f"GITHUB_PAT={FINE_GRAINED}\n",
+            "config/llm.env": f"LLM_KEY={ANTHROPIC}\n",
+        },
+        "2026-11-20T10:00:00+00:00",
+    )
+    r = ok(window_run(repo, "--since", start))
+    assert len(rules_for(r, "secret", "config/pat.env")) == 1, r.lines
+    assert len(rules_for(r, "secret", "config/llm.env")) == 1, r.lines
+    assert len(secret_lines(r)) == 2, r.lines
+    assert_no_value(r, FINE_GRAINED, ANTHROPIC)
+    routes = [x for x in r.routes() if x.split(" ")[2] == "secret"]
+    assert len(routes) == 2 and all(x.startswith("route advisory-draft ") for x in routes)
+
+
+# ---- R3: workflow checks judge parsed YAML --------------------------------------------------
+
+WF_FLOW = "name: Flow\non: push\npermissions: {contents: write}\njobs:\n  t:\n    runs-on: x\n    steps:\n      - run: echo hi\n"  # noqa: E501
+WF_QUOTED = 'name: Quoted\non: push\n"permissions": "write-all"\njobs: {}\n'
+WF_INHERIT = (
+    "name: Caller\non: push\njobs:\n  call:\n    uses: ./.github/workflows/reusable.yml\n"
+    "    secrets: inherit\n"
+)
+WF_SPACE = (
+    "name: Space\non: push\npermissions: write-all\njobs:\n  t:\n    runs-on: x\n    steps:\n"
+    "      - uses: actions/checkout@v4\n"
+)
+WF_FLOW_USES = (
+    "name: FlowUses\non: push\njobs:\n  t:\n    runs-on: x\n    steps:\n"
+    "      - {uses: actions/cache@v3}\n"
+    '      - "uses": "actions/upload-artifact@v3"\n'
+    f"      - {{uses: 'actions/checkout@{SHA_A}'}}\n"
+)
+WF_DOCKER = (
+    "name: Docker\non: push\njobs:\n  t:\n    runs-on: x\n    steps:\n"
+    "      - uses: docker://alpine:3.19\n"
+)
+WF_SAFE = (
+    "name: Safe\non: push\npermissions: {contents: read}\njobs:\n  t:\n    runs-on: x\n"
+    f"    steps:\n      - {{uses: actions/checkout@{SHA_A}}}\n      - uses: ./.github/actions/x\n"
+)
+WF_SAFE_QUOTED = 'name: SafeQ\non: push\n"permissions": "read-all"\njobs: {}\n'
+COMPOSITE = (
+    "name: build\ndescription: build it\nruns:\n  using: composite\n  steps:\n"
+    "    - uses: actions/setup-node@v4\n    - run: echo hi\n      shell: bash\n"
+)
+
+
+@pytest.fixture(scope="module")
+def yaml_forms(tmp_path_factory: pytest.TempPathFactory) -> Result:
+    repo = Repo(tmp_path_factory.mktemp("yamlforms"))
+    start = repo.commit({"README.md": "base\n"}, "2026-11-10T10:00:00+00:00")
+    wf = ".github/workflows/"
+    repo.commit(
+        {
+            wf + "flow.yml": WF_FLOW,
+            wf + "quoted.yml": WF_QUOTED,
+            wf + "inherit.yml": WF_INHERIT,
+            wf + "my flow.yml": WF_SPACE,
+            wf + "flowuses.yml": WF_FLOW_USES,
+            wf + "docker.yml": WF_DOCKER,
+            wf + "safe.yml": WF_SAFE,
+            wf + "safeq.yaml": WF_SAFE_QUOTED,
+            ".github/actions/build/action.yml": COMPOSITE,
+        },
+        "2026-11-20T10:00:00+00:00",
+    )
+    return window_run(repo, "--since", start)
+
+
+def test_flow_style_permissions_are_widened_permissions(yaml_forms: Result) -> None:
+    ok(yaml_forms)
+    got = rules_for(yaml_forms, "workflow-permissions", ".github/workflows/flow.yml")
+    assert got == ["contents-write"], yaml_forms.lines
+
+
+def test_quoted_write_all_is_widened_permissions(yaml_forms: Result) -> None:
+    ok(yaml_forms)
+    got = rules_for(yaml_forms, "workflow-permissions", ".github/workflows/quoted.yml")
+    assert got == ["write-all"], yaml_forms.lines
+
+
+def test_secrets_inherit_is_a_new_secret_reference(yaml_forms: Result) -> None:
+    ok(yaml_forms)
+    got = rules_for(yaml_forms, "new-secret-ref", ".github/workflows/inherit.yml")
+    assert got == ["inherit"], yaml_forms.lines
+    assert not rules_for(yaml_forms, "unpinned-action", ".github/workflows/inherit.yml")
+
+
+def test_composite_action_is_checked_like_a_workflow(yaml_forms: Result) -> None:
+    ok(yaml_forms)
+    got = rules_for(yaml_forms, "unpinned-action", ".github/actions/build/action.yml")
+    assert got == ["actions/setup-node@v4"], yaml_forms.lines
+
+
+def test_flow_style_and_quoted_uses_are_unpinned_and_pinned_is_not(yaml_forms: Result) -> None:
+    ok(yaml_forms)
+    got = rules_for(yaml_forms, "unpinned-action", ".github/workflows/flowuses.yml")
+    assert got == ["actions/cache@v3", "actions/upload-artifact@v3"], yaml_forms.lines
+
+
+def test_docker_image_action_is_unpinned(yaml_forms: Result) -> None:
+    ok(yaml_forms)
+    got = rules_for(yaml_forms, "unpinned-action", ".github/workflows/docker.yml")
+    assert len(got) == 1 and "alpine" in got[0], yaml_forms.lines
+
+
+def test_workflow_path_with_a_space_is_recognised_and_lines_have_no_tab(
+    yaml_forms: Result,
+) -> None:
+    ok(yaml_forms)
+    rx = re.compile(r"(\S+) \.github/workflows/my[ _]flow\.yml(:\d+)? (\S+)")
+    perms = [m.group(3) for x in yaml_forms.lines if (m := rx.fullmatch(x)) and m.group(1) == "workflow-permissions"]  # noqa: E501
+    pins = [m.group(3) for x in yaml_forms.lines if (m := rx.fullmatch(x)) and m.group(1) == "unpinned-action"]  # noqa: E501
+    assert perms == ["write-all"] and pins == ["actions/checkout@v4"], yaml_forms.lines
+    for x in yaml_forms.lines:
+        assert "\t" not in x and x == x.rstrip(), repr(x)
+
+
+def test_safe_yaml_forms_have_no_findings(yaml_forms: Result) -> None:
+    ok(yaml_forms)
+    bad = [x for x in yaml_forms.lines if "safe.yml" in x or "safeq.yaml" in x]
+    assert not bad, bad
+
+
+# ---- R4: the window is the commits reachable from HEAD and not from the start --------------
+
+
+def build_merge_history(base: Path, token_in: str) -> tuple[Repo, str]:
+    repo = Repo(base)
+    c0 = repo.commit({"README.md": "base\n", "conf.txt": "a\n"}, "2026-11-10T10:00:00+00:00")
+    repo.git("branch", "-M", "main")
+    repo.git("checkout", "-q", "-b", "feat")
+    if token_in == "branch":
+        repo.commit({"feature.env": f"KEY={TOKEN_A}\n"}, "2026-11-12T10:00:00+00:00")
+    else:
+        repo.commit({"conf.txt": "feat\n"}, "2026-11-12T10:00:00+00:00")
+    repo.git("checkout", "-q", "main")
+    if token_in == "branch":
+        repo.commit({"README.md": "main work\n"}, "2026-11-16T10:00:00+00:00")
+        repo.git("merge", "--no-ff", "-q", "-m", "merge feat", "feat", date="2026-11-17T10:00:00+00:00")  # noqa: E501
+    else:
+        repo.commit({"conf.txt": "main\n"}, "2026-11-16T10:00:00+00:00")
+        cmd = ["git", "-c", "user.name=Dev One", "-c", "user.email=dev@example.invalid",
+               "-c", "commit.gpgsign=false",
+               "merge", "--no-ff", "-q", "-m", "merge feat", "feat"]  # fmt: skip
+        e = env({"GIT_AUTHOR_DATE": "2026-11-17T10:00:00+00:00",
+                 "GIT_COMMITTER_DATE": "2026-11-17T10:00:00+00:00"})  # fmt: skip
+        conflict = subprocess.run(cmd, cwd=repo.cwd, env=e, capture_output=True, text=True)
+        assert conflict.returncode != 0, "the merge was expected to conflict"
+        (repo.cwd / "conf.txt").write_text(f"value={TOKEN_B}\n", encoding="utf-8")
+        repo.git("add", "conf.txt")
+        repo.git("commit", "-q", "-m", "merge feat", date="2026-11-17T10:00:00+00:00")
+    return repo, c0
+
+
+def test_branch_commit_dated_before_since_but_merged_inside_the_window_is_scanned(
+    tmp_path: Path,
+) -> None:
+    repo, _ = build_merge_history(tmp_path, "branch")
+    r = ok(window_run(repo, "--since", "2026-11-15"))
+    assert len(rules_for(r, "secret", "feature.env")) == 1, r.lines
+    assert_no_value(r, TOKEN_A)
+
+
+def test_branch_commit_merged_inside_a_ref_window_is_scanned(tmp_path: Path) -> None:
+    repo, c0 = build_merge_history(tmp_path, "branch")
+    r = ok(window_run(repo, "--since", c0))
+    assert len(rules_for(r, "secret", "feature.env")) == 1, r.lines
+
+
+def test_secret_added_only_by_a_merge_resolution_is_reported(tmp_path: Path) -> None:
+    repo, c0 = build_merge_history(tmp_path, "resolution")
+    assert TOKEN_B in (repo.cwd / "conf.txt").read_text("utf-8")
+    r = ok(window_run(repo, "--since", c0))
+    assert len(rules_for(r, "secret", "conf.txt")) == 1, r.lines
+    assert_no_value(r, TOKEN_B)
+
+
+# ---- R5: the skill step runs inside the retro agenda, through the capped action path --------
+#
+# Text the implementer must write (stable phrases, wording around them is free):
+#   plugin/agents/retro.md, in step 4 (the "4." step that writes the action candidates and runs
+#   `factory-tools retro actions`):
+#     - the command `factory-tools retro security` is named, BEFORE `retro actions` in that step;
+#     - the words `route issue` appear within 250 characters of the word `candidate`
+#       (a `route issue` line becomes an action candidate, and the 7-issue cap of
+#       `retro actions` is the only path that opens issues);
+#     - a sentence that names `--dry-run`, `skip` and `advisory` within 250 characters of each other
+#       (advisory drafts are skipped in a dry run).
+#   plugin/skills/retro/SKILL.md: within 800 characters after `retro security`, the text
+#   `retro actions` (the skill hands the route lines to the capped path, it opens nothing itself).
+
+AGENT = ROOT / "plugin" / "agents" / "retro.md"
+SKILL = ROOT / "plugin" / "skills" / "retro" / "SKILL.md"
+
+
+def actions_step() -> str:
+    text = AGENT.read_text(encoding="utf-8")
+    m = re.search(r"^4\. .*?(?=^5\. )", text, re.S | re.M)
+    assert m, "the retro agent has no numbered step 4"
+    assert "retro actions" in m.group(0), "step 4 is no longer the actions step"
+    return m.group(0)
+
+
+def test_security_command_runs_in_the_actions_step_before_actions_are_opened() -> None:
+    step = actions_step()
+    assert "retro security" in step, step
+    assert step.index("retro security") < step.index("retro actions")
+
+
+def test_route_issue_lines_become_candidates_under_the_cap() -> None:
+    step = actions_step()
+    assert re.search(r"route issue.{0,250}candidate|candidate.{0,250}route issue", step, re.S)
+    assert "7" in step
+
+
+def test_advisory_drafts_are_skipped_in_a_dry_run() -> None:
+    step = actions_step().lower()
+    hit = []
+    for m in re.finditer(r"advisor", step):
+        near = step[max(0, m.start() - 250) : m.end() + 250]
+        if "--dry-run" in near and "skip" in near:
+            hit.append(m)
+    assert hit, "step 4 does not say advisory drafts are skipped under --dry-run"
+
+
+def test_skill_hands_security_routes_to_the_capped_action_path() -> None:
+    text = SKILL.read_text(encoding="utf-8")
+    i = text.find("retro security")
+    assert i >= 0, "the skill does not mention the security command"
+    assert "retro actions" in text[i: i + 800]
