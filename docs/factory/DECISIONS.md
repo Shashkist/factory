@@ -1297,3 +1297,17 @@ in force · factory · 2026-12-03 · revertible
 Decides: #306 round 3
 
 Review round 2 (the last) was CHANGES at 115c134 with three blocking items, each a narrow code fix; the manager fixes them on the branch and a fresh reviewer verifies the fix and re-runs the round 1 and round 2 repros (no third re-sequence, L11). (1) Every count comment also rewrites the body's `Release:` line, so the body is always the tool's current state and filler comments past 100 cannot steer a reopen. (2) The class is kept only when it is ASCII and its last dotted part ends in `Error`, `Exception`, `Warning`, `Exit`, `Interrupt` or `Iteration`, from `metadata.type` or the title head; otherwise `Error` (names, hosts, keys never reach a title). (3) A release stays plain only when it is digits and dots (`1.4.0`, which the exam pins plain); anything else is written in backticks, so GitHub links nothing in it. Round 2 non-blocking 4-10 go to #305. Revert: revert the fix commit.
+
+## D103 · #194: export denies, the quoted-refspec gap line and safe write
+in force · factory · 2026-12-03 · revertible
+
+**Context.** #194 (review round 2 of #192) asks for more credential and push denies, a true quoted-refspec gap line and a write step that never deletes or overwrites a client's own files. The exam (bcb5d8b, cad9dd6) settles the contract; this entry records what the issue left open.
+**Decision.**
+- Denies are pinned by behaviour through the #140/#193 matcher model (last match wins, `*` crosses `/`, a trailing ` *` matches without its tail), never by glob text, for all six roles and the manager: `gh auth status` with combined `-t` flags, `gh auth git-credential`, `git credential fill|approve`, `gh api` writes (method flag or a field flag) to `actions/secrets` and `actions/variables`, `/usr/bin/` and `/usr/local/bin/` forms, `plink`, `pscp`, reads of `.env*` files other than `.env.example`, and `printenv`. Ordinary reads stay allowed (`gh auth status`, `-a`, `gh api user`, `cat .env.example`). Whitespace variants pass when denied or named in FACTORY-GUARD.md's gap list.
+- The gap line names quoted pushes to main (`'HEAD:main'`, `"main"`); `"+main"` is denied today and is no longer called a gap.
+- Safe write: a client's unmarked `AGENTS.md` or `opencode.json` makes `export` exit 2 with an `export: ...` line naming each blocking file, and nothing is written or deleted. Under `.opencode/agents|skills|commands` only files with the generated marker are deleted. A file from an earlier export is still overwritten.
+- **One older exam changed (cad9dd6):** `test_issue_140_export.py::test_check_fails_and_names_a_stray_agent_file` wrote an unmarked `rogue.md` and expected `write` to delete it, which #194 criterion 3 forbids. Its `rogue.md` now carries the real generated marker line (read from export output); every assertion is unchanged. No other older exam changed.
+- Not pinned, left to the implementer: `gh api` writes to `environments/<name>/secrets`, `gh.exe` forms, `--check` on a client's unmarked files, a client file at a path the export itself writes.
+**Why.** The issue's own criteria; the older-exam change is the only way to meet criterion 3 and keeps that case as strict about `--check` and stray marked files.
+**Alternatives.** Keep deleting unmarked files under the three trees (the data-loss the issue reports); a `--force` flag for overwriting client files (more surface, nobody asked).
+**Revert.** Revert this PR and cad9dd6; the export deletes and overwrites as before.
