@@ -39,6 +39,36 @@ def test_runs_that_cannot_be_ordered_are_kept_and_held(pair: list[dict[str, str]
     assert kept == pair and len(reasons) == 1 and "u" in reasons[0]
 
 
+@pytest.mark.parametrize("stamps", [(None, None), (T1, T1), (None, T1)])
+def test_unordered_runs_with_the_same_result_are_kept_without_a_hold(
+    stamps: tuple[str | None, str | None],
+) -> None:
+    pair = [run("u", "SUCCESS", stamps[0]), run("u", "SUCCESS", stamps[1])]
+    assert merge_gate._newest_runs(pair) == (pair, [])
+
+
+def test_unordered_green_and_red_hold() -> None:
+    pair = [run("u", "SUCCESS"), run("u", "FAILURE")]
+    kept, reasons = merge_gate._newest_runs(pair)
+    assert kept == pair and len(reasons) == 1
+
+
+def test_unordered_identical_failures_are_judged_by_the_failure() -> None:
+    pair = [run("u", "FAILURE"), run("u", "FAILURE")]
+    kept, reasons = merge_gate._newest_runs(pair)
+    assert reasons == []
+    assert merge_gate._check_reasons(kept + [run("exam-integrity", "SUCCESS")]) == [
+        "u ended in failure",
+        "u ended in failure",
+        f"{merge_gate.EXAM_GATE} has not run",
+    ]
+
+
+def test_unordered_runs_differing_in_status_hold() -> None:
+    pair = [run("u", "SUCCESS"), {**run("u", "SUCCESS"), "status": "IN_PROGRESS"}]
+    assert len(merge_gate._newest_runs(pair)[1]) == 1
+
+
 def test_workflows_are_separate_groups() -> None:
     a = run("build", "FAILURE", T1, workflowName="ci")
     b = run("build", "SUCCESS", T2, workflowName="x")

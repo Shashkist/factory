@@ -132,8 +132,8 @@ def _stamp(c: dict[str, Any]) -> datetime | None:
 def _newest_runs(checks: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
     """Only the newest run of each check (by workflow and name, or status context) is kept.
 
-    Runs that cannot be ordered (a missing, unreadable or equal timestamp) are all kept and the
-    check is held, never guessed from the order of the list.
+    Runs that cannot be ordered (a missing, unreadable or equal timestamp) are all kept, each
+    judged; the check is held when their results differ, never guessed from the order of the list.
     """
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for c in checks:
@@ -152,7 +152,8 @@ def _newest_runs(checks: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], li
             kept.append(runs[stamps.index(top)])
         else:
             kept += runs
-            reasons.append(f"{name} has runs that cannot be put in order")
+            if len({(_check_state(r), r.get("status")) for r in runs}) > 1:
+                reasons.append(f"{name} has runs that cannot be put in order")
     return kept, reasons
 
 
