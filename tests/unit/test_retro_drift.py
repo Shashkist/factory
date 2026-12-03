@@ -47,9 +47,9 @@ def test_replace_section_keeps_the_rest():
 
 
 def test_suffix_index_resolves_nested_root_and_namespace():
-    idx = d.suffix_index(["labs/manager/app/db/models.py", "labs/manager/app/db/__init__.py"])
-    assert idx["app/db/models"] == "labs/manager/app/db/models.py"
-    assert idx["app/db"] == "labs/manager/app/db/__init__.py"
+    idx = d.suffix_candidates(["labs/manager/app/db/models.py", "labs/manager/app/db/__init__.py"])
+    assert idx["app/db/models"] == ["labs/manager/app/db/models.py"]
+    assert idx["app/db"] == ["labs/manager/app/db/__init__.py"]
     assert "pp/db" not in idx
 
 
@@ -73,3 +73,89 @@ def test_in_force_only_at_start_of_status_line():
         "## D2 · b\n**In force** · x\nSubject: b.py\n"
     )
     assert d.decision_subjects(text) == [("D2", "b.py")]
+
+
+def _tree(tmp_path, files: dict[str, str]):
+    for rel, body in files.items():
+        f = tmp_path / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(body, encoding="utf-8")
+    return tmp_path
+
+
+def test_stdlib_names_are_not_shadowed_by_deep_repo_files(tmp_path):
+    _tree(
+        tmp_path,
+        {
+            "svc/types.py": "",
+            "svc/http/__init__.py": "",
+            "tools/scripts/logging.py": "",
+            "cli/main.py": "import http, http.client, types, logging, json, typing\n",
+        },
+    )
+    areas = {"svc": ("svc/**",), "tools": ("tools/**",), "cli": ("cli/**",)}
+    assert d.area_imports(tmp_path, areas) == []
+
+
+def test_stdlib_name_held_by_a_source_root_is_resolved(tmp_path):
+    _tree(tmp_path, {"logging.py": "", "cli/main.py": "import logging\n"})
+    areas = {"top": ("logging.py",), "cli": ("cli/**",)}
+    assert d.area_imports(tmp_path, areas) == ["drift area-import cli/main.py:1 cli -> top logging"]
+
+
+def test_sibling_module_beats_shorter_path_in_another_area(tmp_path):
+    _tree(
+        tmp_path,
+        {
+            "labs/manager/app/tasks.py": "",
+            "labs/deploy/smoke/tasks.py": "",
+            "labs/deploy/smoke/run.py": "import tasks\n",
+        },
+    )
+    areas = {"manager": ("labs/manager/**",), "deploy": ("labs/deploy/**",)}
+    assert d.area_imports(tmp_path, areas) == []
+
+
+def test_own_area_candidate_beats_other_area(tmp_path):
+    _tree(tmp_path, {"a/x/util.py": "", "b/util.py": "", "a/y/run.py": "import util\n"})
+    assert d.area_imports(tmp_path, {"a": ("a/**",), "b": ("b/**",)}) == []
+
+
+def test_cross_area_tie_reports_nothing_single_candidate_reports(tmp_path):
+    _tree(
+        tmp_path,
+        {
+            "a/util.py": "",
+            "b/util.py": "",
+            "c/only.py": "",
+            "d/run.py": "import util\nimport only\n",
+        },
+    )
+    areas = {k: (f"{k}/**",) for k in "abcd"}
+    assert d.area_imports(tmp_path, areas) == ["drift area-import d/run.py:2 d -> c only"]
+
+
+def test_dot_and_bare_folder_globs():
+    assert d.area_of("a/b.py", {"all": (".",)}) == "all"
+    assert d.area_of("labs/manager/app/x.py", {"m": ("labs/manager",)}) == "m"
+    assert d.area_of("labs/manager2/x.py", {"m": ("labs/manager",)}) is None
+
+
+def test_unclosed_fence_in_section_3_raises():
+    import pytest
+
+    with pytest.raises(ValueError):
+        d.replace_section("# R\n## 3. Architecture drift\n```\nx\n## 4. Next\n", ["n"])
+
+
+def test_report_with_unclosed_fence_exits_2_and_is_untouched(tmp_path, capsys):
+    import argparse
+
+    rep = tmp_path / "r.md"
+    body = "# R\n## 3. Architecture drift\n```\nx\n## 4. Next\ny\n"
+    rep.write_text(body, encoding="utf-8", newline="")
+    args = argparse.Namespace(report=str(rep), profile=str(tmp_path / "none.yaml"))
+    assert d.run_command(args) == 2
+    assert rep.read_text(encoding="utf-8") == body
+    assert "unclosed code fence" in capsys.readouterr().err
+

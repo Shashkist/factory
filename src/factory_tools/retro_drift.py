@@ -52,9 +52,18 @@ def glob_regex(glob: str) -> re.Pattern[str]:
 
 def area_of(path: str, areas: dict[str, tuple[str, ...]]) -> str | None:
     for name, globs in areas.items():
-        if any(glob_regex(g.removeprefix("./")).fullmatch(path) for g in globs):
+        if any(_glob_matches(g.removeprefix("./"), path) for g in globs):
             return name
     return None
+
+
+def _glob_matches(glob: str, path: str) -> bool:
+    """``.`` is the whole repository, a bare folder name its files, else a glob."""
+    if glob in ("", "."):
+        return True
+    if not any(c in glob for c in "*?") and path.startswith(glob.rstrip("/") + "/"):
+        return True
+    return glob_regex(glob).fullmatch(path) is not None
 
 
 def python_files(root: Path) -> list[str]:
@@ -92,24 +101,48 @@ def imports(source: str) -> list[tuple[int, str, tuple[str, ...]]]:
     return found
 
 
-def suffix_index(files: list[str]) -> dict[str, str]:
-    """Every segment suffix of every file's module path, mapped to a file (shortest path first)."""
-    index: dict[str, str] = {}
+def suffix_candidates(files: list[str]) -> dict[str, list[str]]:
+    """Every segment suffix of every file's module path, mapped to all files that match it."""
+    index: dict[str, list[str]] = {}
     for f in sorted(files, key=lambda x: (len(x), x)):
         segs = f.removesuffix(".py").split("/")
         if segs[-1] == "__init__":
             segs = segs[:-1]
         for i in range(len(segs)):
-            index.setdefault("/".join(segs[i:]), f)
+            index.setdefault("/".join(segs[i:]), []).append(f)
     return index
+
+
+def _root_holds(files: set[str], name: str) -> bool:
+    """True when the repository root or a src folder holds the name as module or package."""
+    return any(
+        f == f"{r}{name}.py" or f.startswith(f"{r}{name}/") for r in ("", "src/") for f in files
+    )
 
 
 def area_imports(root: Path, areas: dict[str, tuple[str, ...]]) -> list[str]:
     files = python_files(root)
-    index = suffix_index(files)
+    fileset = set(files)
+    index = suffix_candidates(files)
 
-    def resolve(mod: str) -> str | None:
-        return index.get(mod.replace(".", "/"))
+    def resolve(mod: str, src: str, src_area: str) -> str | None:
+        """The file the importer would load; None for the standard library or a tie."""
+        top = mod.split(".", 1)[0]
+        if top in sys.stdlib_module_names and not _root_holds(fileset, top):
+            return None
+        path = mod.replace(".", "/")
+        cands = index.get(path, [])
+        here = src.rpartition("/")[0]
+        own = f"{here}/{path}" if here else path
+        for c in cands:
+            if c.removesuffix("/__init__.py").removesuffix(".py") == own:
+                return c
+        for c in cands:
+            if area_of(c, areas) == src_area:
+                return c
+        if len({area_of(c, areas) for c in cands}) > 1:
+            return None
+        return cands[0] if cands else None
 
     items = set()
     for f in files:
@@ -123,8 +156,8 @@ def area_imports(root: Path, areas: dict[str, tuple[str, ...]]) -> list[str]:
         for line, mod, names in imports(text):
             targets: list[tuple[str, str | None]] = []
             for name in names or (None,):
-                sub = resolve(f"{mod}.{name}") if name and name != "*" else None
-                targets.append((f"{mod}.{name}", sub) if sub else (mod, resolve(mod)))
+                sub = resolve(f"{mod}.{name}", f, src_area) if name and name != "*" else None
+                targets.append((f"{mod}.{name}", sub) if sub else (mod, resolve(mod, f, src_area)))
             for tmod, target in targets:
                 dst_area = area_of(target, areas) if target else None
                 if dst_area is not None and dst_area != src_area:
@@ -212,6 +245,8 @@ def replace_section(text: str, lines: list[str]) -> str | None:
         pos += len(ln)
     if not head_found:
         return None
+    if fence is not None:
+        raise ValueError("unclosed code fence in section 3")
     head = text[:start]
     if not head.endswith(("\n", "\r")):
         head += eol
@@ -237,7 +272,12 @@ def run_command(args: Any) -> int:
         except (OSError, UnicodeDecodeError) as exc:
             print(f"retro drift: cannot read --report {report}: {exc}", file=sys.stderr)
             return 2
-        if replace_section(text, []) is None:
+        try:
+            missing = replace_section(text, []) is None
+        except ValueError:
+            print(f"retro drift: {report} has an unclosed code fence in section 3", file=sys.stderr)
+            return 2
+        if missing:
             print(f"retro drift: {report} has no `3. Architecture drift` heading", file=sys.stderr)
             return 2
     prof, root, problems = retro.load_context(args.profile)

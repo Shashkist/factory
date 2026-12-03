@@ -453,7 +453,7 @@ factory-tools retro drift [--profile PATH] [--spec PATH] [--decisions PATH] [--r
 
 Run in the checkout. One line per finding, sorted; `no drift` when clean:
 
-- `drift area-import <file>:<line> <from> -> <to> <module>`: a static import between two areas of the profile's `areas` globs. A dotted name resolves to a `*.py` file by path suffix at a segment boundary (nested source roots and namespace packages work); `from pkg import name` targets `pkg.name` when that is a file, else `pkg`. Relative imports, the standard library and unindexed names are ignored.
+- `drift area-import <file>:<line> <from> -> <to> <module>`: a static import between two areas of the profile's `areas` globs. A dotted name resolves to a `*.py` file by path suffix at a segment boundary (nested source roots and namespace packages work); `from pkg import name` targets `pkg.name` when that is a file, else `pkg`. A standard-library name is skipped unless the repository root or a `src/` folder holds a module or package of that name. Among several matching files the importer's own folder wins, then its own area; candidates in more than one other area are a tie and report nothing. Relative imports and unindexed names are ignored.
 - `drift missing-module <path>`: a path in the spec's `Module map` that is not in the tree.
 - `drift unmapped-module <path>`: a `*.py` file (not `__init__.py`) directly in a folder that holds a mapped file, but not listed in the map.
 - `drift decision D<n> <path>`: an in-force decision whose `Subject:` file is gone.
