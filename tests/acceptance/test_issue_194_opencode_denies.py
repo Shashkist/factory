@@ -455,8 +455,9 @@ def test_a_marked_agents_md_and_an_earlier_exam_config_are_overwritten(tmp_path:
 
 def test_a_second_export_over_the_first_is_not_refused(tmp_path: Path) -> None:
     repo = client_repo(tmp_path, None, None)
+    cwd = checkout(tmp_path)
     for _ in range(2):
-        r = export("--out", str(repo), cwd=checkout(tmp_path))
+        r = export("--out", str(repo), cwd=cwd)
         assert r.returncode == 0, said(r)
     for rel, text in OWN.items():
         assert read(repo / rel) == text
