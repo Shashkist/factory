@@ -1234,3 +1234,12 @@ Decides: #285 round 4
 **Revert.** Close #285 and re-sequence to a new PR.
 
 **Amendment 1 (2026-12-03).** The round 4 verdict was posted (APPROVE at d461646, rebase of 275188b), but the gate still held: after the rebase neither round 3 sha is in the commit list, so D98 (2) cannot pair the two round 3 verdicts ("review round 3 was not a CHANGES verdict, more followed"). The gap is #295. #285 is closed and its branch re-sequenced as a new PR (D56) with a full fresh review round 1; that PR's history starts clean, so no past-limit round needs this entry any more. Revert: when #295 ships, the D95/D98 path works again for such sequences.
+
+## D100 · #173: the security review reads pip-audit JSON and an optional guard log; npm audit is a follow-up
+in force · factory · 2026-12-03 · revertible
+
+**Context.** Review round 1 of #298 (#173), item 9: the issue lists `npm audit` next to `pip-audit`/OSV, and "denied commands" from a guard log, but `--audit` reads only pip-audit's JSON and nothing in the factory writes the `--guard-log` format, so the narrowed scope had no D-entry.
+**Decision.** (1) `--audit` reads the JSON of `pip-audit -f json` (the `dependencies` list with `vulns`). `npm audit --json` support is split into a follow-up issue (p3); until then a Node stack's audit is reported by the retro agent from its own `npm audit` run, through the same disclosure routing. (2) `--guard-log` reads a JSON-lines file with `at`, `decision` and `rule` fields (the shape the LF guard and a future factory guard can append to). No factory component writes it today: the option is optional, the retro skill passes it only when the project names such a file, and its absence is a supported state (the report says no guard log was read). `docs/tools.md` documents both formats.
+**Why.** The factory's own repository and Learning Factory's manager are Python; one audit format with exams beats two half-tested parsers in the last review round. A guard-log reader with a documented format lets a guard start logging later without another change here.
+**Alternatives.** Parse both audit formats now (more surface in the last review round, no exam for npm). Drop `--guard-log` (loses the issue's guard signal once a guard logs).
+**Revert.** Add the npm format to `read_audit` (the follow-up), or remove `--guard-log` and its docs line.
