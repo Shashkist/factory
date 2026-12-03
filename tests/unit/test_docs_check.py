@@ -198,3 +198,97 @@ def test_script_and_module_paths_stay_inside_the_root(tmp_path: Path) -> None:
 def test_control_characters_in_a_target_are_escaped(tmp_path: Path) -> None:
     got = dc.scan_text("[x](a%0Anext-line.md)\n", "README.md", tmp_path, set())
     assert len(got) == 1 and "\n" not in got[0][2] and chr(92) + "n" in got[0][2]
+
+
+def test_buffered_output_is_flushed_inside_the_guard(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import sys
+
+    class Buffered:
+        encoding = "utf-8"
+        flushed = 0
+
+        def write(self, text: str) -> int:
+            return len(text)  # held in a buffer: the failure only shows on flush
+
+        def flush(self) -> None:
+            Buffered.flushed += 1
+            raise BrokenPipeError
+
+    monkeypatch.setattr(sys, "stdout", Buffered())
+    monkeypatch.setattr(dc, "_silence_stdout", lambda: None)
+    monkeypatch.setattr(dc, "check", lambda root: ["a.md:1: dead-link: x"] * 3)
+    assert dc.run_command(_Args(tmp_path)) == 0
+    assert Buffered.flushed >= 1
+
+
+def test_a_closed_pipe_after_a_full_buffer_exits_zero(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    root = tmp_path / "repo"
+    (root / "docs").mkdir(parents=True)
+    links = "".join(f"[x](gone-file-number-{i}.md)\n" for i in range(400))
+    (root / "docs" / "m.md").write_text(links, encoding="utf-8")
+    git = ["git", "-C", str(root)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", "docs/m.md"], check=True)
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "factory_tools", "docs", "check", "--root", str(root)],
+        cwd=tmp_path,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert proc.stdout is not None and proc.stderr is not None
+    proc.stdout.readline()
+    proc.stdout.close()
+    err = proc.stderr.read().decode("utf-8", errors="replace")
+    assert proc.wait(timeout=60) == 0, err
+    assert "Traceback" not in err and "Exception ignored" not in err
+
+
+def _outside_or_linked(path: Path, root: Path) -> bool:
+    import os
+
+    top = os.path.normpath(str(root))
+    full = os.path.normpath(str(path))
+    try:
+        if os.path.commonpath([top, full]) != top:
+            return True
+    except ValueError:
+        return True
+    here = Path(top)
+    for part in Path(os.path.relpath(full, top)).parts:
+        here = here / part
+        if here.is_symlink():
+            return True
+    return False
+
+
+def test_repo_path_tokens_never_stat_outside_the_root(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    root = tmp_path / "repo"
+    root.mkdir()
+    (tmp_path / "outside").mkdir()
+    bs = chr(92)
+    unc = f"{bs}{bs}127.0.0.1{bs}share/x"
+    tokens = [unc, f"..{bs}outside/sub", "D:/nothing/here", "/etc/x"]
+    try:
+        (root / "link").symlink_to(tmp_path / "outside", target_is_directory=True)
+        tokens.append("link/none")
+    except OSError:
+        pass
+    seen: list[Path] = []
+    real = dc._exists
+
+    def spy(path: Path, *, file: bool = False) -> bool:
+        seen.append(path)
+        return real(path, file=file)
+
+    monkeypatch.setattr(dc, "_exists", spy)
+    text = "".join(f"`{t}`\n" for t in tokens)
+    dc.scan_text(text, "README.md", root, set())
+    assert [p for p in seen if _outside_or_linked(p, root)] == []
+
+
+def test_line_separators_beyond_ascii_are_escaped() -> None:
+    for sep in ("\x85", "\u2028", "\u2029", "\x9b"):
+        assert len(dc._one_line(f"a{sep}b").splitlines()) == 1

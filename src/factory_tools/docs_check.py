@@ -31,7 +31,7 @@ _SCRIPT = re.compile(
 )
 _MODULE = re.compile(r"(?<![\w/.-])python3?\s+-m\s+([A-Za-z_][\w.]*)")
 _NOT_PATH = set("<>*?{}[]$")
-_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f  ]")
 
 
 class NotARepository(Exception):
@@ -125,7 +125,7 @@ def repo_path(token: str, root: Path) -> bool:
     first = token.split("/", 1)[0]
     if first in ("", ".git") or not first.strip("."):
         return False
-    return _exists(root / first)
+    return lookup(root, first, root) == "ok"
 
 
 def _relative(path: str) -> bool:
@@ -245,6 +245,7 @@ def run_command(args: Any) -> int:
             for line in lines:
                 _emit(line)
             _emit(f"docs check: {len(lines)} finding(s)" if lines else "docs check: no drift")
+            sys.stdout.flush()  # buffered output fails here, inside the guard, not at exit
         except OSError:
             _silence_stdout()  # a closed pipe: stop writing, never a traceback
     except NotARepository as exc:
