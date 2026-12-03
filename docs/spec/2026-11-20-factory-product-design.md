@@ -251,7 +251,7 @@ The factory looks at its own record on a fixed rhythm and turns what it finds in
 - The profile can change both numbers with a `retro` key (`every_issues`, `every_days`). The key was added by #168 and is accepted since then (`factory-tools profile check` validates it); `retro: off` turns the trigger off.
 - "The last retro" is the newest report marked complete: its header says `status: complete`. With no complete report, the clock starts at the first pass that runs a methodology holding this section. That first pass writes the start date into `README.md` in the retros folder.
 - A due retro replaces the next new claim of that repository. An open incident p0 is still claimed first. In-flight work finishes first; nothing is dropped or interrupted.
-- A retro that runs out of its pass leaves its report marked `status: unfinished`. The next pass of that repository resumes it before any new claim. After a complete retro the rest of the pass works as usual.
+- A retro that runs out of its pass leaves its report marked `status: unfinished`. The next pass of that repository resumes it before any new claim; an open incident p0 still comes first, ahead of the resume. After a complete retro the rest of the pass works as usual.
 
 ### Inputs
 
@@ -308,6 +308,7 @@ Changes to roles, skills, tools or limits.
 ### Outputs
 
 - A report at `<folder of the decisions file>/retros/<date>.md`. For this repository and Learning Factory that is `docs/factory/retros/`; for a default client it is `.factory/retros/`. A second report on the same day gets `-2`, then `-3`. The header says `status: complete` or `status: unfinished`.
+- The collector's facts (#169), committed beside the report as `<date>.facts.json` (`<date>-2.facts.json` for a second report), for the dashboard (#177).
 - New or updated ledger entries (#167).
 - Action items as issues labelled `from:retro`. Each has:
   - an owner repository: this client's repository, or Shashkist/factory when the cause is in the methodology or the tools;
@@ -318,16 +319,16 @@ Changes to roles, skills, tools or limits.
 
 - At most 7 action items per retro.
 - Items past the cap go to a Watched list inside the report, not to the ledger. The next retro may promote them. The ledger statuses stay as #167 defines them.
-- A retro is one pass at most. If it does not finish, it writes what it has, marks the report `status: unfinished`, and the next pass resumes it.
+- Each run of a retro is one pass at most, and a retro spans at most two passes. If it does not finish, it writes what it has, marks the report `status: unfinished`, and the next pass resumes it. The pass that resumes it is the second pass. A retro that is still unfinished after two passes is closed as complete with what it has: it is marked `status: complete`, and a line under agenda item 9 says which agenda items are missing, so the gap is noted.
 
 ### Ledger
 
 For #167 to link.
-- A lesson counts once it is enforced: by a test, a check or a guard rule.
+- A lesson counts once it is enforced: by a skill step, a guard rule, a tool check, an exam or a profile key.
 - A lesson that stays prose for two retros becomes an action item.
 
 ### Privacy
 
 - Reports, ledger entries and issues hold no secret, no personal data and no raw error text. Quote the error class, the count and a link, never the message.
-- A vulnerability detail goes only to a private security advisory (#173). The owner file and any issue say only that an advisory is waiting. A data-exposure action follows the same path.
+- In a public repository a vulnerability detail goes only to a private security advisory (#173), and the owner file and any issue say only that an advisory is waiting. A data-exposure action follows the same path. A private repository keeps the details in its private issue.
 - An action filed in a public repository (Shashkist/factory) for a private client holds no name, link or detail from that client.
