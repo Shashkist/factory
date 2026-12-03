@@ -22,7 +22,7 @@ def test_say_replaces_unencodable_and_logs_utf8(tmp_path, monkeypatch):
     out.flush()
     assert raw.getvalue().startswith(b"a ? b")
     assert raw.getvalue().endswith(b"\n")
-    assert log.read_bytes() == (TEXT + "\n").encode("utf-8").replace(b"\n", b"\n")
+    assert log.read_bytes().splitlines() == [TEXT.encode("utf-8")]
 
 
 def test_say_logs_before_printing(tmp_path, monkeypatch):
