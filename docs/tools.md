@@ -451,6 +451,18 @@ factory-tools retro actions --repo OWNER/NAME --candidates FILE --report FILE [-
 
 `FILE` is a JSON list of `{"title", "priority" (p0|p1|p2), "verify_by" ("<metric> <op> <value>"), "body", "repo"}`; `repo` defaults to `--repo`, a methodology fix names `Shashkist/factory`. Candidates are ranked by priority, ties in file order. A candidate whose exact title is an open `from:retro` issue of its repository (read with `gh issue list --label from:retro --limit 1000`), or an earlier candidate of the same file, is skipped. Of the rest the first 7 are opened with `gh issue create -R <repo> --label from:retro --label priority:<p>`, the body ending in `Verify by: <metric> <op> <value>`; each prints `opened <repo>#<n> <title>`. Before the first create in a repository the label is created with `gh label create from:retro --color 5319e7 --description ...` (no `--force`: an existing label keeps its color); a failure there (the label exists, or no triage access) is only a warning on stderr. The opened issues are listed under an `## Actions` heading after item 9 of the report (one line each: `#<n> (<priority>) Verify by: ...`, so the next `retro collect` finds them; a later run adds to the same heading). An issue of another repository is written `<owner>/<name>#<n>` and `retro collect` does not read it back (D86 amendment 1); the own repository is compared case-insensitively. Candidates over the 7, and a candidate whose `gh issue create` fails, go under a last `## Watched` heading; after a failed create the later candidates are still opened and the command exits 1 (issues may have been opened: read the `opened` lines). The ledger is not touched. Exit 2, nothing posted or written, when a candidate has no valid `verify_by` or priority, a file is unreadable or the duplicate listing fails. `--dry-run` makes no `gh` write and writes no file; it prints `would open <repo> <title>`.
 
+### `factory-tools retro security`
+
+The security pass of a retrospective (spec section 20, item 6). Offline and read-only: it reads the commits with `git`, never starts `gh`, needs no scanner and writes no file.
+
+```
+factory-tools retro security --since REF|YYYY-MM-DD [--visibility public|private] [--audit FILE] [--guard-log FILE]
+```
+
+Run in the checkout. `--since` is a git ref (range `<ref>..HEAD`) or a date (commits with a committer date, UTC, on or after it; merge commits are skipped). Only lines added in the range are judged. Output, one record per line: `<kind> <file>[:<line>] <rule>` with kind `secret` (rules `github-token`, `aws-access-key`, `slack-token`, `private-key`; any commit of the range, even one later removed; never the value, a part of it or a hash), `workflow-permissions` (`write-all`, `<scope>-write`), `unpinned-action` (`owner/repo@<x>`, `<x>` not 40 hex), `pull-request-target`, `new-secret-ref` (a `secrets.NAME` absent from the workflows at the start; `GITHUB_TOKEN` is built in and ignored) and `dependency <package> <vuln id>` (from `--audit`, a pip-audit JSON file; descriptions are not echoed). `--guard-log` (JSON lines `{at, decision, rule}`) adds `guard-denial <file> <rule> count=<n>` per rule and `guard-denials total=<n>` for `deny` lines on or after the start date. Then one `route <issue|advisory-draft> <finding>` line per finding: `--visibility` (default `public`) `public` sends `secret` and `dependency` to `advisory-draft` and the rest to `issue`; `private` sends all to `issue`.
+
+Exit codes: 0 the scan ran (with or without findings), 2 usage error, 4 no verdict (unknown ref, bad date, unreadable audit or guard log; reason on stderr, nothing on stdout).
+
 ## `factory-tools flaky`
 
 ### `factory-tools flaky scan`
