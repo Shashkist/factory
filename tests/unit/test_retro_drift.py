@@ -1,0 +1,52 @@
+from __future__ import annotations
+
+from factory_tools import retro_drift as d
+
+AREAS = {"core": ("src/acme/core/**",), "web": ("src/acme/web/*.py", "tools/**/x.py")}
+
+
+def test_area_of_globs():
+    assert d.area_of("src/acme/core/a/b.py", AREAS) == "core"
+    assert d.area_of("src/acme/web/app.py", AREAS) == "web"
+    assert d.area_of("src/acme/web/sub/app.py", AREAS) is None
+    assert d.area_of("tools/x.py", AREAS) == "web"
+    assert d.area_of("tools/a/b/x.py", AREAS) == "web"
+    assert d.area_of("other.py", AREAS) is None
+
+
+def test_module_name():
+    assert d.module_name("src/acme/web/app.py") == "acme.web.app"
+    assert d.module_name("src/acme/web/__init__.py") == "acme.web"
+    assert d.module_name("tools/x.py") == "tools.x"
+
+
+def test_imports_absolute_only():
+    src = "import a.b, c\nfrom d.e import f\nfrom . import g\nfrom .h import i\n"
+    assert d.imports(src) == [(1, "a.b"), (1, "c"), (2, "d.e")]
+    assert d.imports("def (:") == []
+
+
+def test_module_map_first_block_after_heading():
+    text = "```\nignored\n```\n## Module Map\ntext\n~~~text\n# c\na/b.py\n\nc.py\n~~~\n"
+    assert d.module_map(text) == ["a/b.py", "c.py"]
+    assert d.module_map("# Other\n```\nx\n```\n") == []
+
+
+def test_decision_subjects_only_in_force():
+    text = (
+        "## D1 · a\n\nin force · x\nSubject: `a.py`\n"
+        "## D2 · b\nsuperseded\nsubject: b.py\n"
+        "## D10 · c\nIn Force\nSubject: c.py\nSubject: d.py\n## Other\nSubject: e.py\n"
+    )
+    assert d.decision_subjects(text) == [("D1", "a.py"), ("D10", "c.py"), ("D10", "d.py")]
+
+
+def test_replace_section_keeps_the_rest():
+    text = "# R\n\n## 2. A\n\nx\n\n### 3. architecture Drift\n\nold\n\n## 4. B\n\ny\n"
+    assert d.replace_section(text, ["n"]) == (
+        "# R\n\n## 2. A\n\nx\n\n### 3. architecture Drift\n\nn\n\n## 4. B\n\ny\n"
+    )
+    assert d.replace_section("# R\n## 3. Architecture drift\nold", ["n"]) == (
+        "# R\n## 3. Architecture drift\n\nn\n"
+    )
+    assert d.replace_section("# R\n", ["n"]) is None
