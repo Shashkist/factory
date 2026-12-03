@@ -319,7 +319,7 @@ Changes to roles, skills, tools or limits.
 
 - At most 7 action items per retro.
 - Items past the cap go to a Watched list inside the report, not to the ledger. The next retro may promote them. The ledger statuses stay as #167 defines them.
-- A retro is one pass at most. If it does not finish, it writes what it has, marks the report `status: unfinished`, and the next pass resumes it. The pass that resumes it is the second pass. A retro that is still unfinished after two passes is closed as complete with what it has: it is marked `status: complete`, and a line under agenda item 9 says which agenda items are missing, so the gap is noted.
+- Each run of a retro is one pass at most, and a retro spans at most two passes. If it does not finish, it writes what it has, marks the report `status: unfinished`, and the next pass resumes it. The pass that resumes it is the second pass. A retro that is still unfinished after two passes is closed as complete with what it has: it is marked `status: complete`, and a line under agenda item 9 says which agenda items are missing, so the gap is noted.
 
 ### Ledger
 
@@ -330,5 +330,5 @@ For #167 to link.
 ### Privacy
 
 - Reports, ledger entries and issues hold no secret, no personal data and no raw error text. Quote the error class, the count and a link, never the message.
-- A vulnerability detail goes only to a private security advisory (#173). The owner file and any issue say only that an advisory is waiting. A data-exposure action follows the same path. In a public repository the details go to a private security advisory. A private repository keeps the details in its private issue.
+- In a public repository a vulnerability detail goes only to a private security advisory (#173), and the owner file and any issue say only that an advisory is waiting. A data-exposure action follows the same path. A private repository keeps the details in its private issue.
 - An action filed in a public repository (Shashkist/factory) for a private client holds no name, link or detail from that client.
