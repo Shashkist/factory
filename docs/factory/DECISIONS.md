@@ -1264,3 +1264,13 @@ Decides: #302 round 4
 **Why.** The fix is prose only and the exam's R5 phrases still hold; another exam round trip for prose would re-sequence a third time.
 **Alternatives.** Drop the reviewer step from this issue and split it into a new issue (leaves the issue's reviewer criterion unmet). A `retro security --print-base` flag (code and exam change for a value git already gives).
 **Revert.** Revert b40897d; round 3 B1 returns as an open finding for a new issue.
+
+### D101 amendment 2 · 2026-12-03 · #302 round 5
+
+Decides: #302 round 5
+
+**Context.** Review round 4 at 8c4d728 found round 3 fixed for public repositories and two prose gaps: (1) in a private repository every finding became a candidate, and a methodology cause sent it to the public `Shashkist/factory`, so a vulnerability detail could still reach a public issue; (2) `--before=<date>T00:00:00Z` includes a commit at exactly midnight, which `_window` (strictly before) leaves in the window.
+**Decision.** One prose commit (f154ced): security items (`secret`, `dependency`, reviewer `vulnerability`, `data-exposure` or unknown kind) are routed by the visibility of the repository they would be filed in; they become candidates only in the retro's own private repository and never get another `repo`; a methodology cause goes to a private advisory draft on `Shashkist/factory` or the owner item. The base is `--before=<the day before>T23:59:59Z`. Round 4 non-blocking N1-N4 ride along (the manager writes the reviewer's lines to the file; the three kinds defined, "when in doubt not hygiene"; a missing or empty file is said in item 6; `<dir>` outside the repository in the agent's input). A fresh reviewer verifies, re-running the round 3 and 4 repros; the manager posts `Review round 5: ...`. On CHANGES the leftovers go to #304 and the manager decides the merge under this entry (L11).
+**Why.** Both items are prose with a named rule and repro; the code and the exam are unchanged since round 3.
+**Alternatives.** Drop the reviewer step to a new issue (leaves the criterion unmet).
+**Revert.** Revert f154ced; round 4 findings return as open.
