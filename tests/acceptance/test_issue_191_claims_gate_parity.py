@@ -10,8 +10,8 @@ Contract pinned here (the choices the issue leaves open):
 
 1. Claim visibility. `stale` and `status` read, besides `status:in-progress` and the issues
    updated in the last 15 minutes, the open issues labelled in-review, needs-owner or blocked.
-   The label names come from the `labels` mapping of the profile, keys `in_progress`,
-   `in_review`, `needs_owner`, `blocked` and `ready`; defaults `status:in-progress`,
+   The label names come from the `labels` mapping of the profile, keys `in-progress`,
+   `in-review`, `needs-owner`, `blocked` and `ready`; defaults `status:in-progress`,
    `status:in-review`, `status:needs-owner`, `status:blocked`, `status:ready`. `stale` and
    `status` take `--profile PATH` (default `.factory/factory.yaml` of the working directory,
    as `pick` does; a missing file means the defaults).
@@ -128,7 +128,7 @@ def labels_of(world: World, repo: str = FACTORY) -> set[str]:
     return set(issue(world, repo)["labels"])
 
 
-def profile_file(world: World, **names: str) -> str:
+def profile_file(world: World, names: dict[str, str]) -> str:
     """A profile whose `labels` rename the given keys; returns the path."""
     path = world.cwd / "renamed-profile.yaml"
     lines = ['methodology: "0.1"', "labels:"] + [f'  {k}: "{v}"' for k, v in names.items()]
@@ -244,9 +244,9 @@ def test_an_old_claim_on_a_ready_issue_is_not_listed_by_label(world: World) -> N
 
 
 RENAMES = {
-    "in_progress": "wip",
-    "in_review": "in-review-x",
-    "needs_owner": "parked",
+    "in-progress": "wip",
+    "in-review": "in-review-x",
+    "needs-owner": "parked",
     "blocked": "stuck",
     "ready": "go",
 }
@@ -258,7 +258,7 @@ def test_a_profile_that_renames_the_labels_decides_which_issues_are_read(
 ) -> None:
     # Kills: hard-coded status:* names.
     put(world, [label])
-    r = world.run("stale", "--repo", FACTORY, "--profile", profile_file(world, **RENAMES))
+    r = world.run("stale", "--repo", FACTORY, "--profile", profile_file(world, RENAMES))
     assert r.returncode == 0, r.stderr
     assert "#9 Issue 9" in r.stdout and "lf-old" in r.stdout
 
@@ -269,16 +269,43 @@ def test_a_default_name_is_not_special_once_the_profile_renamed_it(
 ) -> None:
     # Kills: reading both the profile's names and the hard-coded defaults.
     put(world, [label])
-    r = world.run("stale", "--repo", FACTORY, "--profile", profile_file(world, **RENAMES))
+    r = world.run("stale", "--repo", FACTORY, "--profile", profile_file(world, RENAMES))
     assert r.returncode == 0, r.stderr
     assert "#9" not in r.stdout
+
+
+LF_SHAPE = """methodology: "0.1"
+labels:
+  ready: "status:ready"
+  in-progress: "status:in-progress"
+  in-review: "review-x"
+  needs-owner: "status:needs-owner"
+  blocked: "status:blocked"
+"""
+
+
+def test_a_profile_of_the_learning_factory_shape_is_honoured_by_stale_and_unpark(
+    world: World,
+) -> None:
+    # Kills: reading other key spellings (in_review) than the Factory's hyphenated names.
+    path = world.cwd / "lf-shape.yaml"
+    path.write_text(LF_SHAPE, encoding="utf-8")
+    put(world, ["review-x"])
+    r = world.run("stale", "--repo", FACTORY, "--profile", str(path))
+    assert r.returncode == 0, r.stderr
+    assert "#9 Issue 9" in r.stdout and "lf-old" in r.stdout
+    put(world, ["status:needs-owner", "review-x"])
+    done = unpark(world, "--profile", str(path))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert labels_of(world) == {"status:ready", "review-x"}
+    assert live_claims(world) == []
 
 
 def test_the_profile_of_the_working_directory_is_the_default(world: World) -> None:
     # Kills: honouring --profile only; the default is .factory/factory.yaml of the cwd (as pick).
     put(world, ["parked"])
     (world.cwd / ".factory").mkdir()
-    named = Path(profile_file(world, **RENAMES))
+    named = Path(profile_file(world, RENAMES))
     (world.cwd / ".factory" / "factory.yaml").write_text(
         named.read_text(encoding="utf-8"), encoding="utf-8"
     )
@@ -337,7 +364,7 @@ def test_unpark_removes_both_parked_labels_when_an_issue_has_both(world: World) 
 def test_unpark_uses_the_label_names_of_the_profile(world: World) -> None:
     # Kills: hard-coded status:* names in unpark.
     put(world, ["parked", "type:bug"])
-    r = unpark(world, "--profile", profile_file(world, **RENAMES))
+    r = unpark(world, "--profile", profile_file(world, RENAMES))
     assert r.returncode == 0, r.stdout + r.stderr
     assert labels_of(world) == {"go", "type:bug"}
     assert live_claims(world) == []
@@ -349,7 +376,7 @@ def test_a_default_parked_label_is_not_parked_under_a_profile_that_renamed_it(
     # Kills: accepting the default names next to the profile's.
     put(world, ["status:needs-owner"])
     before = issue(world)
-    r = unpark(world, "--profile", profile_file(world, **RENAMES))
+    r = unpark(world, "--profile", profile_file(world, RENAMES))
     assert r.returncode != 0
     assert issue(world) == before
 
