@@ -127,7 +127,6 @@ def test_unexpected_error_in_report_mode_exits_zero_with_one_line(
 def test_enforce_mode_keeps_its_exit_codes(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
     import re
 
-    import pytest
 
     prof = tmp_path / "p.yaml"
     text = (Path(__file__).parents[2] / ".factory" / "factory.yaml").read_text(encoding="utf-8")
@@ -138,5 +137,64 @@ def test_enforce_mode_keeps_its_exit_codes(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(dc, "check", lambda root: [])
     assert dc.run_command(_Args(tmp_path, str(prof))) == 0
     monkeypatch.setattr(dc, "check", _boom)
-    with pytest.raises(RuntimeError):
-        dc.run_command(_Args(tmp_path, str(prof)))
+    assert dc.run_command(_Args(tmp_path, str(prof))) == 2
+
+
+def test_non_utf8_and_hebrew_names_are_decoded(tmp_path: Path) -> None:
+    import subprocess
+
+    def git(*a: str) -> None:
+        subprocess.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True)
+
+    git("init", "-q")
+    (tmp_path / "docs").mkdir()
+    name = "\u05e9\u05dc\u05d5\u05dd.md"
+    (tmp_path / "docs" / name).write_text("[x](gone.md)\n", encoding="utf-8")
+    git("add", "-A")
+    assert dc.tracked_markdown(tmp_path) == [f"docs/{name}"]
+    assert dc.check(tmp_path) == [f"docs/{name}:1: dead-link: gone.md"]
+
+
+def test_not_a_repository_is_the_only_usage_error(tmp_path: Path, monkeypatch, capsys) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr(dc, "tracked_markdown", lambda root: None)
+    assert dc.run_command(_Args(tmp_path)) == 2
+    monkeypatch.setattr(dc, "check", lambda root: (_ for _ in ()).throw(ValueError("x")))
+    assert dc.run_command(_Args(tmp_path)) == 0
+    assert "unexpected error" in capsys.readouterr().err
+
+
+def test_a_closed_pipe_ends_output_quietly(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import sys
+
+    class Closed:
+        encoding = "utf-8"
+
+        def write(self, text: str) -> int:
+            raise BrokenPipeError
+
+        def flush(self) -> None:
+            raise BrokenPipeError
+
+    monkeypatch.setattr(sys, "stdout", Closed())
+    monkeypatch.setattr(dc, "check", lambda root: ["a.md:1: dead-link: x"] * 3)
+    assert dc.run_command(_Args(tmp_path)) == 0
+
+
+def test_script_and_module_paths_stay_inside_the_root(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    (root / "scripts").mkdir(parents=True)
+    (tmp_path / "outside.py").write_text("")
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "mod.py").write_text("")
+    try:
+        (root / "pkg").symlink_to(tmp_path / "pkg", target_is_directory=True)
+        (root / "lnk").symlink_to(tmp_path / "pkg", target_is_directory=True)
+    except OSError:
+        return
+    text = "`python scripts/../../outside.py` `python lnk/gone.py` `python -m pkg.gone`\n"
+    assert dc.scan_text(text, "README.md", root, set()) == []
+
+
+def test_control_characters_in_a_target_are_escaped(tmp_path: Path) -> None:
+    got = dc.scan_text("[x](a%0Anext-line.md)\n", "README.md", tmp_path, set())
+    assert len(got) == 1 and "\n" not in got[0][2] and chr(92) + "n" in got[0][2]

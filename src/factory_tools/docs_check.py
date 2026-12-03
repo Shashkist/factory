@@ -31,6 +31,16 @@ _SCRIPT = re.compile(
 )
 _MODULE = re.compile(r"(?<![\w/.-])python3?\s+-m\s+([A-Za-z_][\w.]*)")
 _NOT_PATH = set("<>*?{}[]$")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+class NotARepository(Exception):
+    """The root is not a git repository: a usage error (exit 2)."""
+
+
+def _one_line(text: str) -> str:
+    """Control characters written as escapes, so a finding stays on one line."""
+    return _CONTROL.sub(lambda m: m.group(0).encode("unicode_escape").decode(), text)
 
 
 def _subcommands() -> set[str]:
@@ -127,11 +137,14 @@ def _relative(path: str) -> bool:
 def module_missing(module: str, root: Path) -> bool:
     """A module under a package of the root (or of src/) that has no file or package."""
     top, *rest = module.split(".")
-    for base in (root, root / "src"):
-        if _exists(base / top):
-            path = base.joinpath(top, *rest)
-            is_pkg = _exists(path) and path.is_dir()
-            return not (is_pkg or _exists(path.with_suffix(".py"), file=True))
+    for prefix in ("", "src/"):
+        state = lookup(root, prefix + top, root)
+        if state == "skip":
+            return False
+        if state == "ok":
+            path = prefix + "/".join([top, *rest])
+            states = {lookup(root, path, root), lookup(root, path + ".py", root)}
+            return states == {"missing"}
     return False
 
 
@@ -151,14 +164,19 @@ def scan_text(text: str, rel: str, root: Path, commands: set[str]) -> list[tuple
                 if m.group(1) not in commands:
                     found.append((n, "missing-command", f"factory-tools {m.group(1)}"))
             for m in _SCRIPT.finditer(code):
-                if _relative(m.group(1)) and not _exists(root / m.group(1), file=True):
+                if not _relative(m.group(1)):
+                    continue
+                state = lookup(root, m.group(1), root)
+                if state == "missing" or (
+                    state == "ok" and not _exists(root / m.group(1), file=True)
+                ):
                     found.append((n, "missing-command", m.group(1)))
             for m in _MODULE.finditer(code):
                 if module_missing(m.group(1), root):
                     found.append((n, "missing-command", f"python -m {m.group(1)}"))
             if not fenced and repo_path(code, root) and lookup(root, code, root) == "missing":
                 found.append((n, "missing-file", code))
-    return found
+    return [(n, kind, _one_line(target)) for n, kind, target in found]
 
 
 def tracked_markdown(root: Path) -> list[str] | None:
@@ -167,14 +185,14 @@ def tracked_markdown(root: Path) -> list[str] | None:
         proc = subprocess.run(
             ["git", "-C", str(root), "ls-files", "-z", "--", "*.md"],
             capture_output=True,
-            text=True,
             check=False,
         )
     except OSError:
         return None
     if proc.returncode != 0:
         return None
-    names = [f for f in proc.stdout.split("\0") if f]
+    text = proc.stdout.decode("utf-8", errors="surrogateescape")
+    names = [f for f in text.split("\0") if f]
     return [f for f in names if "retros" not in f.split("/")[:-1]]
 
 
@@ -182,7 +200,7 @@ def check(root: Path) -> list[str]:
     """Finding lines sorted by file then line number."""
     files = tracked_markdown(root)
     if files is None:
-        raise ValueError(f"{root} is not a git repository (git ls-files failed)")
+        raise NotARepository(f"{root} is not a git repository (git ls-files failed)")
     commands = _subcommands()
     found: list[tuple[str, int, str]] = []
     for rel in files:
@@ -194,7 +212,7 @@ def check(root: Path) -> list[str]:
         except (OSError, ValueError):
             continue
         for n, kind, target in scan_text(text, rel, root, commands):
-            found.append((rel, n, f"{rel}:{n}: {kind}: {target}"))
+            found.append((rel, n, f"{_one_line(rel)}:{n}: {kind}: {target}"))
     found.sort(key=lambda f: f[:2])  # stable: one line keeps its order of appearance
     return list(dict.fromkeys(f[2] for f in found))
 
@@ -223,18 +241,27 @@ def run_command(args: Any) -> int:
         mode = prof.docs_check
     try:
         lines = check(root)
-    except ValueError as exc:
+        try:
+            for line in lines:
+                _emit(line)
+            _emit(f"docs check: {len(lines)} finding(s)" if lines else "docs check: no drift")
+        except OSError:
+            _silence_stdout()  # a closed pipe: stop writing, never a traceback
+    except NotARepository as exc:
         _emit(f"docs check: {exc}", sys.stderr)
         return 2
-    except Exception as exc:  # noqa: BLE001 - report mode never fails the build
-        if mode == "enforce":
-            raise
+    except Exception as exc:  # noqa: BLE001 - an unexpected error is one line, never a traceback
         _emit(f"docs check: unexpected error, skipped: {type(exc).__name__}", sys.stderr)
-        return 0
-    for line in lines:
-        _emit(line)
-    _emit(f"docs check: {len(lines)} finding(s)" if lines else "docs check: no drift")
+        return 2 if mode == "enforce" else 0
     return 1 if lines and mode == "enforce" else 0
+
+
+def _silence_stdout() -> None:
+    """Point stdout at the null device so the final flush cannot fail either."""
+    try:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    except (OSError, ValueError, AttributeError):
+        pass
 
 
 def add_commands(groups: Any) -> None:
