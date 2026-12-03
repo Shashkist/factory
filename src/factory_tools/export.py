@@ -218,6 +218,20 @@ def _chains(globs: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...], t
                 f"two negated-prefix chains in {d}: {d}{folders[d]}[!/]* and {d}{w}[!/]*"
             )
         folders[d] = w
+    expanded = set()
+    for d, w in chains:
+        last = d.rstrip("/").rsplit("/", 1)[-1]
+        if "*" in last or "?" in last:
+            raise ValueError(f"negated-prefix chain in a folder with a wildcard name: {d}{w}[!/]*")
+        for o, v in chains:
+            if o != d and o.startswith(d):
+                raise ValueError(
+                    f"negated-prefix chain {o}{v}[!/]* lies inside the folder of {d}{w}[!/]*"
+                )
+        expanded |= {d + "*", f"{d}{w}/*", f"{d}*/{last}/*", f"{d}{last}/*"}
+    for g in globs:
+        if g in expanded and g not in used:
+            raise ValueError(f"exam glob equal to one a negated-prefix chain expands to: {g}")
     first = [d + "*" for d, _ in chains]
     after = []
     for d, _ in chains:
@@ -277,15 +291,16 @@ def _role_permission(
         edit = {
             **{g: "deny" for g in exam},
             **{g: "allow" for g in unit},
-            **{g: "deny" for g in after},
-            **{g: "deny" for g in hooks},
         }
+        for g in (*after, *hooks):  # a repeated glob must not keep its place before the allow
+            edit.pop(g, None)
+            edit[g] = "deny"
     elif role == "exam-writer":
         edit = {
             "*": "deny",
-            **{g: "allow" for g in (*exam, *after)},
+            **{g: "allow" for g in exam},
             **{g: "deny" for g in unit},
-            **{g: "allow" for g in hooks},
+            **{g: "allow" for g in (*after, *hooks)},
         }
     else:
         edit = "allow"
