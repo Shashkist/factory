@@ -262,7 +262,11 @@ def _exam_rules(target: Path | None) -> Rules:
             # as the judge: pytest config and the start hooks are exam whatever the profile says
             config = tuple(g for g in DEFAULT_EXAM if g.rsplit("/", 1)[-1] in PYTEST_CONFIG)
             return first, unit, tuple(dict.fromkeys(after + config)), DEFAULT_HOOKS
-    return DEFAULT_EXAM, DEFAULT_UNIT, (), DEFAULT_HOOKS
+    # as the judge: only the top-level tests/unit/ is exempt, so nested pytest config stays exam
+    nested = tuple(
+        f"*/tests/unit/{d}{name}" for name in sorted(PYTEST_CONFIG) for d in ("", "*/")
+    )
+    return DEFAULT_EXAM, DEFAULT_UNIT, nested, DEFAULT_HOOKS
 
 
 def _tools(value: Any) -> set[str]:
