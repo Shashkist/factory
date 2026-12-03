@@ -90,6 +90,19 @@ def _flaky_lines(facts: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _error_lines(facts: dict[str, Any]) -> list[str]:
+    errors = facts.get("errors")
+    if not isinstance(errors, dict):
+        return ["Not yet automated."]
+    rows = errors.get("open") or []
+    if not rows:
+        return ["No open error issues."]
+    return [
+        f"- #{e.get('issue')} {e.get('age_days')} days, count {e.get('count')}: {e.get('title')}"
+        for e in rows
+    ]
+
+
 def render(repo: str, day: date, facts: dict[str, Any]) -> str:
     out = [
         f"# Retro {day.isoformat()}", "", "status: unfinished", f"repo: {repo}",
@@ -99,6 +112,7 @@ def render(repo: str, day: date, facts: dict[str, Any]) -> str:
         body = (
             _previous_lines(facts) if i == 1
             else _flaky_lines(facts) if i == 4
+            else _error_lines(facts) if i == 5
             else [_BODY.get(i, "Not yet automated.")]
         )  # fmt: skip
         out += [f"## {i}. {title}", "", *body, ""]

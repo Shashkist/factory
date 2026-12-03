@@ -46,6 +46,23 @@ def scrub(text: str) -> str:
     return _SCRUB.sub("[redacted]", text)
 
 
+_COUNT = re.compile(r"^Count: (\d{1,18})\s*$", re.M)
+
+
+def largest_count(issue: dict[str, Any], viewer: str | None = None) -> int:
+    """The largest ``Count: <n>`` (at most 18 digits) of the body and the comments; 0 when none.
+
+    With ``viewer`` only the comments that login wrote are read (state the tool decides from).
+    """
+    texts = [str(issue.get("body") or "")]
+    for c in issue.get("comments") or []:
+        who = c.get("author")
+        login = who.get("login") if isinstance(who, dict) else who
+        if viewer is None or login == viewer:
+            texts.append(str(c.get("body") or ""))
+    return max((int(n) for t in texts for n in _COUNT.findall(t)), default=0)
+
+
 def _gh(*args: str) -> Any:
     """Run a read-only gh call; a paginated answer (one JSON array per page) is joined."""
     what = " ".join(args[:2])
@@ -245,6 +262,21 @@ def _passes(win: Window) -> dict[str, Any]:
     }
 
 
+def _errors(today: date, issues: list[dict[str, Any]]) -> dict[str, Any]:
+    rows = []
+    for i in issues:
+        made = _ts(i.get("createdAt"))
+        if "type:error" in _names(i) and str(i.get("state")).lower() == "open" and made:
+            rows.append({
+                "issue": i["number"],
+                "title": scrub(str(i.get("title", ""))),
+                "age_days": (today - made.date()).days,
+                "count": largest_count(i),
+            })  # fmt: skip
+    rows.sort(key=lambda r: (-r["age_days"], -r["count"], r["issue"]))
+    return {"open": rows}
+
+
 def _incidents(win: Window, issues: list[dict[str, Any]]) -> dict[str, Any]:
     inc = [i for i in issues if "type:incident" in _names(i)]
     shut = [i for i in inc if win.has(i.get("closedAt"))]
@@ -387,7 +419,7 @@ def collect(
     owned = prof.owner_files if prof else profile_mod.OwnerFiles()
     win = Window(since, until)
     listed = _gh("issue", "list", "-R", repo, "--state", "all", "--limit", LIMIT, "--json",
-                 "number,state,labels,createdAt,closedAt,comments")  # fmt: skip
+                 "number,title,state,labels,body,createdAt,closedAt,comments")  # fmt: skip
     decisions = _read(root / owned.decisions)
     facts: dict[str, Any] = {
         "repo": repo,
@@ -401,6 +433,7 @@ def collect(
         "decisions": _decisions(decisions, _baseline(root, win, owned.decisions)),
         "owner": _owner(_read(root / owned.owner), _baseline(root, win, owned.owner)),
         "needs_owner": {"issue_days": _needs_owner(repo, win, listed)},
+        "errors": _errors(until, listed),
     }
     folder = root / Path(owned.decisions).parent / "retros"
     states = {i["number"]: str(i.get("state", "")).lower() for i in listed}
