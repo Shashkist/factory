@@ -134,6 +134,8 @@ factory-tools release <n> --repo <repo> --session <you> --reason shipped
 factory-tools worktrees prune --issue <n> --repo <repo>
 ```
 
+A merge with `Part of #n` closes nothing: that issue stays open, keeps its claim and its in-review label, and gets only an evidence comment (what this PR shipped and what is left). Skip the close, the done label, the release and the prune for it until a later PR closes it with `Closes #n`.
+
 Prune after the release, run from the clone of the repository the issue belongs to (its own clone, not another repository's): a live claim keeps the worktree. If the prune reports `KEPT ... tracked changes`, say so in the closing comment on the issue (those files are saved nowhere else).
 
 (Use the project's own label names: the "Labels" list under "This project" maps the Factory's names to them.) Update the state file (in flight to recently done, next) and append a short history entry if something was learned. Commit straight to the default branch.
