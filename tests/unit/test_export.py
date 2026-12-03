@@ -1,11 +1,16 @@
+import fnmatch
+import itertools
 import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
+import yaml
 
 from factory_tools import export
+from factory_tools.ci.exam_integrity import _is_exam
 
 
 def make_plugin(root: Path) -> Path:
@@ -77,7 +82,7 @@ def test_edit_rights_follow_tools_and_disallowed_tools() -> None:
 
 
 def test_exam_rules_come_from_the_target_profile(tmp_path: Path) -> None:
-    defaults = (export.DEFAULT_EXAM, export.DEFAULT_UNIT, export.DEFAULT_HOOKS)
+    defaults = (export.DEFAULT_EXAM, export.DEFAULT_UNIT, (), export.DEFAULT_HOOKS)
     assert export._exam_rules(None) == defaults
     assert export._exam_rules(tmp_path) == defaults
     (tmp_path / ".factory").mkdir()
@@ -85,7 +90,8 @@ def test_exam_rules_come_from_the_target_profile(tmp_path: Path) -> None:
     profile.write_text("methodology: x\n", encoding="utf-8")
     assert export._exam_rules(tmp_path) == defaults
     profile.write_text("exam: [a/**, 'x?.py']\n", encoding="utf-8")
-    exam, unit, hooks = export._exam_rules(tmp_path)
+    first, unit, exam, hooks = export._exam_rules(tmp_path)
+    assert first == ()
     assert exam[:2] == ("a/**", "x?.py")
     assert {"conftest.py", "*/pytest.ini", "tox.ini"} <= set(exam)
     assert unit == ()
@@ -95,7 +101,7 @@ def test_exam_rules_come_from_the_target_profile(tmp_path: Path) -> None:
 def test_profile_globs_are_normalised_like_the_judge(tmp_path: Path) -> None:
     (tmp_path / ".factory").mkdir()
     (tmp_path / ".factory" / "factory.yaml").write_text("exam: [specs/, ./x/*]\n", encoding="utf-8")
-    assert export._exam_rules(tmp_path)[0][:2] == ("specs/**", "x/*")
+    assert export._exam_rules(tmp_path)[2][:2] == ("specs/**", "x/*")
 
 
 def test_profile_that_is_not_a_mapping_is_refused(tmp_path: Path) -> None:
@@ -360,3 +366,104 @@ def test_siblings_refused_when_a_link_in_the_parent_points_at_a_folder_of_homes(
         if made.returncode != 0:
             pytest.skip("cannot create a link here")
     assert export._reaches_home(up) is True
+
+
+CHAIN = ("[!u]*", "u[!n]*", "un[!i]*", "uni[!t]*", "unit[!/]*")
+LF_EXAM = [
+    "labs/**/tests/acceptance/**",
+    "labs/**/conftest.py",
+    "labs/**/pytest.ini",
+    "labs/**/tox.ini",
+    "labs/**/setup.cfg",
+    *(f"labs/*/tests/{c}" for c in CHAIN),
+]
+
+
+def _rules(tmp_path: Path, exam: list[str]) -> Any:
+    (tmp_path / ".factory").mkdir(exist_ok=True)
+    (tmp_path / ".factory" / "factory.yaml").write_text(
+        yaml.safe_dump({"exam": exam}), encoding="utf-8"
+    )
+    return export._exam_rules(tmp_path)
+
+
+def _edit(role: str, rules: Any) -> dict[str, Any]:
+    first, unit, after, hooks = rules
+    return export._role_permission(role, {"tools": "Edit"}, first, unit, hooks, after)["edit"]
+
+
+def _last(edit: dict[str, Any], path: str) -> str:
+    verdict = "allow"
+    for glob, value in edit.items():
+        if fnmatch.fnmatchcase(path, glob):
+            verdict = value
+    return verdict
+
+
+def test_chain_in_a_folder_with_a_wildcard_name_is_refused(tmp_path: Path) -> None:
+    exam = [f"labs/*/test*/{c}" for c in CHAIN]
+    with pytest.raises(ValueError, match=r"wildcard name: labs/\*/test\*/unit\[!/\]\*"):
+        _rules(tmp_path, exam)
+
+
+@pytest.mark.parametrize(
+    "extra, message",
+    [
+        (["labs/*/tests/*"], r"equal to one .*: labs/\*/tests/\*"),
+        (["labs/*/tests/unit/*"], r"equal to one .*: labs/\*/tests/unit/\*"),
+        (["labs/*/tests/*/tests/*"], r"equal to one .*: labs/\*/tests/\*/tests/\*"),
+        (["labs/*/tests/tests/*"], r"equal to one .*: labs/\*/tests/tests/\*"),
+        ([f"labs/*/tests/unit/{c}" for c in CHAIN], r"lies inside the folder of"),
+        ([f"labs/*/tests/tests/{c}" for c in CHAIN], r"lies inside the folder of"),
+    ],
+)
+def test_overlapping_chains_and_duplicate_globs_are_refused(
+    tmp_path: Path, extra: list[str], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        _rules(tmp_path, LF_EXAM + extra)
+
+
+def test_a_repeated_deny_never_stays_before_the_unit_allow() -> None:
+    edit = _edit("implementer", (("t/*",), ("t/u/*",), ("t/*", "t/x/*"), ("t/*",)))
+    assert list(edit.items()) == [("t/u/*", "allow"), ("t/x/*", "deny"), ("t/*", "deny")]
+
+
+def test_exam_writer_reaches_exam_paths_below_the_unit_folder(tmp_path: Path) -> None:
+    writer = _edit("exam-writer", _rules(tmp_path, LF_EXAM))
+    for path in (
+        "labs/manager/tests/unit/conftest.py",
+        "labs/manager/tests/acceptance/fixtures/tests/unit/helper.py",
+    ):
+        assert _last(writer, path) == "allow"
+    assert _last(writer, "labs/manager/tests/unit/test_x.py") == "deny"
+
+
+def test_implementer_rules_for_a_chain_profile_are_the_documented_ones(tmp_path: Path) -> None:
+    impl = list(_edit("implementer", _rules(tmp_path, LF_EXAM)).items())
+    head = [
+        ("labs/*/tests/*", "deny"),
+        ("labs/*/tests/unit/*", "allow"),
+        ("labs/*/tests/*/tests/*", "deny"),
+        ("labs/*/tests/tests/*", "deny"),
+        ("labs/**/tests/acceptance/**", "deny"),
+        ("labs/**/conftest.py", "deny"),
+    ]
+    assert impl[:6] == head
+    assert all(v == "deny" for _, v in impl[6:])
+
+
+def test_sweep_exam_paths_are_denied_to_the_implementer_and_open_to_the_writer(
+    tmp_path: Path,
+) -> None:
+    rules = _rules(tmp_path, LF_EXAM)
+    impl, writer = _edit("implementer", rules), _edit("exam-writer", rules)
+    words = ("labs", "manager", "tests", "acceptance", "unit", "units", "x", "conftest.py")
+    bad = []
+    for depth in range(1, 6):
+        for tail in itertools.product(words, repeat=depth):
+            path = "labs/" + "/".join(tail)
+            if _is_exam(path, LF_EXAM):
+                if _last(impl, path) != "deny" or _last(writer, path) != "allow":
+                    bad.append(path)
+    assert bad == []
