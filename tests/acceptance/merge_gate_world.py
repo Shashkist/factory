@@ -265,6 +265,10 @@ class Gate:
         # (lower-case name, "*" = every repository) and per ref: text, or a dict the fake gh
         # serves specially (see fake_gh_merge_gate). Nothing served is a 404 = no profile.
         self.profiles: dict[str, dict[str, Any]] = {}
+        # #191: the number of commits the pull request really has, as `api repos/<o>/<r>/pulls/9`
+        # tells it (None: as many as `pr view` lists), and an error text that makes that read fail.
+        self.commit_count: int | None = None
+        self.pulls_error: str | None = None
 
     def serve_profile(self, text: Any, ref: str | None = None, repo: str = "*") -> None:
         """Serve `.factory/factory.yaml` at `ref` (default: the PR's base branch) of `repo`."""
@@ -361,6 +365,10 @@ class Gate:
         repo["ci_runs"] = self.served_ci_runs(pr)
         if self.ci_runs_error:
             repo["ci_runs_error"] = self.ci_runs_error
+        if self.commit_count is not None:
+            repo["pulls"] = {"9": {"commits": self.commit_count}}
+        if self.pulls_error:
+            repo["pulls_error"] = self.pulls_error
         repos = {HERE: repo, OTHER: repo}
         repos.setdefault(self.wf_repo, repo)
         keys = {self.pr_repo.lower(), HERE.lower(), OTHER.lower()}

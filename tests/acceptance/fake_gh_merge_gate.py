@@ -47,6 +47,11 @@ Run as: python fake_gh_merge_gate.py <gh args>, with FAKE_GH_STATE pointing at a
   {"total_count", "workflow_runs": [...]} with the same runs as GitHub names them (`id`,
   `head_sha`, `head_branch`, `name`, `status`, `conclusion`, `event`). A repository entry
   `ci_runs_error` (text) makes both fail with that text. Without `ci_runs` they answer 404.
+* `api repos/<o>/<r>/pulls/<n>` returns {"number": n, "commits": <count>} (#191): the number of
+  commits the pull request really has, from the repository entry `pulls` (`{"9": {"commits":
+  105}}`; without it, the number of commits `pr view` lists). Unlike `pr view --json commits`,
+  which the real gh caps at 100, the count is not capped. The whole object is printed whatever
+  --jq says. A repository entry `pulls_error` (text) makes the call fail with that text.
 * `api` accepts `--paginate` and returns the whole list in one object (the gate may use it).
 * `issue view <n> --json comments` returns {"comments": [...]} (empty for an unknown issue).
 * Anything that writes (pr merge, comment, review, edit, close, api -X ...) is recorded in
@@ -149,12 +154,22 @@ elif group == "api":
     target = "/".join(parts[1:3])
     kind = parts[3] if len(parts) > 3 else ""
     state = lookup(target)
-    if kind not in ("commits", "actions", "contents", "compare"):
+    if kind not in ("commits", "actions", "contents", "compare", "pulls"):
         fail("unsupported api call: " + " ".join(args))
     # Only the workflows repository (compare) may differ from the pull request's repository.
     if kind != "compare" and s.get("resolved") and target.lower() != s["resolved"].lower():
         fail("api read " + target + " but the pull request is in " + s["resolved"])
-    if kind == "commits":
+    if kind == "pulls":
+        if "pulls_error" in state:
+            fail(state["pulls_error"])
+        number = parts[4] if len(parts) == 5 else ""
+        listed = state["prs"].get(number)
+        if listed is None:
+            fail("404 no pull request " + number)
+        count = state.get("pulls", {}).get(number, {}).get("commits", len(listed["commits"]))
+        save()
+        print(json.dumps({"number": int(number), "commits": count}))
+    elif kind == "commits":
         oid = path.rsplit("/commits/", 1)[1].split("?")[0]
         if oid not in state["commits"]:
             fail("no commit " + oid)
