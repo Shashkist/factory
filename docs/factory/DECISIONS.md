@@ -1496,3 +1496,16 @@ in force · factory · 2026-12-04 · revertible
 **Why.** Evidence before assertions: a guard for Windows paths is only proven where Windows paths exist; one job of a few minutes per PR is cheaper than a regression found by a client's runner. An exam must be harmless when the code is wrong (D4(g)).
 **Alternatives.** Record that the Windows half is checked on the laptop runner only (no evidence in CI, depends on someone running it); run the whole acceptance exam on Windows too (doubles the 15-minute exam for little extra coverage).
 **Revert.** Remove the job from `ci.yml` and this entry; the #220 exam's ci.yml cases go with it.
+
+## D109 · #191: claims and gate parity with Learning_factory's retired scripts
+in force · factory · 2026-12-03 · revertible
+
+**Context.** #191 lists four behaviours Learning_factory's retired `issue_lock.py` and `merge_gate.py` had and `factory-tools` lacks (stale claims on parked or reviewed issues, the newest run of a check, PRs over 100 commits, unpark). The issue names no command shape and no profile keys. The exam (f4c6be4, corrected in 8f91723) pins them.
+**Decision.**
+- Profile `labels` keys are the Factory's own hyphenated names (`in-progress`, `in-review`, `needs-owner`, `blocked`, `ready`), as `docs/profile.md` and both profiles already use; defaults are the `status:*` names. `stale` and `status` read claims on issues labelled in-progress, in-review, needs-owner or blocked (by those names) and take `--profile PATH`, default `.factory/factory.yaml` in the working directory, as `pick`.
+- Gate, newest run: checks are grouped by (`workflowName`, `name`), commit statuses by `context`; only the run with the greatest `startedAt` (else `completedAt`) is judged. Equal, missing or half-missing timestamps hold (fail closed).
+- Gate, commit count: the count comes from `gh api repos/<o>/<r>/pulls/<n>` field `commits`; when it exceeds the listed commits, or cannot be read, the gate prints one `HOLD:` line naming the count.
+- `factory-tools unpark <n> --session <s> [--repo <r>] [--profile PATH] [--force]`: releases every live claim first (the release comment and stdout name the branch: `un-parked; continue branch <branch>`, or `(no branch recorded)`), then relabels needs-owner/blocked to ready, removing both parked labels and leaving other labels alone. Not parked: exit 1, `not parked`, nothing written. Another session's fresh claim: exit 1 naming the holder, nothing written, unless `--force`. No live claim: relabel only, a line with `no claim`. After an unpark the named branch is reserved: `claim` on another branch is refused (non-zero, branch named) unless `--steal --reason`; an ordinary `release` reserves nothing.
+**Why.** Keeps every refusal fail-closed like the rest of the gate (D36, LF D216), uses the label names the profile already documents, and ports LF's tested behaviour rather than inventing new semantics.
+**Alternatives.** Underscore label keys (would silently miss every existing profile); judging every run of a check (costs a re-run per flake, the status quo); trusting the 100-commit listing (merges unread commits).
+**Revert.** Revert the #191 commits; `stale` goes back to in-progress claims only.
