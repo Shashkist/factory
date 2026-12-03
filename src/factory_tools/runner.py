@@ -251,10 +251,31 @@ def default_lock() -> Path:
     return state_dir() / "runner.lock"
 
 
+def echo(text: str, end: str = "\n") -> None:
+    """Print without ever raising on a character the console cannot encode (it becomes `?`)."""
+    out = sys.stdout
+    data = text + end
+    try:
+        buf = getattr(out, "buffer", None)
+        if buf is not None:
+            out.flush()
+            buf.write(data.encode(getattr(out, "encoding", None) or "utf-8", "replace"))
+            buf.flush()
+        else:
+            out.write(data)
+            out.flush()
+    except (UnicodeError, LookupError):
+        try:
+            out.write(data.encode("ascii", "replace").decode("ascii"))
+        except (OSError, ValueError, UnicodeError):
+            pass
+    except (OSError, ValueError):
+        pass  # a closed or broken console must not fail a pass
+
+
 def say(log: Path, text: str, stamp: bool = True) -> None:
-    """Print a line and append it to the log (a scheduler discards what is printed). A log above
-    LOG_CAP becomes `<log>.1` (one older generation); a new log is private (0600)."""
-    print(text)
+    """Append a line to the log first (UTF-8; a scheduler discards what is printed), then print
+    it. A log above LOG_CAP becomes `<log>.1` (one older generation); a new log is 0600."""
     # Rotation is not under the runner lock (a line is written after the lock is released), so
     # two writers can rotate at once: at worst one line lands in `.1` or one older generation is
     # replaced early. os.replace is atomic, so no line is torn.
@@ -272,6 +293,7 @@ def say(log: Path, text: str, stamp: bool = True) -> None:
             f.write("\n")
     except OSError:
         pass
+    echo(text)
 
 
 # --- is there work? ---
@@ -683,7 +705,7 @@ def removal(os_name: str) -> tuple[list[list[str]], list[Path]]:
 
 def say_commands(cmds: list[list[str]]) -> None:
     for c in cmds:
-        print("# run: " + subprocess.list2cmdline(c))
+        echo("# run: " + subprocess.list2cmdline(c))
 
 
 def is_root() -> bool:
@@ -716,36 +738,36 @@ def merge_crontab(current: str, line: str) -> str:
 
 def install_cron(a: argparse.Namespace, max_minutes: float | None) -> int:
     if a.every >= 60:
-        print("refusing: cron can run every 1 to 59 minutes only (use systemd for longer)")
+        echo("refusing: cron can run every 1 to 59 minutes only (use systemd for longer)")
         return 1
     cmd = command(Path(a.repo_dir).resolve(), "opencode", max_minutes)
     bad = line_break_in(cmd)
     if bad:
-        print(bad)
+        echo(bad)
         return 1
     line = cron_line(a.every, cmd)
     if a.dry_run:
-        print("# cron line (crontab)")
-        print(line)
+        echo("# cron line (crontab)")
+        echo(line)
         return 0
     try:
         listed = subprocess.run(["crontab", "-l"], capture_output=True, text=True, check=False)
         current = listed.stdout
         if listed.returncode != 0:
             if "no crontab" not in (listed.stderr or "").lower():
-                print("failed: crontab -l (the crontab was not changed)")
+                echo("failed: crontab -l (the crontab was not changed)")
                 return 1
             current = ""  # no crontab yet is fine
         written = subprocess.run(
             ["crontab", "-"], input=merge_crontab(current, line), text=True, check=False
         )
     except OSError:
-        print("failed: cron is not available (no crontab command)")
+        echo("failed: cron is not available (no crontab command)")
         return 1
     if written.returncode != 0:
-        print("failed: crontab -")
+        echo("failed: crontab -")
         return 1
-    print("installed")
+    echo("installed")
     return 0
 
 
@@ -760,7 +782,7 @@ def linger_note() -> None:
             capture_output=True, text=True, check=False,
         )
         if done.returncode == 0 and "Linger=no" in done.stdout:
-            print(
+            echo(
                 "note: the timer only runs while you are logged in; "
                 f"run `loginctl enable-linger {who}` to keep it running"
             )
@@ -773,23 +795,23 @@ def install(a: argparse.Namespace) -> int:
     max_minutes = getattr(a, "max_minutes", None)
     if agent == "opencode":
         if a.os != "linux":
-            print("the OpenCode runner is installed on linux only (use --os linux)")
+            echo("the OpenCode runner is installed on linux only (use --os linux)")
             return 1
         if is_root():
-            print("refusing to install as root: run this as a normal user")
+            echo("refusing to install as root: run this as a normal user")
             return 1
         if not systemd_user_works():
             return install_cron(a, max_minutes)
     try:
         cmds, files = entry(a.os, a.every, Path(a.repo_dir).resolve(), agent, max_minutes)
     except ValueError as err:
-        print(err)
+        echo(str(err))
         return 1
     if a.dry_run:
         say_commands(cmds)
         for path, text in files.items():
-            print(f"# file: {path}")
-            print(text, end="" if text.endswith("\n") else "\n")
+            echo(f"# file: {path}")
+            echo(text, end="" if text.endswith("\n") else "\n")
         return 0
     # launchd neither creates the folder of StandardOutPath nor starts a job without it.
     state_dir().mkdir(parents=True, exist_ok=True)
@@ -799,9 +821,9 @@ def install(a: argparse.Namespace) -> int:
     for c in cmds:
         unload = c[1:2] == ["bootout"]  # fails when it is not loaded: quiet, and no error
         if subprocess.run(c, check=False, capture_output=unload).returncode != 0 and not unload:
-            print("failed: " + subprocess.list2cmdline(c))
+            echo("failed: " + subprocess.list2cmdline(c))
             return 1
-    print("installed")
+    echo("installed")
     if agent == "opencode":
         linger_note()
     return 0
@@ -813,7 +835,7 @@ def uninstall(a: argparse.Namespace) -> int:
     if a.dry_run:
         say_commands(cmds)
         for path in files:
-            print(f"# remove: {path}")
+            echo(f"# remove: {path}")
         say_commands(after)
         return 0
     for c in cmds:
@@ -822,7 +844,7 @@ def uninstall(a: argparse.Namespace) -> int:
         path.unlink(missing_ok=True)
     for c in after:
         subprocess.run(c, capture_output=True, check=False)
-    print("removed")
+    echo("removed")
     return 0
 
 
@@ -834,10 +856,10 @@ def status(a: argparse.Namespace) -> int:
         found = agent_path().exists()
     else:
         found = (unit_directory() / f"{UNIT}.timer").exists()
-    print("installed" if found else "not installed")
+    echo("installed" if found else "not installed")
     holder = lock_holder(default_lock())
     if holder is not None and pid_alive(holder):
-        print(f"pass running (pid {holder})")
+        echo(f"pass running (pid {holder})")
     return 0
 
 
