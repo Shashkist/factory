@@ -1254,3 +1254,13 @@ Decides: #302 round 3
 **Why.** The rules the review named are now met by code and prose at a small, local diff; a third full exam round trip for two shapes would re-sequence the PR a second time (L11).
 **Alternatives.** Re-sequence again with exam cases for B1 and B2 first (another full review round). Merge as is and split B1 and B2 (leaves a cap bypass and two silent widenings on main).
 **Revert.** Revert the fix commit; B1 and B2 return as open findings for a new issue.
+
+### D101 amendment 1 · 2026-12-03 · #302 round 4
+
+Decides: #302 round 4
+
+**Context.** Review round 3 at 970ab59 found B2 fixed and B1 not: (1) every reviewer finding became a capped candidate, so on a public repository a vulnerability it reports would become a public `from:retro` issue (spec section 20 Privacy); (2) the skill placed the reviewer as step 5, after the agent had run, with a `<start>` base no tool prints.
+**Decision.** One prose commit (b40897d), no code change: the skill runs `retro collect` itself, takes the period start from `retro-facts.json`, and dispatches the reviewer first, with the base named as a command (`git rev-list -1 --first-parent --before=<date>T00:00:00Z HEAD`, the base `retro security` resolves for a date; empty tree when none) and told to try to refute. Each finding carries a kind (`vulnerability`, `data-exposure`, `hygiene`); the single retro dispatch then routes them as the command routes its lines: on a public repository vulnerability, data exposure or an unknown kind goes only to the advisory route, only hygiene becomes a capped candidate; on a private one all become candidates. Round 3 N5 (refute) is in the fix; N2-N4 go to #304. A fresh reviewer verifies, re-running the round 3 blocking items and the round 1 and 2 samples, and the manager posts `Review round 4: ...`. No third re-sequence (L11).
+**Why.** The fix is prose only and the exam's R5 phrases still hold; another exam round trip for prose would re-sequence a third time.
+**Alternatives.** Drop the reviewer step from this issue and split it into a new issue (leaves the issue's reviewer criterion unmet). A `retro security --print-base` flag (code and exam change for a value git already gives).
+**Revert.** Revert b40897d; round 3 B1 returns as an open finding for a new issue.
