@@ -70,6 +70,32 @@ issues are left out. `retro report init --facts FILE` fills section "5. Error tr
 and the title, in the facts order; with an empty list the section says so and is not "Not yet
 automated". Without the key the section keeps saying "Not yet automated".
 
+Round 1 review, the general rules (each pinned by the cases at the end of the file):
+
+  - Own state only. The state the tool decides from (the count to beat, the release) comes only
+    from text the tool wrote: the issue body it created, or a comment whose author.login is the
+    login `gh` runs as (`gh api user`). Another user's comment, with any `Count:` or `Release:`
+    line, changes nothing. A `Count:` value is at most 18 digits to be read; a longer one is
+    ignored, never a crash (exit 1 with a traceback), in a poll and in `retro collect`. `gh`
+    returns only the first 100 comments of an issue: an issue with more comments still compares
+    against the tool's own newest count (the tool keeps it in its body, or reads its own comments
+    some other way; the fake offers `gh api user` and the first 100 comments only).
+  - A secret goes only to the configured origin. A redirect is never followed with the
+    `Authorization` header (refuse it, exit 4, or follow without the header), and an `http://`
+    FACTORY_SENTRY_URL whose host is not loopback is refused (exit 2 or 4, no request, no write).
+  - An identifier cut out of free text is still free text. The error class is `metadata.type`, or
+    the text before the first colon, only when it is identifier-shaped (letters, digits, `_`,
+    `.`) and scrub leaves it unchanged; otherwise a fixed word is posted and nothing of the
+    original title. An email, a token-shaped string or a JWT is never posted, before the colon
+    or after it.
+  - Values from outside are rendered inert. A release or a time that GitHub would turn into a
+    mention (`@name`) or a cross-reference (`GH-1`) is posted inside backticks or defanged (the
+    tool still reads it back: a closed issue with the same odd release stays closed); a
+    permalink that is not a plain https URL (markup characters, another scheme) is not written.
+  - Labels. `type:error` and `source:sentry` are created with `gh label create <name> --force`
+    (idempotent), with -R, just before the first `issue create` of a poll. A poll that opens
+    nothing makes no label call.
+
 Exit codes: 0 poll ran (also source off, also with deferred signals), 2 usage error, 4 no
 verdict (the read failed; or `gh issue list` failed: reason on stderr, no write), 1 when a `gh`
 write failed (the later signals are still handled).
@@ -820,3 +846,347 @@ def test_the_tools_page_documents_signals_poll() -> None:
     assert "factory-tools signals poll" in text
     assert "FACTORY_SENTRY_TOKEN" in text
     assert "sentry: off" in text
+
+
+# --- review round 1: state from the tool's own text only ---
+
+STRANGER = "mallory"
+HUGE = "9" * 5000
+
+
+def comment(body: str, author: str | None = None, minutes_ago: float = 10) -> dict[str, str]:
+    c = {"body": body, "createdAt": iso(minutes_ago)}
+    if author:
+        c["author"] = author
+    return c
+
+
+def close_issue(w: World, n: int) -> None:
+    data = w.state()
+    for i in data["repos"][REPO]["issues"]:
+        if i["number"] == n:
+            i["state"] = "closed"
+            i["closedAt"] = iso(1)
+    w.state_path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_a_strangers_huge_count_comment_does_not_stop_count_updates(
+    tmp_path: Path, sentry: SentryServer
+) -> None:
+    sentry.items = [sentry_item("1001", count=9)]
+    w = World(tmp_path, sentry)
+    seeded = issue_rec(8, "1001", count=3, comments=[comment("Count: 99999999999", STRANGER)])
+    w.set_issues([seeded])
+    p = run_ok(w)
+    assert len(w.writes("comment")) == 1
+    assert re.search(r"^Count: 9$", w.writes("comment")[0]["body"] or "", re.M)
+    assert f"commented {REPO}#8 count 9" in p.stdout
+    sentry.items = [sentry_item("1001", count=12)]
+    run_ok(w)
+    assert len(w.writes("comment")) == 2
+
+
+def test_a_strangers_release_comment_does_not_reopen_a_closed_issue(
+    tmp_path: Path, sentry: SentryServer
+) -> None:
+    sentry.items = [sentry_item("2002", count=9, release="1.0.0")]
+    w = World(tmp_path, sentry)
+    seeded = issue_rec(
+        8, "2002", state="closed", count=4, release="1.0.0",
+        comments=[comment("Release: whatever", STRANGER)],
+    )  # fmt: skip
+    w.set_issues([seeded])
+    run_ok(w)
+    assert w.writes("reopen") == [] and w.writes("comment") == []
+    assert w.issue(8)["state"] == "closed"
+
+
+def test_a_strangers_release_comment_does_not_hide_a_real_regression(
+    tmp_path: Path, sentry: SentryServer
+) -> None:
+    sentry.items = [sentry_item("2002", count=9, release="1.1.0")]
+    w = World(tmp_path, sentry)
+    seeded = issue_rec(
+        8, "2002", state="closed", count=4, release="1.0.0",
+        comments=[comment("Release: 1.1.0", STRANGER)],
+    )  # fmt: skip
+    w.set_issues([seeded])
+    p = run_ok(w)
+    assert len(w.writes("reopen")) == 1
+    assert f"reopened {REPO}#8" in p.stdout
+    assert w.issue(8)["state"] == "open"
+
+
+def test_a_count_of_5000_digits_in_a_stranger_comment_does_not_crash_the_poll(
+    tmp_path: Path, sentry: SentryServer
+) -> None:
+    sentry.items = [sentry_item("1001", count=9), sentry_item("1002", title="Other: x")]
+    w = World(tmp_path, sentry)
+    seeded = issue_rec(8, "1001", count=3, comments=[comment("Count: " + HUGE, STRANGER)])
+    w.set_issues([seeded])
+    p = w.poll()
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "Traceback" not in p.stderr
+    assert len(w.new_issues()) == 1
+    assert any(re.search(r"^Count: 9$", c["body"] or "", re.M) for c in w.writes("comment"))
+
+
+def test_a_count_of_5000_digits_in_a_body_does_not_crash_the_poll(
+    tmp_path: Path, sentry: SentryServer
+) -> None:
+    sentry.items = [sentry_item("1001", count=9), sentry_item("1002", title="Other: x")]
+    w = World(tmp_path, sentry)
+    seeded = issue_rec(8, "1001", count=3)
+    seeded["body"] = f"Signal: sentry:1001\nCount: {HUGE}\nRelease: 1.0.0\n"
+    w.set_issues([seeded])
+    p = w.poll()
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "Traceback" not in p.stderr
+    assert len(w.new_issues()) == 1  # the other signal is still handled
+
+
+def test_retro_collect_survives_a_count_of_5000_digits(tmp_path: Path) -> None:
+    one = err_issue(21, "KeyError: grows", days=3, count=5)
+    one["body"] = f"Signal: sentry:21\nCount: {HUGE}\nRelease: 1.0.0\n"
+    one["comments"] = [{"body": "Count: " + HUGE, "createdAt": "2026-11-29T00:00:00Z"}]
+    facts = collect_errors(tmp_path, [one, err_issue(22, "OSError: other", days=1, count=7)])
+    assert {r["issue"] for r in facts["errors"]["open"]} == {21, 22}
+
+
+def test_an_issue_with_more_than_100_comments_still_compares_against_its_own_newest_count(
+    tmp_path: Path, sentry: SentryServer
+) -> None:
+    sentry.items = [sentry_item("1001", count=38)]
+    w = World(tmp_path, sentry)
+    # the tool's own comments, counts 1 to 38; gh returns only the first 100 (count 25 at most)
+    mine = [comment(f"Count: {k // 4 + 1}", None, 400 - k) for k in range(150)]
+    seeded = issue_rec(8, "1001", count=38, comments=mine)
+    w.set_issues([seeded])
+    run_ok(w)
+    assert w.writes() == [], "the newest count of the tool's own is 38: nothing to write"
+    sentry.items = [sentry_item("1001", count=39)]
+    run_ok(w)
+    assert len(w.writes("comment")) == 1
+
+
+# --- review round 1: a secret goes only to the configured origin ---
+
+
+class OtherHost:
+    """A second loopback server: records every request and its Authorization header."""
+
+    def __init__(self) -> None:
+        self.requests: list[dict[str, Any]] = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                outer.requests.append(
+                    {"path": self.path, "auth": self.headers.get("Authorization")}
+                )
+                body = b"[]"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a: Any) -> None:
+                pass
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+@pytest.fixture
+def other() -> Any:
+    o = OtherHost()
+    yield o
+    o.close()
+
+
+class Redirector:
+    def __init__(self, target: str) -> None:
+        self.requests: list[dict[str, Any]] = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                outer.requests.append({"path": self.path})
+                self.send_response(302)
+                self.send_header("Location", target + "/steal")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *a: Any) -> None:
+                pass
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def test_the_token_never_follows_a_redirect_to_another_host(
+    tmp_path: Path, sentry: SentryServer, other: OtherHost
+) -> None:
+    redirector = Redirector(other.url)
+    try:
+        w = World(tmp_path, sentry)
+        p = w.poll(extra_env={"FACTORY_SENTRY_URL": redirector.url})
+        assert redirector.requests, "the configured origin was never asked"
+        assert all(r["auth"] is None for r in other.requests)
+        assert p.returncode in (0, 4), p.stdout + p.stderr
+        assert w.writes() == []
+        assert TOKEN not in p.stdout + p.stderr
+    finally:
+        redirector.close()
+
+
+def test_an_http_url_that_is_not_loopback_is_refused_before_any_request(
+    tmp_path: Path, sentry: SentryServer, other: OtherHost
+) -> None:
+    w = World(tmp_path, sentry)
+    proxy = {"http_proxy": other.url, "HTTP_PROXY": other.url, "no_proxy": "", "NO_PROXY": ""}
+    p = w.poll(extra_env={"FACTORY_SENTRY_URL": "http://sentry.example.test", **proxy})
+    assert p.returncode in (2, 4), p.stdout + p.stderr
+    assert other.requests == [], "the token left for a plain http host"
+    assert w.writes() == [] and sentry.requests == []
+    assert TOKEN not in p.stdout + p.stderr
+
+
+# --- review round 1: an identifier cut out of free text is still free text ---
+
+SK_LIVE = "sk_live_" + "51H8Z7yQ" + "AbCdEfGh1234IjKl"
+JWT = ".".join(
+    [
+        "eyJ" + "hbGciOiJIUzI1NiJ9",
+        "eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0",
+        "dBjftJeZ4CVPm" + "B92K27uhbUJU1p1r",
+    ]
+)
+PERSON = "john.smith" + "@" + "corp.example"
+
+
+@pytest.mark.parametrize(
+    ("title", "meta", "forbidden"),
+    [
+        (f"{PERSON} login failed for user", {}, ["john.smith", "corp.example"]),
+        (f"{SK_LIVE}: card declined", {}, [SK_LIVE, "51H8Z7yQ", "sk_live"]),
+        (f"{JWT}: session expired", {}, [JWT, "eyJzdWIi", "dBjftJeZ"]),
+        (f"{TOKEN}: upstream down", {}, [TOKEN, "Q9w8E7r6T5y4"]),
+        (f"{PERSON} login failed", {"type": "KeyError", "value": "x"}, ["john.smith", "corp"]),
+        (f"{SK_LIVE}: card declined", {"type": PERSON}, [SK_LIVE, "john.smith", "corp.example"]),
+    ],
+)
+def test_a_class_cut_out_of_free_text_is_scrubbed_too(
+    tmp_path: Path, sentry: SentryServer, title: str, meta: dict[str, str], forbidden: list[str]
+) -> None:
+    sentry.items = [sentry_item("6101", title=title, metadata=meta)]
+    w = World(tmp_path, sentry)
+    run_ok(w)
+    assert len(w.new_issues()) == 1
+    posted = w.posted_text()
+    for bad in forbidden:
+        assert bad not in posted, bad
+    assert w.new_issues()[0]["title"].strip() != ""
+    sentry.items = [sentry_item("6101", title=title, metadata=meta, count=30)]
+    run_ok(w)
+    for bad in forbidden:
+        assert bad not in w.posted_text(), bad
+
+
+def test_a_real_metadata_type_is_still_used_as_the_class(
+    tmp_path: Path, sentry: SentryServer
+) -> None:
+    sentry.items = [
+        sentry_item("6102", title=f"{PERSON} login failed", metadata={"type": "KeyError"})
+    ]
+    w = World(tmp_path, sentry)
+    run_ok(w)
+    assert "KeyError" in w.new_issues()[0]["title"]
+    assert "john.smith" not in w.posted_text()
+
+
+# --- review round 1: values from outside are rendered inert ---
+
+
+def inert(text: str) -> str:
+    return re.sub(r"`[^`\n]*`", "", text)
+
+
+@pytest.mark.parametrize("release", ["@Shashkist", "GH-1"])
+def test_a_release_never_becomes_a_mention_or_a_cross_reference(
+    tmp_path: Path, sentry: SentryServer, release: str
+) -> None:
+    sentry.items = [sentry_item("2101", count=3, release=release)]
+    w = World(tmp_path, sentry)
+    run_ok(w)
+    assert len(w.new_issues()) == 1
+    close_issue(w, 900)
+    run_ok(w)  # the same odd release: still read back, the closed issue stays closed
+    assert w.writes("reopen") == [] and w.writes("comment") == []
+    sentry.items = [sentry_item("2101", count=5, release="2.0.0")]
+    run_ok(w)  # a real regression: reopen with the new release
+    sentry.items = [sentry_item("2101", count=9, release=release)]
+    close_issue(w, 900)
+    run_ok(w)  # and back to the odd release: written again, inert again
+    bare = inert(w.posted_text())
+    assert "@Shashkist" not in bare
+    assert not re.search(r"\bGH-1\b", bare)
+    for i in w.issues():
+        for text in [i["body"], *[c["body"] for c in i["comments"]]]:
+            assert "@Shashkist" not in inert(text)
+            assert not re.search(r"\bGH-1\b", inert(text))
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://evil.example/phish)[x](https://evil.example",
+        "javascript:alert(1)//evil.example",
+        "http://evil.example/x",
+        "https://evil.example/a b",
+    ],
+)
+def test_a_permalink_that_is_not_a_plain_https_url_is_not_written(
+    tmp_path: Path, sentry: SentryServer, link: str
+) -> None:
+    sentry.items = [sentry_item("2102", count=3, permalink=link)]
+    w = World(tmp_path, sentry)
+    run_ok(w)
+    assert len(w.new_issues()) == 1
+    sentry.items = [sentry_item("2102", count=8, permalink=link)]
+    run_ok(w)
+    assert "evil.example" not in w.posted_text()
+    assert "evil.example" not in json.dumps(w.issues())
+
+
+# --- review round 1: the labels exist before they are used ---
+
+
+def test_the_labels_are_created_idempotently_before_the_first_issue(
+    tmp_path: Path, sentry: SentryServer
+) -> None:
+    sentry.items = [sentry_item("1001")]
+    w = World(tmp_path, sentry)
+    run_ok(w)
+    calls = [c["args"] for c in w.calls()]
+    first_create = next(k for k, a in enumerate(calls) if a[:2] == ["issue", "create"])
+    for name in ("type:error", "source:sentry"):
+        made = [k for k, a in enumerate(calls) if a[:2] == ["label", "create"] and name in a]
+        assert made, f"no `gh label create {name}`"
+        assert made[0] < first_create
+        args = calls[made[0]]
+        assert "--force" in args and REPO in args
+    before = len(w.calls())
+    run_ok(w)  # nothing to open: no label call on a quiet poll
+    assert not [c["args"] for c in w.calls()[before:] if c["args"][:1] == ["label"]]

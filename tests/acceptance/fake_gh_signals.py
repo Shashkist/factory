@@ -5,17 +5,26 @@ Run as: python fake_gh_signals.py <gh args>, FAKE_GH_STATE pointing at a JSON st
     {"calls": [], "next": 900, "repos": {"owner/name": {"issues": [
         {"number": 1, "title": "t", "state": "open", "labels": ["type:error"],
          "createdAt": "...Z", "closedAt": null, "body": "",
-         "comments": [{"body": "...", "createdAt": "...Z"}]}]}}}
+         "comments": [{"body": "...", "createdAt": "...Z", "author": "someone"}]}]}},
+     "viewer": "factory-bot"}
 
 Every call is recorded in `calls` as {"args": [...], "body": <text or null>}; `body` is the text
 of --body, or of --body-file (a path, or `-` for stdin), so the exam sees what would be posted.
+`viewer` is the login `gh` is authenticated as (default "factory-bot"). A comment the fake
+stores for a write (issue comment, issue reopen --comment) has that login as its author; a
+seeded comment without "author" has it too. `issue view`/`issue list` return at most the first 100
+comments of an issue, as `gh --json comments` does.
+
+  api user       prints {"login": viewer}; with --jq .login (or -q .login) prints the login alone.
+                 The only call allowed without -R.
+
 Supported calls, each with -R/--repo (a call without it fails):
 
   issue list     JSON array in state order. Honours --state (open default, closed, all), --label
                  (repeatable, every label must be on the issue) and --limit (default 30: a
                  limit below the number of matches truncates, as GitHub does). Ignores --json,
                  --jq and --search and prints every field of the record, with `labels` as
-                 [{"name": ...}] and `comments` as [{"body", "createdAt", "author"}].
+                 [{"name": ...}] and `comments` as [{"body", "createdAt", "author": {"login"}}].
   issue view N   the same record, one object.
   issue create   needs --title; takes --body/--body-file and --label (repeatable). Opens issue
                  number `next`, createdAt now. Prints the issue URL.
@@ -92,6 +101,14 @@ def main() -> None:
             json.dump(s, f)
         os.replace(tmp, STATE)
 
+    viewer = s.get("viewer", "factory-bot")
+    if args[:2] == ["api", "user"]:
+        save()
+        if values("--jq", "-q"):
+            print(viewer)
+        else:
+            print(json.dumps({"login": viewer}))
+        return
     scope = values("--repo", "-R")
     if not scope:
         save()
@@ -116,8 +133,12 @@ def main() -> None:
         out = dict(rec)
         out["labels"] = [{"name": n} for n in rec.get("labels", [])]
         out["comments"] = [
-            {"body": c["body"], "createdAt": c["createdAt"], "author": {"login": "someone"}}
-            for c in rec.get("comments", [])
+            {
+                "body": c["body"],
+                "createdAt": c["createdAt"],
+                "author": {"login": c.get("author", viewer)},
+            }
+            for c in rec.get("comments", [])[:100]
         ]
         return out
 
@@ -155,7 +176,7 @@ def main() -> None:
         print("https://github.com/" + scope[-1] + "/issues/" + str(n))
     elif cmd == ["issue", "comment"]:
         rec = find()
-        rec["comments"].append({"body": text or "", "createdAt": now()})
+        rec["comments"].append({"body": text or "", "createdAt": now(), "author": viewer})
         save()
     elif cmd == ["issue", "reopen"]:
         rec = find()
@@ -163,7 +184,7 @@ def main() -> None:
         rec["closedAt"] = None
         extra = values("--comment", "-c")
         if extra:
-            rec["comments"].append({"body": extra[-1], "createdAt": now()})
+            rec["comments"].append({"body": extra[-1], "createdAt": now(), "author": viewer})
         save()
     elif cmd == ["issue", "edit"]:
         rec = find()
