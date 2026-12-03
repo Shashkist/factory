@@ -77,7 +77,7 @@ def test_edit_rights_follow_tools_and_disallowed_tools() -> None:
 
 
 def test_exam_rules_come_from_the_target_profile(tmp_path: Path) -> None:
-    defaults = (export.DEFAULT_EXAM, export.DEFAULT_UNIT, export.DEFAULT_HOOKS)
+    defaults = (export.DEFAULT_EXAM, export.DEFAULT_UNIT, (), export.DEFAULT_HOOKS)
     assert export._exam_rules(None) == defaults
     assert export._exam_rules(tmp_path) == defaults
     (tmp_path / ".factory").mkdir()
@@ -85,7 +85,8 @@ def test_exam_rules_come_from_the_target_profile(tmp_path: Path) -> None:
     profile.write_text("methodology: x\n", encoding="utf-8")
     assert export._exam_rules(tmp_path) == defaults
     profile.write_text("exam: [a/**, 'x?.py']\n", encoding="utf-8")
-    exam, unit, hooks = export._exam_rules(tmp_path)
+    first, unit, exam, hooks = export._exam_rules(tmp_path)
+    assert first == ()
     assert exam[:2] == ("a/**", "x?.py")
     assert {"conftest.py", "*/pytest.ini", "tox.ini"} <= set(exam)
     assert unit == ()
@@ -95,7 +96,7 @@ def test_exam_rules_come_from_the_target_profile(tmp_path: Path) -> None:
 def test_profile_globs_are_normalised_like_the_judge(tmp_path: Path) -> None:
     (tmp_path / ".factory").mkdir()
     (tmp_path / ".factory" / "factory.yaml").write_text("exam: [specs/, ./x/*]\n", encoding="utf-8")
-    assert export._exam_rules(tmp_path)[0][:2] == ("specs/**", "x/*")
+    assert export._exam_rules(tmp_path)[2][:2] == ("specs/**", "x/*")
 
 
 def test_profile_that_is_not_a_mapping_is_refused(tmp_path: Path) -> None:

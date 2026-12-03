@@ -48,7 +48,8 @@ DEFAULT_HOOKS = (
     "usercustomize*",
     "*/usercustomize*",
 )
-Rules = tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]
+# (denied first, unit allow, denied after the unit allow, hook denies)
+Rules = tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]
 GENERATED_TREES = (".opencode/agents", ".opencode/skills", ".opencode/commands")
 # Every markdown file the export writes carries this text; a file without it is the client's.
 MARKER = "<!-- generated from plugin"
@@ -196,23 +197,42 @@ def chain_words(globs: tuple[str, ...]) -> dict[tuple[str, str], set[str]]:
     return found
 
 
-def _chains(globs: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """(exam globs, unit globs): each negated-prefix chain becomes ``dir/*`` and ``dir/word/*``.
+def _chains(globs: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """(first denies, unit globs, denies after the unit globs) for the exam globs.
 
-    OpenCode has no character classes; the later, more specific unit glob wins over the exam one.
-    Any other glob with a character class is refused.
+    Each negated-prefix chain becomes ``dir/*`` (first) and ``dir/word/*`` (unit). The unit glob
+    would reopen exam paths below it, so ``dir/*/<last>/*`` and ``dir/<last>/*`` (``<last>`` is the
+    last literal segment of ``dir``) and every other exam glob come after it: equivalent or
+    stricter than the profile. Any other glob with a character class, and a second chain in the
+    same folder (the profile denies both folders), is refused.
     """
     chains = chain_words(globs)
     used = set().union(*chains.values())
     for g in globs:
         if "[" in g and g not in used:
             raise ValueError(f"exam glob with a character class is not supported: {g}")
-    exam = [g for g in globs if g not in used] + [d + "*" for d, _ in chains]
-    return tuple(dict.fromkeys(exam)), tuple(f"{d}{w}/*" for d, w in chains)
+    folders: dict[str, str] = {}
+    for d, w in chains:
+        if d in folders:
+            raise ValueError(
+                f"two negated-prefix chains in {d}: {d}{folders[d]}[!/]* and {d}{w}[!/]*"
+            )
+        folders[d] = w
+    first = [d + "*" for d, _ in chains]
+    after = []
+    for d, _ in chains:
+        last = d.rstrip("/").rsplit("/", 1)[-1]
+        after += [f"{d}*/{last}/*", f"{d}{last}/*"]
+    after += [g for g in globs if g not in used]
+    return (
+        tuple(dict.fromkeys(first)),
+        tuple(f"{d}{w}/*" for d, w in chains),
+        tuple(dict.fromkeys(after)),
+    )
 
 
 def _exam_rules(target: Path | None) -> Rules:
-    """(exam, unit, hooks) globs: the ``exam`` key of ``target``'s profile, else the defaults.
+    """(first, unit, after, hooks) globs: the ``exam`` key of ``target``'s profile, else defaults.
 
     A negated-prefix chain of globs is translated (see ``_chains``); any other character class is
     refused: OpenCode's escaping would not keep it.
@@ -224,11 +244,11 @@ def _exam_rules(target: Path | None) -> Rules:
             raise ValueError(f"{path}: the profile top level is not a mapping")
         exam = (data or {}).get("exam")
         if isinstance(exam, list) and exam:
-            globs, unit = _chains(tuple(_norm_glob(str(g)) for g in exam))
+            first, unit, after = _chains(tuple(_norm_glob(str(g)) for g in exam))
             # as the judge: pytest config and the start hooks are exam whatever the profile says
             config = tuple(g for g in DEFAULT_EXAM if g.rsplit("/", 1)[-1] in PYTEST_CONFIG)
-            return tuple(dict.fromkeys(globs + config)), unit, DEFAULT_HOOKS
-    return DEFAULT_EXAM, DEFAULT_UNIT, DEFAULT_HOOKS
+            return first, unit, tuple(dict.fromkeys(after + config)), DEFAULT_HOOKS
+    return DEFAULT_EXAM, DEFAULT_UNIT, (), DEFAULT_HOOKS
 
 
 def _tools(value: Any) -> set[str]:
@@ -248,6 +268,7 @@ def _role_permission(
     exam: tuple[str, ...],
     unit: tuple[str, ...] = (),
     hooks: tuple[str, ...] = (),
+    after: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     bash = {p: "deny" for p in _qualified(PUSH_MAIN_DENY)}
     if not _can_edit(meta):
@@ -256,12 +277,13 @@ def _role_permission(
         edit = {
             **{g: "deny" for g in exam},
             **{g: "allow" for g in unit},
+            **{g: "deny" for g in after},
             **{g: "deny" for g in hooks},
         }
     elif role == "exam-writer":
         edit = {
             "*": "deny",
-            **{g: "allow" for g in exam},
+            **{g: "allow" for g in (*exam, *after)},
             **{g: "deny" for g in unit},
             **{g: "allow" for g in hooks},
         }
@@ -365,7 +387,7 @@ def build(plugin: Path, target: Path | None = None, siblings: bool = False) -> d
     """
     out: dict[str, str] = {}
     roles: list[str] = []
-    exam, unit, hooks = _exam_rules(target)
+    exam, unit, after, hooks = _exam_rules(target)
     parent = None
     if target and siblings:
         up = target.resolve().parent
@@ -380,7 +402,7 @@ def build(plugin: Path, target: Path | None = None, siblings: bool = False) -> d
         role = src.stem
         roles.append(role)
         agent = {"description": meta["description"], "mode": "subagent"}
-        agent["permission"] = _role_permission(role, meta, exam, unit, hooks)
+        agent["permission"] = _role_permission(role, meta, exam, unit, hooks, after)
         out[f".opencode/agents/{role}.md"] = _md(agent, f"agents/{src.name}", body)
     for src in sorted((plugin / "skills").glob("*/SKILL.md")):
         name = src.parent.name

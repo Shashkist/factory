@@ -11,7 +11,11 @@ def test_a_valid_chain_is_recognised() -> None:
 
 
 def test_a_chain_translates_to_a_deny_and_a_unit_glob() -> None:
-    assert _chains((*FIVE, "docs/**")) == (("docs/**", P + "*"), (P + "unit/*",))
+    assert _chains((*FIVE, "docs/**")) == (
+        (P + "*",),
+        (P + "unit/*",),
+        (P + "*/tests/*", P + "tests/*", "docs/**"),
+    )
 
 
 def test_a_chain_with_a_gap_is_refused_naming_the_first_leftover() -> None:
@@ -45,4 +49,11 @@ def test_another_class_beside_a_chain_is_refused(other: str) -> None:
 
 
 def test_globs_without_classes_pass_unchanged() -> None:
-    assert _chains(("a/**", "b/*")) == (("a/**", "b/*"), ())
+    assert _chains(("a/**", "b/*")) == ((), (), ("a/**", "b/*"))
+
+
+def test_two_chains_in_one_folder_are_refused_naming_a_glob() -> None:
+    other = (P + "[!u]*", P + "u[!n]*", P + "un[!i]*", P + "uni[!/]*")
+    with pytest.raises(ValueError, match=r"two negated-prefix chains") as e:
+        _chains((*FIVE, *other))
+    assert "uni[!/]*" in str(e.value)
