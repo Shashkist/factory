@@ -428,10 +428,10 @@ The retro report (spec section 20, Agenda and Outputs). The retro role writes th
 #### `factory-tools retro report init`
 
 ```
-factory-tools retro report init --repo OWNER/NAME --date YYYY-MM-DD --facts retro-facts.json [--profile PATH] [--dry-run]
+factory-tools retro report init --repo OWNER/NAME --date YYYY-MM-DD --facts retro-facts.json [--flaky FILE] [--profile PATH] [--dry-run]
 ```
 
-`init` writes the skeleton to `<retros folder>/<date>.md` (`-2`, `-3` when one exists for that day) and prints its path. Header: `status: unfinished`. Then the nine agenda headings (`## 1. Previous retro actions` to `## 9. Improvements to the factory itself`); under item 1 one list line per action of `previous_retro.actions` with `#<issue>`, the metric, its current value, `target: <metric> <op> <value>` and `working`, `not working` or `unknown`. Item 1 says `target:`, never `Verify by:`, so the next `retro collect` does not read these lines again as new actions. Items 3 to 8 say "Not yet automated" until their checks exist. `--dry-run` prints the report and writes nothing. Exit 2 for an unreadable or invalid `--facts`, a bad `--date` or no `--repo`.
+`--flaky FILE` is the `--json` file of `flaky scan`; it fills item 4 (the retro role runs the scan first and passes it). `init` writes the skeleton to `<retros folder>/<date>.md` (`-2`, `-3` when one exists for that day) and prints its path. Header: `status: unfinished`. Then the nine agenda headings (`## 1. Previous retro actions` to `## 9. Improvements to the factory itself`); under item 1 one list line per action of `previous_retro.actions` with `#<issue>`, the metric, its current value, `target: <metric> <op> <value>` and `working`, `not working` or `unknown`. Item 1 says `target:`, never `Verify by:`, so the next `retro collect` does not read these lines again as new actions. Items 3 to 8 say "Not yet automated" until their checks exist. `--dry-run` prints the report and writes nothing. Exit 2 for an unreadable or invalid `--facts`, a bad `--date` or no `--repo`.
 
 #### `factory-tools retro report check`
 
@@ -450,6 +450,20 @@ factory-tools retro actions --repo OWNER/NAME --candidates FILE --report FILE [-
 ```
 
 `FILE` is a JSON list of `{"title", "priority" (p0|p1|p2), "verify_by" ("<metric> <op> <value>"), "body", "repo"}`; `repo` defaults to `--repo`, a methodology fix names `Shashkist/factory`. Candidates are ranked by priority, ties in file order. A candidate whose exact title is an open `from:retro` issue of its repository (read with `gh issue list --label from:retro --limit 1000`), or an earlier candidate of the same file, is skipped. Of the rest the first 7 are opened with `gh issue create -R <repo> --label from:retro --label priority:<p>`, the body ending in `Verify by: <metric> <op> <value>`; each prints `opened <repo>#<n> <title>`. Before the first create in a repository the label is created with `gh label create from:retro --color 5319e7 --description ...` (no `--force`: an existing label keeps its color); a failure there (the label exists, or no triage access) is only a warning on stderr. The opened issues are listed under an `## Actions` heading after item 9 of the report (one line each: `#<n> (<priority>) Verify by: ...`, so the next `retro collect` finds them; a later run adds to the same heading). An issue of another repository is written `<owner>/<name>#<n>` and `retro collect` does not read it back (D86 amendment 1); the own repository is compared case-insensitively. Candidates over the 7, and a candidate whose `gh issue create` fails, go under a last `## Watched` heading; after a failed create the later candidates are still opened and the command exits 1 (issues may have been opened: read the `opened` lines). The ledger is not touched. Exit 2, nothing posted or written, when a candidate has no valid `verify_by` or priority, a file is unreadable or the duplicate listing fails. `--dry-run` makes no `gh` write and writes no file; it prints `would open <repo> <title>`.
+
+## `factory-tools flaky`
+
+### `factory-tools flaky scan`
+
+Finds flaky tests from CI history and opens one issue per test that reaches the threshold (spec section 20, item 4).
+
+```
+factory-tools flaky scan --since YYYY-MM-DD --repo OWNER/NAME [--profile PATH] [--today YYYY-MM-DD] [--json FILE] [--dry-run]
+```
+
+The window is `--since` to `--today` (default: today, UTC), both days whole, by the UTC date of a run's `createdAt`. A test is named `<workflow> / <job>`. A flake is a (workflow, head SHA, job) where a run has the job `failure` and a later run of the same workflow on the same SHA has it `success`; failures on different SHAs, or success then failure, are not flakes. A closed issue labelled `type:incident` and `flake`, closed in the window, with a line `Test: <name>` counts as one more flake of that test. Reads: `gh run list --limit 1000 --created ">=<since>"`, `gh run view <id> --json jobs` (only for the runs of a SHA that has a re-run, or a failed run followed by another run), `gh run view <id> --attempt <k> --json jobs` for every earlier attempt of a re-run run, and `gh issue list`. A run that was re-run is listed once, with its latest attempt; the scan treats attempts 1..N of it as earlier runs of the same SHA, so a job that failed in an earlier attempt and passed in a later one is a flake whose runs are that run's id. When the listing is full (1000 runs) and its oldest run is still inside the window, runs may be missing: no verdict (exit 4, `truncated` on stderr, nothing written); use a shorter window.
+
+A test with 2 or more flakes gets one open issue `flaky: <test>` with labels `type:bug` and `priority:p1` (a flake whose failing run is on `main`, or whose workflow is the profile's `ship.deploy`, default `Deploy`) or `priority:p2`; the body holds the test name, the run ids and incident numbers, never log text. An open issue with that exact title means no new one. With the profile key `flaky.quarantine` a test at the threshold is `quarantined` and the issue names the marker. Prints `opened <repo>#<n> <title>` per issue; `--dry-run` makes no write and prints `would open <title>`. `--json` writes `{repo, since, until, tests: [{test, flakes, runs, blocked, priority, action, issue, quarantined}]}`, which `retro report init` reads as the facts key `flaky`. Test names are scrubbed like the retro facts and capped at 100 characters before they reach a title or body. Exit 2 for a bad date or a missing `--repo`/`--since`, 4 without a verdict (a `gh` read failed, or the listing was truncated: reason on stderr, nothing opened), 1 when an `issue create` failed (the later tests are still opened, the failed one has action `failed` in `--json`, the reason is on stderr).
 
 ## `factory-tools runner`
 

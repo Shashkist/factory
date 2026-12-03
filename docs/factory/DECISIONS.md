@@ -1204,6 +1204,16 @@ Decides: #277 round 3
 **Alternatives.** Re-sequence to a new PR for a full fresh review (D56); costs a third full review of the same code.
 **Revert.** Close #277 and re-sequence to a new PR.
 
+## D97 · #285 (#171) rebased onto #284 after its last-round APPROVE: round 3 re-approves the rebase (D95)
+in force · factory · 2026-12-02 · revertible
+
+Decides: #285 round 3
+
+**Context.** #285 (#171, rebuilt exam first from #283, whose round 1 was CHANGES) was approved in review round 2 (the last) at 07cd9bb. #284 (#132) merged first as 54adffa; both edit `docs/tools.md` (different sections).
+**Decision.** Rebase #285 onto main (no merge of main in). `git range-diff 252e328..07cd9bb 54adffa..3d41023`: all four commits identical; this entry's commit is the only addition. A fresh reviewer verifies the rebase; the verdict is posted as `Review round 3: APPROVE|CHANGES at <new head> (rebase of 07cd9bb...)` (D95, as D96).
+**Alternatives.** Re-sequence to a new PR for a full fresh review (D56); costs a third full review of the same code.
+**Revert.** Close #285 and re-sequence to a new PR.
+
 ## D98 · #291: a verdict covers decisions-only commits after it; a same-base rebase re-approval of a round counts once
 in force · factory · 2026-12-02 · revertible
 
@@ -1212,3 +1222,15 @@ in force · factory · 2026-12-02 · revertible
 **Why.** Every verdict on #285 was an APPROVE from a fresh reviewer at a green head; the gate refused only the order of a decisions-only commit. (1) avoids the second verdict in future; (2) lets PRs already caught in the sequence (#285) through without rewriting a posted verdict (O36).
 **Alternatives.** Only (1): #285 would still hold, because its second verdict is already posted. Only (2): every future D-entry after a rebase verdict would need another reviewer run.
 **Revert.** Revert #291's commit in `merge_gate.py`; #285-style sequences hold again.
+
+## D99 · #285 (#171) rebased onto #293 after its round 3 re-approval: round 4 re-approves the rebase (D95)
+in force · factory · 2026-12-03 · revertible
+
+Decides: #285 round 4
+
+**Context.** #285 (#171) carries two round 3 APPROVEs (rebase of 07cd9bb), the second at 275188b, which D98 counts as one re-approval. #293 (#291, D98) then merged as 104390d and appended D98 at the end of this file, so #285 conflicted there and could not merge.
+**Decision.** Rebase #285 onto 104390d (no merge of main in); the only conflict is the end of this file (D97 now precedes D98). `git range-diff 54adffa..275188b 104390d..<head>`: the four exam and code commits are identical; the D97 commit differs only in its context lines; this entry's commit is the only addition, written before the rebase is reviewed. A fresh reviewer verifies the rebase; the manager posts its verdict as `Review round 4: APPROVE|CHANGES at <new head> (rebase of 275188b...)` (D95). A third round 3 verdict would hold under D98, so the re-approval takes the next round number.
+**Alternatives.** Re-sequence to a new PR for a full fresh review (D56); costs a fourth review of the same code. A third round 3 verdict: refused by the gate (D98 (2)).
+**Revert.** Close #285 and re-sequence to a new PR.
+
+**Amendment 1 (2026-12-03).** The round 4 verdict was posted (APPROVE at d461646, rebase of 275188b), but the gate still held: after the rebase neither round 3 sha is in the commit list, so D98 (2) cannot pair the two round 3 verdicts ("review round 3 was not a CHANGES verdict, more followed"). The gap is #295. #285 is closed and its branch re-sequenced as a new PR (D56) with a full fresh review round 1; that PR's history starts clean, so no past-limit round needs this entry any more. Revert: when #295 ships, the D95/D98 path works again for such sequences.
