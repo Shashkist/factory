@@ -1325,3 +1325,8 @@ in force · factory · 2026-12-03 · revertible
 **Why.** The narrowest reading of "line-anchored" that keeps every older exam as strict as it is and cannot widen the gate.
 **Alternatives.** A full Markdown parser (a new dependency for one line rule); keep stripping code spans (creates matches).
 **Revert.** Revert this entry and the #188 code commits; `Part of` then counts nowhere.
+
+**Amendment 1 (2026-12-03, #317 round 3).**
+Decides: #317 round 3
+
+Review round 2 (the last) was CHANGES at 84d5aa5 with one prose item: the skill's deferred path (step 6 wait budget, step 0 pending closes, which step 8 feeds) still closed, labelled done and released an issue after a `Part of` merge; step 7 fixed only the direct path. The manager adds one sentence to step 6 (mark the pending entry `Part of`; the next pass gives it only the evidence comment, no close, done label, release or prune) and one to the step 0 `green` item, regenerates `plugin/opencode/`, and narrows `docs/tools.md` to "spaces" (round 2 item 7). A fresh reviewer verifies the fix and re-runs the round 1 and 2 repros (L11, no third re-sequence). Round 2 non-blocking items 2-6 (list-marker fences, multi-line code spans, HTML type 1 blocks, non-ASCII digits, lazy continuation) go to #320. Revert: revert the prose commit.
