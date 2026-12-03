@@ -505,6 +505,44 @@ def _reapproves(v: tuple[int, str, str, str], nxt: tuple[int, str, str, str]) ->
     return v[2].startswith(nxt[3]) or nxt[3].startswith(v[2])
 
 
+def _re_approved(
+    v: tuple[int, str, str, str], nxt: tuple[int, str, str, str], oids: list[str]
+) -> bool:
+    """Two APPROVEs of one round, both marked as a rebase of the same base, the second later."""
+    if v[0] != nxt[0] or v[1] != "APPROVE" or nxt[1] != "APPROVE" or not v[3] or not nxt[3]:
+        return False
+    if not (v[3].startswith(nxt[3]) or nxt[3].startswith(v[3])):
+        return False
+    at = [next((i for i, o in enumerate(oids) if o.startswith(x[2])), -1) for x in (v, nxt)]
+    return 0 <= at[0] < at[1]
+
+
+def _covering(pr: dict[str, Any], run: claims.Run, repo: str | None, decisions: str) -> list[str]:
+    """The head and the commits before it back to the first one that is not decisions-only."""
+    oids = [c["oid"].lower() for c in pr.get("commits") or []]
+    covered = [str(pr["headRefOid"]).lower()]
+    for oid in reversed(oids):
+        if oid != covered[-1]:
+            continue
+        info = _commit_files(run, repo, oid)
+        files = info.get("files", [])
+        names = [n for f in files for n in (f["filename"], f.get("previous_filename")) if n]
+        if not names or any(n != decisions for n in names):
+            break
+        i = oids.index(oid)
+        if i == 0:
+            break
+        # A merge commit lists its files against the first parent only, and a commit whose
+        # parent is not the one before it in the list has other history behind it.
+        parents = info.get("parents")
+        if parents is not None and (
+            len(parents) != 1 or str(parents[0].get("sha", "")).lower() != oids[i - 1]
+        ):
+            break
+        covered.append(oids[i - 1])
+    return covered
+
+
 def _d_entries(path: str) -> list[tuple[int, str]]:
     """The D-entries of a decision log: `## D<n>` to the next `## ` line. Missing file: none."""
     try:
@@ -552,6 +590,7 @@ def _commit_files(run: claims.Run, repo: str | None, oid: str) -> dict[str, Any]
     text = run(["api", "--paginate", path])
     decoder = json.JSONDecoder()
     merged: list[Any] = []
+    parents: list[Any] | None = None
     pos = 0
     while pos < len(text):
         if text[pos].isspace():
@@ -559,7 +598,9 @@ def _commit_files(run: claims.Run, repo: str | None, oid: str) -> dict[str, Any]
             continue
         page, pos = decoder.raw_decode(text, pos)
         merged.extend(page.get("files") or [])
-    return {"files": merged}
+        if parents is None and "parents" in page:
+            parents = page["parents"] or []
+    return {"files": merged} if parents is None else {"files": merged, "parents": parents}
 
 
 def _ci_workflow() -> str:
@@ -727,12 +768,15 @@ def decide(
         reasons.append("cross-repository pull request")
 
     verdicts = _verdicts(pr.get("comments") or [], author)
-    for_head = [v for v in verdicts if head.startswith(v[2])]
+    covered = _covering(pr, run, repo, decisions)
+    for_head = [v for v in verdicts if any(o.startswith(v[2]) for o in covered)]
     if not for_head or for_head[-1][1] != "APPROVE":
         reasons.append(f"no APPROVE verdict for head {head[:7]}")
     extra = [v for v in verdicts if v[0] > MAX_REVIEW_ROUNDS]
     if extra:
-        if verdicts[-1][1] != "APPROVE" or not head.startswith(verdicts[-1][2]):
+        if verdicts[-1][1] != "APPROVE" or not any(
+            o.startswith(verdicts[-1][2]) for o in covered
+        ):
             reasons.append("the latest verdict is not an APPROVE at the head, past the limit")
         refs = {int(pr["number"])}
         refs |= {int(r["number"]) for r in pr.get("closingIssuesReferences") or []}
@@ -755,11 +799,15 @@ def decide(
                 f"review round {verdicts[0][0]} was not asked for by a CHANGES verdict on this PR"
             )
         tail = verdicts[max(0, min(at_limit, first_extra - 1)):]
+        oids = [c["oid"].lower() for c in pr.get("commits") or []]
+        again: list[bool] = []
         for v, nxt in zip(tail, tail[1:], strict=False):
-            if v[1] != "CHANGES" and not _reapproves(v, nxt):
+            again.append(_re_approved(v, nxt, oids) and not (again and again[-1]))
+        for (v, nxt), re in zip(zip(tail, tail[1:], strict=False), again, strict=True):
+            if v[1] != "CHANGES" and not (re or _reapproves(v, nxt)):
                 reasons.append(f"review round {v[0]} was not a CHANGES verdict, more followed")
-        for a, b in zip(tail, tail[1:], strict=False):
-            if b[0] <= a[0]:
+        for (a, b), re in zip(zip(tail, tail[1:], strict=False), again, strict=True):
+            if b[0] <= a[0] and not re:
                 reasons.append(f"review round {b[0]} follows round {a[0]}, not strictly after it")
         if notes is not None:
             by_entry: dict[int, list[int]] = {}

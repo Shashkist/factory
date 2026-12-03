@@ -719,3 +719,46 @@ def test_reapproves_needs_approve_pair_and_marker():
     assert not merge_gate._reapproves((2, "CHANGES", OLD, ""), (3, "APPROVE", NEW, OLD))
     assert not merge_gate._reapproves((2, "APPROVE", OLD, ""), (3, "CHANGES", NEW, ""))
     assert not merge_gate._reapproves((2, "APPROVE", OLD, ""), (3, "APPROVE", NEW, ""))
+
+
+def _covering_run(commits):
+    """gh fake: oid -> (files, parent shas or None for an answer without `parents`)."""
+
+    def run(args: list[str]) -> str:
+        files, parents = commits[args[-1].rsplit("/", 1)[1]]
+        page: dict = {"files": [{"filename": f} for f in files]}
+        if parents is not None:
+            page["parents"] = [{"sha": p} for p in parents]
+        return json.dumps(page)
+
+    return run
+
+
+def _covered(commits, oids):
+    pr = {"headRefOid": oids[-1], "commits": [{"oid": o} for o in oids]}
+    return merge_gate._covering(pr, _covering_run(commits), "o/r", merge_gate.DECISIONS)
+
+
+def test_a_merge_commit_is_never_decisions_only():
+    d = [merge_gate.DECISIONS]
+    commits = {
+        "a": (["tests/acceptance/t.py"], []),
+        "y": (["y.py"], ["a"]),
+        "b": (["x.py"], ["a"]),
+        "m": (d, ["y", "b"]),
+    }
+    assert _covered(commits, ["a", "y", "b", "m"]) == ["m"]
+
+
+def test_a_first_parent_that_is_not_the_previous_commit_stops_the_walk():
+    d = [merge_gate.DECISIONS]
+    commits = {"b": (["x.py"], ["z"]), "m": (d, ["elsewhere"])}
+    assert _covered(commits, ["b", "m"]) == ["m"]
+
+
+def test_a_linear_decisions_only_commit_is_covered():
+    d = [merge_gate.DECISIONS]
+    commits = {"b": (["x.py"], []), "m": (d, ["b"])}
+    assert _covered(commits, ["b", "m"]) == ["m", "b"]
+    commits = {"b": (["x.py"], None), "m": (d, None)}
+    assert _covered(commits, ["b", "m"]) == ["m", "b"]
