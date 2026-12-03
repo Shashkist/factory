@@ -64,7 +64,7 @@ factory-tools release 12 --session lf-a1b2 --reason merged
 
 Who holds what, across repositories.
 
-Options: `--json` (machine-readable rows), `--repo` (owner/name, repeatable: only these), `--repos-file` (a list file with `- repo: owner/name` lines).
+Options: `--json` (machine-readable rows), `--repo` (owner/name, repeatable: only these), `--repos-file` (a list file with `- repo: owner/name` lines), `--profile PATH` (label names, default `.factory/factory.yaml` of the working directory; a missing file means the defaults). Claims are read on the open issues labelled in-progress, in-review, needs-owner or blocked (profile `labels` keys `in-progress`, `in-review`, `needs-owner`, `blocked`; defaults `status:in-progress`, `status:in-review`, `status:needs-owner`, `status:blocked`) and on issues updated in the last 15 minutes (D109).
 
 ```
 factory-tools status --repo Shashkist/factory --json
@@ -74,7 +74,7 @@ factory-tools status --repo Shashkist/factory --json
 
 Claims whose session has gone quiet, with the branch to continue from.
 
-Options: `--older-than` (minutes of silence), `--repo` (repeatable), `--repos-file`.
+Options: `--older-than` (minutes of silence), `--repo` (repeatable), `--repos-file`, `--profile PATH` (as for `status`). It reads the same issues as `status`, so a quiet claim on a parked or in-review issue is named too.
 
 ```
 factory-tools stale --older-than 60 --repo Shashkist/factory
@@ -190,6 +190,14 @@ factory-tools incident-gate --workflow "Factory dashboard" --event schedule --pr
 
 The incident tool is fetched from the Factory at the pinned commit of the workflow into its own path, never from the caller's tree, and runs with the caller's `GITHUB_TOKEN` and `GH_REPO` set to the caller's repository. If the fetch or the tool fails, a plain `gh issue create` still files the incident.
 
+## `factory-tools unpark`
+
+Hand a parked issue back (D109): `factory-tools unpark <n> --session <s> [--repo owner/name] [--profile PATH] [--force]`. The issue must carry the needs-owner or blocked label, else exit 1 with `not parked` and nothing is written. Every unreleased claim is released first (the comment and the output say `un-parked; continue branch <branch>`, or `(no branch recorded)`), then the parked labels are removed and the ready label added; other labels are left alone. Another session's fresh claim is refused (exit 1, the holder named, nothing written) unless `--force`; with no claim it only relabels and says `no claim`. The branch stays reserved: a later `claim` of another branch is refused, naming the branch, unless `--steal --reason`; an ordinary `release` reserves nothing.
+
+```
+factory-tools unpark 9 --session lf-a1b2 --repo owner/name
+```
+
 ## `factory-tools merge-gate`
 
 Decide whether a pull request may merge, from facts only, read-only. Prints `MERGE` (exit 0) or one `HOLD: <reason>` line per reason (exit 1). Takes the PR number, `--session NAME` and, when not this repository, `--repo owner/name`; `--author LOGIN` is who may give the review verdict (default: the PR author); `--exam-gate NAME` renames the exam gate check (default `acceptance / gate`, exact name); `--workflows-repo owner/name` is the repository whose pinned `junit-gate.yml` and `exam-integrity.yml` must back the exam checks (default `Shashkist/factory`); `--exam-paths GLOB...` and `--ci-paths GLOB...` (repeatable, values split on white space, as in `exam_integrity`) replace the exam and CI-surface rules for nested layouts, and when either is given a PR that changes the exam together with the CI surface also holds (D34); `--decisions PATH` is the decision log (default `docs/factory/DECISIONS.md` from the current directory; a missing file has no D-entries) that lets a PR past the review-round limit (D36). `--profile PATH` is the project profile to read instead of the default, which is the `.factory/factory.yaml` of `--repo` (else the checkout's repository) at the PR's base branch, read with `gh api repos/<repo>/contents/.factory/factory.yaml?ref=<base>` (D83; the working directory's file is never read; not found means no rule, any other failure holds, and so does a missing or broken `--profile` file): with its `heavy_check` key set, a PR that changes a workflow file holds unless every leg of that check concluded SUCCESS, and a profile that cannot be read holds the PR (#190).
@@ -204,6 +212,8 @@ The exam gate check and every `<caller> / exam-integrity` check count as SUCCESS
 4. the head's `ci.yml` has exactly one job shown (its `name:`, else its id) under the part of the check name before ` / `, its `uses:` is exactly that referenced `path@sha`, and no job is shown under the full check name; a `uses:` that is not a string holds. The file is read in its raw form and refused when a YAML key repeats.
 
 The line names the first failed condition in this order. Because GitHub evaluates expressions in a job's `name:` and shows a job that calls a local workflow as `<caller> / <called job>`, the file itself also holds, with one line per job, when a job's `name:` contains `${{` or a job's shown name contains ` / ` (D29 amendment 1).
+
+Two more rules (D109). Only the newest run of a check is judged: check runs are grouped by workflow and name, commit statuses by `context`, and the run with the greatest `startedAt` (else `completedAt`) decides; runs that cannot be put in order (equal, missing or unreadable timestamps) hold with `<name> has runs that cannot be put in order`. The PR's real commit count is read with `gh api repos/<owner>/<repo>/pulls/<n>` (field `commits`); more commits than `pr view` lists (it lists at most 100), or a count that cannot be read, holds with a `HOLD:` line naming the count.
 
 The gate reads each run, the head's `ci.yml` and each compare once per PR. Without `--repo` the run is read both in the checkout's repository and under the repository its URL names; run ids are unique on GitHub, so both succeed only when the URL names the PR's repository.
 
