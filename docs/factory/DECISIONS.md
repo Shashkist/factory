@@ -1426,3 +1426,16 @@ Decided by the manager, fixed in one code commit with unit tests that fail on 19
 Decides: #331 round 5
 
 Round 4 approved 552a7d4. #326 then merged to main (ab86303) and both changed the end of this file, so the branch was rebased onto main: the conflicts were only D106 and D107 entries appended at the same place (both kept, D106 first); the code, unit tests, `ci.yml` and `docs/profile.md` are byte-identical to 552a7d4, and `docs/tools.md` differs only by main's #174 section. This amendment also corrects a typo in amendment 4 (the UNC example). A fresh reviewer verifies the rebase; its verdict is posted as `Review round 5: APPROVE at <head> (rebase of 552a7d4)`, the rebase marker form of D95. The non-blocking notes of round 4 go to factory#330.
+
+## D111 · #204: the default export denies nested unit-test pytest configuration
+in force · factory · 2026-12-04 · revertible
+
+**Context.** #204 collects four follow-ups from the reviews of #201 and #202. Item 1: with no profile `exam` key, the OpenCode export allows the implementer `*/tests/unit/*`, so it may edit a nested `labs/a/tests/unit/conftest.py`, while the judge (`exam_integrity`, no profile) counts the pytest configuration names under a nested `tests/unit/` as exam and exempts only the top-level `tests/unit/`. A code commit touching such a file is refused in CI. Numbered D111 because D109 (#191) and D110 (#178) are in review.
+**Decision.**
+1. The export follows the judge, not the other way round. With no `exam` key in the `--out` profile, the implementer is denied `conftest.py`, `pytest.ini`, `.pytest.ini`, `pytest.toml`, `.pytest.toml`, `tox.ini` and `setup.cfg` at any depth below a nested `*/tests/unit/`; the exam-writer may edit them. Ordinary nested unit files (`test_x.py`, `helpers.py`, `my_conftest.py`) and everything in the top-level `tests/unit/` are unchanged. Pinned by `tests/acceptance/test_issue_204_export_nested_unit_config.py`.
+2. The older #193 exam listed `labs/a/tests/unit/conftest.py` as "implementer may edit" (`UNIT_PATHS`, the behaviour item 1 calls wrong); that one entry is removed. This tightens the older exam (the new exam asserts the opposite), it does not loosen it.
+3. Item 2 (Learning_factory's character-class globs) is settled by #308 (D105): exporting LF's real profile writes without refusal and `test_issue_308_export_negated_globs.py` pins it. Nothing added.
+4. Item 3: the dead `exam` parameter of `project()` in `test_issue_140_export.py` is dropped (exam-only). Item 4: a real cron re-install with another `--every` leaves exactly one factory line (D76 item 5), added to `test_issue_140_runner.py`; it passes today.
+**Why.** The judge is what CI enforces; an export that grants an edit the judge refuses only produces red PRs.
+**Alternatives.** Exempt nested `tests/unit/` configuration in the judge (weakens the exam boundary for every repository without a profile); leave it and document it (keeps the red-PR trap).
+**Revert.** Revert the #204 code commit and this entry; the exam commits can stay (items 3 and 4 hold either way) except `test_issue_204_export_nested_unit_config.py`.
