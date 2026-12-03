@@ -175,10 +175,47 @@ def _read(path: Path) -> str:
     return path.read_bytes().decode("utf-8").replace("\r\n", "\n")
 
 
+_LINK = re.compile(r"(.*/)([^\[\]*?/]*)\[!([^\]])\]\*")
+
+
+def chain_words(globs: tuple[str, ...]) -> dict[tuple[str, str], set[str]]:
+    """The complete negated-prefix chains among ``globs``, as {(dir, word): the chain's globs}.
+
+    The chain of ``word`` ``c1..ck`` in ``dir/`` is ``dir/[!c1]*``, ``dir/c1[!c2]*``, ...,
+    ``dir/c1..ck[!/]*``: together, everything in ``dir/`` except ``dir/word/``. A chain with a
+    glob missing is not returned.
+    """
+    found = {}
+    for g in globs:
+        m = _LINK.fullmatch(g)
+        if m and m[3] == "/" and m[2] and "[" not in m[1]:
+            d, w = m[1], m[2]
+            want = {f"{d}{w[:i]}[!{w[i]}]*" for i in range(len(w))} | {g}
+            if want <= set(globs):
+                found[(d, w)] = want
+    return found
+
+
+def _chains(globs: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(exam globs, unit globs): each negated-prefix chain becomes ``dir/*`` and ``dir/word/*``.
+
+    OpenCode has no character classes; the later, more specific unit glob wins over the exam one.
+    Any other glob with a character class is refused.
+    """
+    chains = chain_words(globs)
+    used = set().union(*chains.values())
+    for g in globs:
+        if "[" in g and g not in used:
+            raise ValueError(f"exam glob with a character class is not supported: {g}")
+    exam = [g for g in globs if g not in used] + [d + "*" for d, _ in chains]
+    return tuple(dict.fromkeys(exam)), tuple(f"{d}{w}/*" for d, w in chains)
+
+
 def _exam_rules(target: Path | None) -> Rules:
     """(exam, unit, hooks) globs: the ``exam`` key of ``target``'s profile, else the defaults.
 
-    A profile glob with a character class is refused: OpenCode's escaping would not keep it.
+    A negated-prefix chain of globs is translated (see ``_chains``); any other character class is
+    refused: OpenCode's escaping would not keep it.
     """
     path = target / ".factory" / "factory.yaml" if target else None
     if path and path.is_file():
@@ -187,13 +224,10 @@ def _exam_rules(target: Path | None) -> Rules:
             raise ValueError(f"{path}: the profile top level is not a mapping")
         exam = (data or {}).get("exam")
         if isinstance(exam, list) and exam:
-            globs = tuple(_norm_glob(str(g)) for g in exam)
-            for g in globs:
-                if "[" in g:
-                    raise ValueError(f"exam glob with a character class is not supported: {g}")
+            globs, unit = _chains(tuple(_norm_glob(str(g)) for g in exam))
             # as the judge: pytest config and the start hooks are exam whatever the profile says
             config = tuple(g for g in DEFAULT_EXAM if g.rsplit("/", 1)[-1] in PYTEST_CONFIG)
-            return tuple(dict.fromkeys(globs + config)), (), DEFAULT_HOOKS
+            return tuple(dict.fromkeys(globs + config)), unit, DEFAULT_HOOKS
     return DEFAULT_EXAM, DEFAULT_UNIT, DEFAULT_HOOKS
 
 
