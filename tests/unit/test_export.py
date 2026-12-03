@@ -233,7 +233,7 @@ def test_check_reports_extra_files_and_write_removes_them(tmp_path: Path) -> Non
     export.write(files, out)
     extra = out / ".opencode" / "skills" / "gone" / "SKILL.md"
     extra.parent.mkdir(parents=True)
-    extra.write_text("x", encoding="utf-8")
+    extra.write_text(f"<!-- {export.MARKER} -->", encoding="utf-8")
     assert export.check(files, out) == [".opencode/skills/gone/SKILL.md"]
     export.write(files, out)
     assert not extra.parent.exists()

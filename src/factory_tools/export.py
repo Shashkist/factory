@@ -50,6 +50,15 @@ DEFAULT_HOOKS = (
 )
 Rules = tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]
 GENERATED_TREES = (".opencode/agents", ".opencode/skills", ".opencode/commands")
+# Every markdown file the export writes carries this text; a file without it is the client's.
+MARKER = "<!-- generated from plugin"
+QUALIFIERS = ("/usr/bin/", "/usr/local/bin/")
+
+
+def _qualified(patterns: tuple[str, ...]) -> tuple[str, ...]:
+    """Each pattern, and the same command spelled with a system path in front of it."""
+    return tuple(p for pat in patterns for p in (pat, *(q + pat for q in QUALIFIERS)))
+
 
 # One tool call is all OpenCode's permissions see; the last matching rule wins, `*` crosses `/`,
 # and a pattern ending in " *" also matches the command without its tail.
@@ -59,6 +68,12 @@ BASH_DENY = (
     "gh auth status *--show-token*",
     "gh auth status -t*",
     "gh auth status * -t*",
+    "gh auth status -at*",
+    "gh auth status * -at*",
+    "gh auth git-credential*",
+    "git credential*",
+    "gh api*/secrets*",
+    "gh api*/variables*",
     "gh secret*",
     "gh variable*",
     "gh repo delete*",
@@ -74,7 +89,16 @@ BASH_DENY = (
     "scp *",
     "sftp *",
     "rsync *",
+    "plink *",
+    "pscp *",
+    "printenv *",
 )
+# shell reads of environment files; the `.env.example` allow comes after, so it wins
+ENV_READERS = ("cat", "grep", "head", "tail")
+ENV_DENY = tuple(f"{c} *.env*" for c in ENV_READERS)
+ENV_ALLOW = tuple(f"{c} *.env.example" for c in ENV_READERS)
+# an env file next to an example file: the allow above matches by its last argument
+ENV_DENY_AFTER = tuple(f"{c} *.env* *.env.example" for c in ENV_READERS)
 PUSH_MAIN_DENY = (
     "git push*:main",
     "git push*:main *",
@@ -98,7 +122,19 @@ the merge gate and the reviewer hold them.
 - An environment variable in front of the command (`FOO=1 git push ...`) hides the command from
   the glob.
 - `git -C <dir> push ...`: the rules match `git push` only.
-- A quoted refspec (`git push origin "+main"`) is not matched by the `+` rule.
+- A quoted refspec that names main (`git push origin 'HEAD:main'`, `git push origin "main"`):
+  the rules match the raw text with its quotes, so these pushes are not denied. (A quoted
+  force refspec is denied: the `+` rule sees it.)
+- Whitespace variants (a double space or a tab between the words, `gh  auth token`) and a
+  command spelled with a path other than `/usr/bin/` or `/usr/local/bin/`: the globs match
+  one spelling.
+- Reads of environment files by other tools (`sed`, `awk`, `less`, `python -c`, `source .env`,
+  `env`, `set`): only `cat`, `grep`, `head`, `tail` and `printenv` are denied.
+- An environment file or the environment reached without spelling `.env` (`grep -r KEY .`,
+  `cat .e*`, `cat .*`, `cat /proc/self/environ`): the denies match the file name as written,
+  so even `cat`, `grep`, `head` and `tail` read it this way.
+- `gh api` calls that reach secrets or variables through a variable path or a hidden
+  endpoint, and `gh auth` flags in a spelling the globs do not list.
 - `git push --all`, `git push --mirror`, and a bare push while on main: the branch is not in
   the command.
 - Combined short flags such as `-fu` are not matched by the force-flag rules.
@@ -179,7 +215,7 @@ def _role_permission(
     unit: tuple[str, ...] = (),
     hooks: tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    bash = {p: "deny" for p in PUSH_MAIN_DENY}
+    bash = {p: "deny" for p in _qualified(PUSH_MAIN_DENY)}
     if not _can_edit(meta):
         edit: Any = "deny"
     elif role == "implementer":
@@ -212,7 +248,12 @@ def _config(siblings: str | None = None) -> dict[str, Any]:
         "permission": {
             "*": "allow",
             "read": dict(READ_RULES),
-            "bash": {"*": "allow", **{p: "deny" for p in BASH_DENY}},
+            "bash": {
+                "*": "allow",
+                **{p: "deny" for p in _qualified(BASH_DENY + ENV_DENY)},
+                **{p: "allow" for p in _qualified(ENV_ALLOW)},
+                **{p: "deny" for p in _qualified(ENV_DENY_AFTER)},
+            },
             "edit": "allow",
             "external_directory": external,
             "doom_loop": "deny",
@@ -339,13 +380,47 @@ def build(plugin: Path, target: Path | None = None, siblings: bool = False) -> d
     return dict(sorted(out.items()))
 
 
+def _ours(path: Path) -> bool:
+    try:
+        return MARKER in path.read_bytes().decode("utf-8", errors="replace")
+    except OSError:
+        return False
+
+
+def _our_config(path: Path) -> bool:
+    """An opencode.json an export wrote: it has no marker, so look for its shape."""
+    try:
+        data = json.loads(path.read_bytes().decode("utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (
+        isinstance(data, dict)
+        and set(data) == {"$schema", "instructions", "permission"}
+        and data.get("instructions") == ["CLAUDE.md"]
+        and isinstance(data.get("permission"), dict)
+    )
+
+
+def _unowned(files: dict[str, str], out: Path) -> list[str]:
+    """Files the export would write that exist and are not its own."""
+    found = []
+    for rel in files:
+        path = out / rel
+        if not path.is_file():
+            continue
+        ours = _our_config(path) if rel == "opencode.json" else _ours(path)
+        if not ours:
+            found.append(rel)
+    return found
+
+
 def _extra(files: dict[str, str], out: Path) -> list[str]:
-    """Files under the generated trees of ``out`` that the build does not hold."""
+    """Generated files (with the marker) under the trees of ``out`` that the build does not hold."""
     found = []
     for tree in GENERATED_TREES:
         for path in sorted((out / tree).rglob("*")):
             rel = path.relative_to(out).as_posix()
-            if path.is_file() and rel not in files:
+            if path.is_file() and rel not in files and _ours(path):
                 found.append(rel)
     return found
 
@@ -389,6 +464,15 @@ def run(args: argparse.Namespace) -> int:
         for rel in stale:
             print(f"stale or missing: {rel}")
         return 1 if stale else 0
+    blocked = _unowned(files, out)
+    if blocked:
+        names = ", ".join(blocked)
+        print(
+            f"export: {names} exists and was not written by an export; "
+            "not overwritten, nothing written",
+            file=sys.stderr,
+        )
+        return 2
     write(files, out)
     print(f"wrote {len(files)} files to {out}")
     return 0

@@ -11,7 +11,19 @@ the merge gate and the reviewer hold them.
 - An environment variable in front of the command (`FOO=1 git push ...`) hides the command from
   the glob.
 - `git -C <dir> push ...`: the rules match `git push` only.
-- A quoted refspec (`git push origin "+main"`) is not matched by the `+` rule.
+- A quoted refspec that names main (`git push origin 'HEAD:main'`, `git push origin "main"`):
+  the rules match the raw text with its quotes, so these pushes are not denied. (A quoted
+  force refspec is denied: the `+` rule sees it.)
+- Whitespace variants (a double space or a tab between the words, `gh  auth token`) and a
+  command spelled with a path other than `/usr/bin/` or `/usr/local/bin/`: the globs match
+  one spelling.
+- Reads of environment files by other tools (`sed`, `awk`, `less`, `python -c`, `source .env`,
+  `env`, `set`): only `cat`, `grep`, `head`, `tail` and `printenv` are denied.
+- An environment file or the environment reached without spelling `.env` (`grep -r KEY .`,
+  `cat .e*`, `cat .*`, `cat /proc/self/environ`): the denies match the file name as written,
+  so even `cat`, `grep`, `head` and `tail` read it this way.
+- `gh api` calls that reach secrets or variables through a variable path or a hidden
+  endpoint, and `gh auth` flags in a spelling the globs do not list.
 - `git push --all`, `git push --mirror`, and a bare push while on main: the branch is not in
   the command.
 - Combined short flags such as `-fu` are not matched by the force-flag rules.
