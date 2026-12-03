@@ -142,6 +142,14 @@ Prune after the release, run from the clone of the repository the issue belongs 
 
 Go to step 1 until **about 90 minutes of work or 3 merged PRs**. Then stop cleanly: no half-done branch without a claim note. The wait budget of step 6 applies here too: a merged issue whose CI or Deploy is still running when the budget is spent is a pending close in the state file, and the pass ends clean. The state file lists the in-flight work the next session resumes.
 
+## Private repositories
+
+A repository whose visibility is private is published as counts only. These rules keep its text out of everything public:
+
+- Work on a private repository always passes `--repo <owner/name>` to `progress add`, on every event, so its lane is tagged and the dashboard can redact it.
+- The public journals (the decisions, owner, state and history files) never name an issue, issue number or title of a private repository.
+- The free text of `runner-state --note` and of `pass-end` results never names an issue, issue number or title of a private repository: write "a private repository" and a count.
+
 ## Never
 
 - Touch anything the project's `CLAUDE.md` puts off limits (other people's services, shared infrastructure outside its sanctioned scripts).

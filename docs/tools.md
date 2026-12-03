@@ -309,6 +309,8 @@ Reads `repo: owner/name` and `ship: main-ci|deploy-smoke` from the issue body, c
 
 `python -m factory_tools.dashboard build` reads `visibility` per entry of the list (no key means public). For a private repository it publishes only the name and two counts, shown in its tab as "private repository, N open / N in progress". Reading them needs the environment variable `FACTORY_PRIVATE_READ_TOKEN`, a read-only token the owner installs as a secret and the job passes by reference (`${{ secrets.FACTORY_PRIVATE_READ_TOKEN }}`); it is set as `GH_TOKEN` only for `gh` calls that name that repository, and is never an argument, a log line or a published file. Without it (unset, empty or blank) the tab says "private repository, n/a", no call names the repository, and the build still succeeds.
 
+Visibility is also checked at build time: for each name the list calls public, the build runs `gh repo view <name> --json visibility` once. The check fails closed: a failed call, output that is not JSON, and a `visibility` that is null, empty or anything but `PUBLIC` (any case) all make the repository private. Only valid JSON without a `visibility` key leaves the list in charge. A name is private in every spelling (`A/B`, `a/b`) when any entry of it is private. One parser reads the list for the dashboard and for progress events (which read `docs/factory/repos.yaml` when `$LF_REPOS_FILE` is unset). A list of just `[]` counts as read: it marks nothing private, so crew titles stay; only a missing, oversized or non-list file counts as not read and blanks them.
+
 ### `factory-tools repos disconnect`
 
 Removes the entry (and its heading comment) in a pull request cut from the fetched default branch. The clone is left in place. The default repository is refused.

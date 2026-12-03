@@ -95,24 +95,42 @@ _RepoList = tuple[tuple[str, ...], str | None]
 _repo_cache: dict[tuple[str, int, int], _RepoList] = {}
 
 
-def _read_repo_list(path: str) -> _RepoList:
-    """Parse the list in `path`; it is not trusted: a big file, or anything but `owner/name`
-    strings, is ignored. Raises on any problem."""
+def repo_rows(data: Any) -> list[tuple[str, bool, bool]]:
+    """(name, private, default) per usable row of a loaded repositories list; the one parser
+    of the list for step events, the crew redaction and the dashboard. Rows that are not
+    `owner/name` strings are skipped. A `visibility` key that is present and is not `public`
+    (any case; null and empty included) is private; no key is public."""
+    if not isinstance(data, list):
+        raise ValueError("not a list")
+    return [
+        (
+            row["repo"],
+            "visibility" in row and str(row["visibility"]).strip().lower() != "public",
+            row.get("default") is True,
+        )
+        for row in data
+        if isinstance(row, dict)
+        and isinstance(row.get("repo"), str)
+        and _REPO_NAME.fullmatch(row["repo"])
+    ]
+
+
+def _load_rows(path: str | Path) -> list[tuple[str, bool, bool]]:
+    """Read and parse the list in `path`; it is not trusted: a big file is ignored."""
     import yaml  # only needed when a list is given
 
     if os.stat(path).st_size > REPOS_FILE_MAX:
         raise ValueError("file over 64 KB")
-    data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
-    if not isinstance(data, list):
-        raise ValueError("not a list")
+    return repo_rows(yaml.safe_load(Path(path).read_text(encoding="utf-8")))
+
+
+def _read_repo_list(path: str) -> _RepoList:
+    """The listed names and the default one in `path`. Raises on any problem."""
     names: dict[str, str] = {}  # lower case -> first spelling
     default: str | None = None
-    for row in data:
-        name = row.get("repo") if isinstance(row, dict) else None
-        if not isinstance(name, str) or not _REPO_NAME.fullmatch(name):
-            continue
+    for name, _, is_default in _load_rows(path):
         canon = names.setdefault(name.lower(), name)
-        if default is None and row.get("default") is True:
+        if default is None and is_default:
             default = canon
     if not names:
         raise ValueError("no owner/name entries")
@@ -145,45 +163,32 @@ def _repo_list() -> _RepoList:
 
 
 def _read_private(path: Path) -> frozenset[str] | None:
-    """Lower-case names of the repositories `path` marks private (any `visibility` other than
-    `public`; no key is public); None when the file is missing or unusable."""
+    """Lower-case names of the repositories `path` marks private (a name with any private entry
+    is private in every spelling); None when the file is missing or unusable."""
     try:
-        if os.stat(path).st_size > REPOS_FILE_MAX:
-            return None
-        import yaml
-
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-        if not isinstance(data, list):
-            return None
-        return frozenset(
-            r["repo"].lower()
-            for r in data
-            if isinstance(r, dict)
-            and isinstance(r.get("repo"), str)
-            and "visibility" in r
-            and str(r["visibility"]).strip().lower() != "public"
-        )
+        return frozenset(n.lower() for n, private, _ in _load_rows(path) if private)
     except Exception:
         return None
 
 
+def _repos_path() -> Path:
+    """$LF_REPOS_FILE, else docs/factory/repos.yaml in the working directory."""
+    env = os.environ.get("LF_REPOS_FILE")
+    return Path(env) if env else Path("docs") / "factory" / "repos.yaml"
+
+
 def _private_repos() -> frozenset[str]:
-    """Lower-case names of the repositories $LF_REPOS_FILE marks private; empty when the list is
+    """Lower-case names of the repositories the list marks private; empty when the list is
     absent or unusable (step events then use the built-in public pair, which drops the others)."""
-    path = os.environ.get("LF_REPOS_FILE")
-    if not path:
-        return frozenset()
-    return _read_private(Path(path)) or frozenset()
+    return _read_private(_repos_path()) or frozenset()
 
 
 def _crew_redacted() -> bool:
     """Whether crew titles and labels are blanked. Fails closed: they stay only when the
-    repositories list ($LF_REPOS_FILE, else docs/factory/repos.yaml in the working directory) was
-    read and marks no repository private. No list read at all also blanks them: a publisher that
-    runs outside the checkout cannot see the list the claims were made under."""
-    env = os.environ.get("LF_REPOS_FILE")
-    path = Path(env) if env else Path("docs") / "factory" / "repos.yaml"
-    private = _read_private(path)
+    repositories list was read and marks no repository private. No list read at all also blanks
+    them: a publisher that runs outside the checkout cannot see the list the claims were made
+    under."""
+    private = _read_private(_repos_path())
     return private is None or bool(private)
 
 
