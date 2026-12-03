@@ -6,6 +6,7 @@ import pytest
 from factory_tools import runner
 
 SWITCH = "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS"
+EXTERNAL = "OPENCODE_DISABLE_EXTERNAL_SKILLS"
 
 
 class Stop(Exception):
@@ -32,6 +33,7 @@ def test_opencode_pass_env_has_the_skills_switch(
     monkeypatch.delenv("OPENCODE_DISABLE_CLAUDE_CODE", raising=False)
     env = captured_env(monkeypatch, "opencode", tmp_path)
     assert env[SWITCH] == "1"
+    assert env[EXTERNAL] == "1"
     assert "OPENCODE_DISABLE_CLAUDE_CODE" not in env
 
 
@@ -39,4 +41,7 @@ def test_claude_pass_env_has_no_skills_switch(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.delenv(SWITCH, raising=False)
-    assert SWITCH not in captured_env(monkeypatch, "claude", tmp_path)
+    monkeypatch.delenv(EXTERNAL, raising=False)
+    env = captured_env(monkeypatch, "claude", tmp_path)
+    assert SWITCH not in env
+    assert EXTERNAL not in env
