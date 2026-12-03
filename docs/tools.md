@@ -509,6 +509,26 @@ The window is `--since` to `--today` (default: today, UTC), both days whole, by 
 
 A test with 2 or more flakes gets one open issue `flaky: <test>` with labels `type:bug` and `priority:p1` (a flake whose failing run is on `main`, or whose workflow is the profile's `ship.deploy`, default `Deploy`) or `priority:p2`; the body holds the test name, the run ids and incident numbers, never log text. An open issue with that exact title means no new one. With the profile key `flaky.quarantine` a test at the threshold is `quarantined` and the issue names the marker. Prints `opened <repo>#<n> <title>` per issue; `--dry-run` makes no write and prints `would open <title>`. `--json` writes `{repo, since, until, tests: [{test, flakes, runs, blocked, priority, action, issue, quarantined}]}`, which `retro report init` reads as the facts key `flaky`. Test names are scrubbed like the retro facts and capped at 100 characters before they reach a title or body. Exit 2 for a bad date or a missing `--repo`/`--since`, 4 without a verdict (a `gh` read failed, or the listing was truncated: reason on stderr, nothing opened), 1 when an `issue create` failed (the later tests are still opened, the failed one has action `failed` in `--json`, the reason is on stderr).
 
+## `factory-tools docs`
+
+### `factory-tools docs check`
+
+Finds documentation that no longer says what the code does.
+
+```
+factory-tools docs check [--root DIR] [--profile PATH]
+```
+
+Scans every Markdown file git tracks under the root (`git ls-files '*.md'`) except files under a `retros/` folder. One line per finding on stdout, sorted by file then line: `<file>:<line>: <kind>: <target>`; a last line `docs check: <n> finding(s)` or `docs check: no drift`. Kinds:
+
+- `missing-command`: in inline code or a fenced block, `factory-tools <word>` in command position only (line start, after `$ `, `&&`, `||`, `;`, `|` or `(`, optionally after `uv run`) where the word is not a top-level subcommand (read from the real parser); `python`, `python3` or `uv run [python]` with a relative `.py` path (it contains `/`) that does not exist under the root; `python -m <module>` under a package of the root (or `src/`) with no file or package.
+- `dead-link`: a Markdown link to a relative target that does not exist, resolved from the linking file's folder (`#anchor` and `?query` ignored; `http:`, `https:`, `mailto:` and `#` links are not checked).
+- `missing-file`: an inline-code token that is a repository path (contains `/`, no space, none of `<>*?{}[]$`, no `://`, first segment exists at the root) and does not exist.
+
+The profile key `docs_check` (default `report`) decides the exit code: `report` exits 0 with findings, `enforce` exits 1. `--profile` defaults to `.factory/factory.yaml` in the current folder. Exit 2 when the root is not a git repository or the profile is invalid (the only usage errors), and, in `enforce` mode, when an unexpected error stops the run (one line on stderr).
+
+Report mode never fails: an existence check that raises (a name over the file system limit, an embedded NUL) counts as missing; unencodable characters in the output are replaced, whatever the console encoding; a closed pipe (`| head`) ends the output quietly; any unexpected error prints one line on stderr and exits 0. File names from git are decoded as UTF-8, so Hebrew or non-UTF-8 names are checked like any other. A Markdown file, link, script or module path reached through a symlink, or resolving outside the root (`../`, a drive or an absolute path), is skipped and never stat'ed. Control characters in a target are escaped, so a finding is always one line.
+
 ## `factory-tools signals`
 
 ### `factory-tools signals poll`

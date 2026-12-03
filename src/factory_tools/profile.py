@@ -126,6 +126,7 @@ class ShippingProfile(Profile):
     flaky: Flaky | None = None
     heavy_check: str | None = None
     changes_check: str | None = None
+    docs_check: str = "report"
 
 
 def _join(base: str, key: str | int) -> str:
@@ -316,8 +317,14 @@ class _Validator:
         marker = self.string(m["quarantine"], _join(path, "quarantine"), True)
         return Flaky(quarantine=marker) if marker is not None else None
 
+    def docs_check(self, value: Any, path: str) -> str | None:
+        if value in ("report", "enforce"):
+            return str(value)
+        self.err(path, "must be 'report' or 'enforce'")
+        return None
+
     def profile(self, data: Any) -> ShippingProfile | None:
-        extra = {"ship", "retro", "flaky", "heavy_check", "changes_check"}
+        extra = {"ship", "retro", "flaky", "heavy_check", "changes_check", "docs_check"}
         names = {f.name for f in fields(Profile)} | extra
         m = self.mapping(data, "", names)
         if m is None:
@@ -350,6 +357,8 @@ class _Validator:
             kw["retro"] = self.retro(m["retro"], "retro")
         if "flaky" in m:
             kw["flaky"] = self.flaky(m["flaky"], "flaky")
+        if "docs_check" in m:
+            kw["docs_check"] = self.docs_check(m["docs_check"], "docs_check")
         for key in ("heavy_check", "changes_check"):
             if key in m:
                 kw[key] = self.string(m[key], key, True)
