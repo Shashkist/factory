@@ -13,13 +13,21 @@ The issue names no command shape. This exam pins the smallest one that fits the 
     - `methodology`: the issue is filed in `Shashkist/factory` (label `from:retro`, `priority:<p>`,
       a `Verify by:` line), whatever `--repo` is.
     - `code`: the issue is filed in `--repo`.
-    - no `kind`: as before (`repo`, default `--repo`).
+    - no `kind`: as before (`repo`, default `--repo`), except that privacy is decided by the
+      target repository, not by `kind`: a candidate whose target (`repo`, any case) is
+      `Shashkist/factory` while `--repo` is another repository counts as methodology for the
+      public-text rule and the leak check below.
     - any other `kind`: exit 2, nothing posted, nothing written, stderr names the candidate.
     New flag `--visibility public|private`, the visibility of the client (`--repo`) repository.
     Default `private` (when in doubt, treat the client as private). Any other value: exit 2.
     - public client: a methodology issue takes the candidate's `title` and `body`, and the body
       holds the line `Retro: https://github.com/<client>/blob/<ref>/<report path>`, the link to
-      the client's retro (the `--report` path as given, relative, with `/`).
+      the client's retro. The path in the link is the report path relative to the client
+      repository root, with `/`. The root is the working directory the command runs in (the exam
+      world is not a git checkout and has no profile; the rule is the git top level of the working
+      directory, else the profile root, else the working directory). An absolute `--report` inside
+      the root links the relative path; no drive letter, user folder or temp folder reaches the
+      issue or any `gh` argument. A report path outside the root: exit 2, nothing posted or written.
     - private client: a methodology issue is built only from the candidate's `public_title` and
       `public_body` (the candidate's `title` and `body` are never sent to the factory repository),
       then the `Verify by:` line. A methodology candidate without a non-empty `public_title` and
@@ -96,14 +104,18 @@ def private_methodology(**more: Any) -> dict[str, Any]:
 
 
 def run_actions(
-    w: World, cands: list[dict[str, Any]], *extra: str, init: bool = True
+    w: World,
+    cands: list[dict[str, Any]],
+    *extra: str,
+    init: bool = True,
+    report: str = REPORT,
 ) -> subprocess.CompletedProcess[str]:
     if init:
         f = w.write_json("facts.json", facts())
         r = w.tool("report", "init", "--repo", REPO, "--date", "2026-12-01", "--facts", str(f))
         assert r.returncode == 0, r.stderr
     c = w.write_json("cands.json", cands)
-    return w.tool("actions", "--repo", REPO, "--candidates", str(c), "--report", REPORT, *extra)
+    return w.tool("actions", "--repo", REPO, "--candidates", str(c), "--report", report, *extra)
 
 
 def report_text(w: World) -> str:
@@ -142,10 +154,24 @@ def test_kind_overrides_repo_both_ways(w: World) -> None:
 
 
 def test_a_candidate_without_kind_still_follows_repo(w: World) -> None:
-    r = run_actions(w, [cand("Old style", None, repo=FACTORY), cand("Plain", None)])
+    # public clients keep the old routing; private ones are covered by the privacy cases below
+    r = run_actions(
+        w, [cand("Old style", None, repo=FACTORY), cand("Plain", None)], "--visibility", "public"
+    )
     assert r.returncode == 0, r.stderr
     assert [i["title"] for i in w.created(FACTORY)] == ["Old style"]
     assert [i["title"] for i in w.created(REPO)] == ["Plain"]
+
+
+def test_a_private_client_candidate_without_kind_and_without_repo_stays_in_the_client_repo(
+    w: World,
+) -> None:
+    # refuses an implementation that treats every kind-less candidate as methodology
+    c = cand(PRIVATE_TITLE, None, body=PRIVATE_BODY)
+    r = run_actions(w, [c], "--visibility", "private")
+    assert r.returncode == 0, r.stderr
+    assert [i["title"] for i in w.created(REPO)] == [PRIVATE_TITLE]
+    assert w.created(FACTORY) == []
 
 
 def test_an_unknown_kind_stops_everything(w: World) -> None:
@@ -182,6 +208,45 @@ def test_public_client_methodology_issue_keeps_its_own_title_and_body(w: World) 
     issue = w.created(FACTORY)[0]
     assert issue["title"] == PRIVATE_TITLE
     assert PRIVATE_BODY in issue["body"]
+
+
+def test_the_retro_link_of_an_absolute_report_path_is_relative_to_the_root(w: World) -> None:
+    # refuses an implementation that links the --report argument as given
+    run_actions(w, [])
+    absolute = str((w.retros / "2026-12-01.md").resolve())
+    r = run_actions(
+        w, [cand("Fix the guard", "methodology")], "--visibility", "public", init=False,
+        report=absolute,
+    )  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    body = w.created(FACTORY)[0]["body"]
+    want = rf"^Retro: https://github\.com/{REPO}/blob/[^/\s]+/\.factory/retros/2026-12-01\.md\s*$"
+    assert re.search(want, body, re.M), body
+    everything = body + " ".join(" ".join(c) for c in w.state()["calls"])
+    drive = re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/]")
+    assert not drive.search(everything), everything
+    for fragment in ("Users", "pytest-of", w.base.name, "checkout", "\\", str(w.base)):
+        assert fragment not in everything, (fragment, everything)
+    assert str(w.base).replace("\\", "/") not in everything
+
+
+def test_a_report_path_outside_the_root_stops_everything(w: World) -> None:
+    # refuses an implementation that links whatever path it is given
+    run_actions(w, [])
+    before = report_text(w)
+    elsewhere = w.base / "elsewhere"
+    elsewhere.mkdir()
+    outside = elsewhere / "2026-12-01.md"
+    outside.write_text(before, encoding="utf-8")
+    r = run_actions(
+        w, [cand("Fix the guard", "methodology")], "--visibility", "public", init=False,
+        report=str(outside),
+    )  # fmt: skip
+    assert r.returncode == 2
+    assert "report" in r.stderr.lower(), r.stderr
+    assert w.writes() == []
+    assert report_text(w) == before
+    assert outside.read_text(encoding="utf-8") == before
 
 
 # ------------------------------------------------- private client: nothing from the client leaks
@@ -281,6 +346,56 @@ def test_public_text_that_names_the_client_stops_everything(
     r = run_actions(
         w, [private_methodology(**{field: text})], "--visibility", "private", init=False
     )
+    assert r.returncode == 2
+    assert "names the client" in r.stderr
+    nothing_happened(w, before)
+
+
+@pytest.mark.parametrize("target", [FACTORY, FACTORY.lower(), "shashkist/FACTORY"])
+@pytest.mark.parametrize("flags", [("--visibility", "private"), ()])
+def test_privacy_follows_the_target_repository_not_the_kind(
+    w: World, target: str, flags: tuple[str, ...]
+) -> None:
+    # refuses an implementation that checks `kind` only: no kind + repo=factory would be filed
+    # in the public repository with the client's own title and body
+    run_actions(w, [])
+    before = report_text(w)
+    c = cand(PRIVATE_TITLE, None, body=PRIVATE_BODY, repo=target)
+    r = run_actions(w, [cand("Fix the export", "code"), c], *flags, init=False)
+    assert r.returncode == 2
+    assert PRIVATE_TITLE in r.stderr, r.stderr
+    assert w.writes() == []
+    assert w.created(FACTORY) == [] and w.created(REPO) == []
+    nothing_happened(w, before)
+
+
+def test_a_candidate_without_kind_aimed_at_the_factory_is_filed_from_its_public_text(
+    w: World,
+) -> None:
+    # refuses an implementation that refuses outright, or one that falls back to title/body/link
+    c = cand(PRIVATE_TITLE, None, body=PRIVATE_BODY, repo=FACTORY)
+    c.update(public_title=PUBLIC_TITLE, public_body=PUBLIC_BODY)
+    r = run_actions(w, [c], "--visibility", "private")
+    assert r.returncode == 0, r.stderr
+    issues = w.created(FACTORY)
+    assert [i["title"] for i in issues] == [PUBLIC_TITLE]
+    assert PUBLIC_BODY in issues[0]["body"]
+    assert leaks(issues[0]["title"]) == [] and leaks(issues[0]["body"]) == []
+    assert "Retro:" not in issues[0]["body"]
+    assert not re.search(r"https?://", issues[0]["body"])
+    assert leaks(r.stdout) == [], r.stdout
+    for call in w.state()["calls"]:
+        if "-R" in call and call[call.index("-R") + 1].lower() == FACTORY.lower():
+            assert leaks(" ".join(call)) == [], call
+
+
+def test_a_candidate_without_kind_aimed_at_the_factory_gets_the_leak_check(w: World) -> None:
+    # refuses an implementation that checks the public text only for kind=methodology
+    run_actions(w, [])
+    before = report_text(w)
+    c = cand(PRIVATE_TITLE, None, body=PRIVATE_BODY, repo=FACTORY)
+    c.update(public_title=PUBLIC_TITLE, public_body="Seen in Acme/client-app#41")
+    r = run_actions(w, [c], "--visibility", "private", init=False)
     assert r.returncode == 2
     assert "names the client" in r.stderr
     nothing_happened(w, before)
@@ -477,6 +592,38 @@ def test_promote_with_an_unreadable_ledger_is_a_usage_error(w: World) -> None:
     assert r.returncode == 2
     assert "missing.md" in r.stderr
     assert "promote" not in r.stdout
+
+
+def test_the_same_ledger_given_twice_counts_once(w: World) -> None:
+    # refuses an implementation that sums the file with itself
+    files = ledgers(w, {"red-main": 1, "stale-claim": 2})
+    r = promote(w, [files[0], files[0]])
+    assert r.returncode == 0, r.stderr
+    assert lines_of(r) == ["promote stale-claim seen 2x in 1 ledger"]
+
+
+def test_the_same_ledger_in_another_spelling_counts_once(w: World) -> None:
+    # refuses an implementation that compares the path strings
+    files = ledgers(w, {"red-main": 1, "stale-claim": 2})
+    (w.base / "sub").mkdir()
+    spellings = [
+        str(files[0]),
+        str(w.base / "sub" / ".." / "ledger0.md"),
+        "../ledger0.md",
+        str(files[0]).replace("\\", "/"),
+    ]
+    for spelling in spellings[1:]:
+        argv = ["--ledger", spellings[0], "--ledger", spelling]
+        r = w.tool("promote", *argv)
+        assert r.returncode == 0, (spelling, r.stderr)
+        assert lines_of(r) == ["promote stale-claim seen 2x in 1 ledger"], spelling
+
+
+def test_a_repeated_ledger_does_not_add_to_the_other_ledgers_count(w: World) -> None:
+    # two distinct ledgers still sum: 1 + 1 over two files, not 1 + 1 + 1
+    files = ledgers(w, {"red-main": 1}, {"red-main": 1})
+    r = promote(w, [files[0], files[1], files[0]])
+    assert lines_of(r) == ["promote red-main seen 2x in 2 ledgers"]
 
 
 # ------------------------------------------------------------- the role, the docs
