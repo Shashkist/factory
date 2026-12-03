@@ -244,17 +244,11 @@ def test_unknown_agent_is_refused(tmp_path: Path) -> None:
 
 def project(
     tmp_path: Path,
-    exam: list[str] | None = None,
     edits: list[tuple[str, str, str]] | None = None,
 ) -> tuple[Path, Path]:
-    """A temp project: a copy of the plugin (optionally changed) and an optional profile."""
+    """A temp project: a copy of the plugin (optionally changed)."""
     repo = tmp_path / "repo"
     shutil.copytree(PLUGIN, repo / "plugin")
-    if exam is not None:
-        (repo / ".factory").mkdir()
-        (repo / ".factory" / "factory.yaml").write_text(
-            yaml.safe_dump({"methodology": "v0.3.0", "exam": exam}), encoding="utf-8"
-        )
     for rel, old, new in edits or []:
         f = repo / "plugin" / rel
         text = read(f).replace("\r\n", "\n")
