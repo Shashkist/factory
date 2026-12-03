@@ -37,6 +37,8 @@ _SECRET_RULES = (
     ("private-key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
 )
 _SECRET_REF = re.compile(r"\bsecrets(?:\.([A-Za-z_][\w-]*)|\[\s*['\"]([^'\"]+)['\"]\s*\])")
+_EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
+_ALL_SECRETS = re.compile(r"\bsecrets\b(?!\s*[.\[])")
 _SHA = re.compile(r"[0-9a-f]{40}")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _BUILTIN_SECRETS = {"GITHUB_TOKEN"}
@@ -198,6 +200,9 @@ def _facts(doc: dict[Any, Any]) -> Counter[Fact]:
             facts["new-secret-ref", "inherit"] += 1
         for dotted, quoted in _SECRET_REF.findall(value):
             facts["new-secret-ref", dotted or quoted] += 1
+        for expr in _EXPRESSION.findall(value):
+            if _ALL_SECRETS.search(expr):
+                facts["new-secret-ref", "all-secrets"] += 1
     return facts
 
 
@@ -212,6 +217,18 @@ def _judge(old: dict[Any, Any] | None, new: dict[Any, Any] | None) -> Counter[Fa
         covered = bool(jobs) and all("permissions" in j for j in jobs)
         if "permissions" in old and "permissions" not in new and not covered:
             facts["workflow-permissions", "permissions-removed"] += 1
+        if "permissions" not in new:
+            old_jobs, new_jobs = old.get("jobs"), new.get("jobs")
+            if isinstance(old_jobs, dict) and isinstance(new_jobs, dict):
+                for name, job in old_jobs.items():
+                    kept = new_jobs.get(name)
+                    if (
+                        isinstance(job, dict)
+                        and "permissions" in job
+                        and isinstance(kept, dict)
+                        and "permissions" not in kept
+                    ):
+                        facts["workflow-permissions", "permissions-removed"] += 1
     return +facts
 
 

@@ -82,6 +82,26 @@ def test_judge_reports_only_additions_and_a_removed_permissions_block():
     assert not rs._judge(old, None)
 
 
+def test_whole_secrets_context_is_a_finding():
+    old = rs._load(b"on: push\njobs:\n  a:\n    steps:\n      - run: echo ok\n")
+    new = rs._load(
+        b"on: push\njobs:\n  a:\n    steps:\n      - run: echo '${{ toJSON(secrets) }}'\n"
+    )
+    assert dict(rs._judge(old, new)) == {("new-secret-ref", "all-secrets"): 1}
+    named = rs._load(b"on: push\njobs:\n  a:\n    steps:\n      - run: echo ${{ secrets.X }}\n")
+    assert ("new-secret-ref", "all-secrets") not in rs._judge(old, named)
+
+
+def test_job_losing_permissions_is_a_finding_only_without_top_level_ones():
+    old = rs._load(b"on: push\njobs:\n  a:\n    permissions: {contents: read}\n    steps: []\n")
+    dropped = rs._load(b"on: push\njobs:\n  a:\n    steps: []\n")
+    assert dict(rs._judge(old, dropped)) == {("workflow-permissions", "permissions-removed"): 1}
+    kept = rs._load(b"on: push\njobs:\n  a:\n    permissions: {issues: read}\n    steps: []\n")
+    assert not rs._judge(old, kept)
+    top = rs._load(b"on: push\npermissions: {contents: read}\njobs:\n  a:\n    steps: []\n")
+    assert not rs._judge(old, top)
+
+
 def test_unparseable_yaml_is_not_a_workflow():
     assert rs._load(b"a: [unclosed") is None
     assert rs._load(b"- a list") is None
