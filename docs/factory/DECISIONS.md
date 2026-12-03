@@ -1388,3 +1388,22 @@ Round 3 confirmed the round 1 and 2 repros and found two more inputs where the t
 Decides: #326 round 5
 
 Round 4 approved 1545587. The branch was then rebased onto main 562500d as 205bdfe: the code and exam commits are identical (range-diff `=`), only the decisions-file commits moved because D108 now precedes D106. A fresh reviewer verified the rebase and re-ran the round 1-4 repros on 205bdfe; its verdict is posted as `Review round 5: APPROVE at 205bdfe (rebase of 1545587)`, the rebase marker form of D95. Round 5 is a re-approval of an unchanged change, not a new review round of findings; it is past the limit of 2 only by numbering.
+
+## D107 · #175: command shape for the docs drift check
+in force · factory · 2026-12-03 · revertible
+
+**Context.** #175 asks for a check that the docs say what the code does: commands quoted in docs that no longer exist, dead relative links, files the docs name that are gone; it must run in CI and never fail a PR on its own until the profile opts in. The issue names no command, output or profile key.
+**Decision.** `factory-tools docs check [--root DIR] [--profile PATH]`.
+- Scope: every Markdown file git tracks under the root (`git ls-files '*.md'`), except files under a `retros/` folder (dated records, not docs).
+- Three kinds, one line each on stdout, sorted by file then line: `<file>:<line>: <kind>: <target>`.
+  - `missing-command`: in inline code or a fenced code block, `factory-tools <word>` whose `<word>` is not a top-level `factory-tools` subcommand; `python <path>.py`, `python3 <path>.py` or `uv run [python] <path>.py` whose `<path>.py` does not exist (relative to the root); `python -m <module>` whose module is under a package of the root (its top-level folder exists in the root or `src/`) and has no `.py` file or package.
+  - `dead-link`: a Markdown link `[text](target)` whose target is relative (not `http:`, `https:`, `mailto:`, not starting with `#`) and does not exist, resolved from the linking file's folder; a `#anchor` or `?query` suffix is ignored.
+  - `missing-file`: an inline-code token that is a repository path (contains `/`, no space, none of `<>*?{}[]$`, no `://`, its first segment is an entry that exists at the root, and it does not start with `-`) and does not exist.
+- Output ends with a summary line: `docs check: <n> finding(s)` or `docs check: no drift`.
+- Exit codes: 0 when there is nothing to report or the profile does not opt in; 1 when findings exist and the profile says `docs_check: enforce`; 2 on a usage error (no git repository, an invalid profile).
+- Profile key `docs_check`: `report` (default, also when the key is absent) or `enforce`; any other value is a profile error. `report` never fails.
+- CI: the factory's own `CI` workflow runs `factory-tools docs check` as a step of an existing job; with the default `report` it prints and stays green.
+- Not in this issue (narrowed, follow-up issue): marking each closed issue's spec section as built, and writing the findings into retro report section 8.
+**Why.** One command, line-per-finding output like the drift check (D106), report-only by default so a new check cannot block merges in client repositories; enforcement is a one-line opt-in.
+**Alternatives.** Exit 1 on any finding and let CI use `continue-on-error` (fails locally and hides the opt-in in workflow YAML); scanning all text files (too many false positives); checking subcommands at every depth (the CLI tree is not stable enough yet).
+**Revert.** Revert the #175 commits; remove the `docs_check` key from profiles.
