@@ -38,6 +38,59 @@ DECISIONS = "docs/factory/DECISIONS.md"
 PROFILE = ".factory/factory.yaml"
 WORKFLOWS_DIR = ".github/workflows/"
 CLOSES = re.compile(r"^\s*closes\s+#(\d+)\s*$", re.IGNORECASE | re.MULTILINE)
+_FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+
+
+def closes_numbers(body: str) -> set[int]:
+    """Issue numbers of the `Closes #n` lines of a PR body (read anywhere in the text)."""
+    return {int(n) for n in CLOSES.findall(body)}
+
+
+def _prose_lines(body: str) -> list[str]:
+    """The lines of a body outside fenced code and HTML comments.
+
+    Fences follow CommonMark: backtick or tilde, closed by a line of the same character, at least
+    as long as the opener, with only white space after it; an unclosed fence runs to the end.
+    """
+    out: list[str] = []
+    fence = ""
+    comment = False
+    for raw in body.split("\n"):
+        line = raw.rstrip("\r")
+        if fence:
+            closer = r"^ {0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}[ \t]*$"
+            if re.match(closer, line):
+                fence = ""
+            continue
+        if comment:
+            comment = "-->" not in line
+            continue
+        opener = _FENCE_OPEN.match(line)
+        if opener and not (opener.group(1)[0] == "`" and "`" in opener.group(2)):
+            fence = opener.group(1)
+            continue
+        if "<!--" in line and "-->" not in line[line.rindex("<!--") :]:
+            comment = True
+            continue
+        out.append(line)
+    return out
+
+
+def part_of_numbers(body: str, repo: str | None = None) -> set[int]:
+    """Issue numbers of the lines that are only `Part of #n` (or `Part of <repo>#n`).
+
+    A line counts up to three leading spaces, with plain spaces between the words, outside fenced
+    code and HTML comments; nothing is stripped inside a line, and blockquote and list lines never
+    match. `repo` is the pull request's own repository, the only qualified form that counts.
+    """
+    qualified = "(?:" + re.escape(repo) + ")?" if repo else ""
+    pattern = re.compile(r"^ {0,3}part +of +" + qualified + r"#(\d+) *$", re.IGNORECASE)
+    return {int(m.group(1)) for m in map(pattern.match, _prose_lines(body)) if m}
+
+
+def claimed_numbers(body: str, repo: str | None = None) -> set[int]:
+    """Issue numbers a PR body claims: `Closes #n` lines and line-anchored `Part of #n` lines."""
+    return closes_numbers(body) | part_of_numbers(body, repo)
 
 
 def _is_exam_integrity(name: str) -> bool:
@@ -717,8 +770,9 @@ def _commit_reasons(
 
 def _claim_reasons(pr: dict[str, Any], session: str, gh: claims.Run) -> list[str]:
     reasons = []
-    closed = {int(n) for n in CLOSES.findall(pr.get("body") or "")}
     pr_repo = (pr.get("url") or "").split("/pull/")[0].lower()
+    own = re.search(r"github\.com/([^/\s]+/[^/\s]+)$", pr_repo)
+    closed = claimed_numbers(pr.get("body") or "", own.group(1) if own else None)
     for ref in pr.get("closingIssuesReferences") or []:
         ref_repo = (ref.get("url") or "").split("/issues/")[0].lower()
         if pr_repo and ref_repo and ref_repo != pr_repo:
@@ -780,7 +834,7 @@ def decide(
             reasons.append("the latest verdict is not an APPROVE at the head, past the limit")
         refs = {int(pr["number"])}
         refs |= {int(r["number"]) for r in pr.get("closingIssuesReferences") or []}
-        refs |= {int(n) for n in CLOSES.findall(pr.get("body") or "")}
+        refs |= closes_numbers(pr.get("body") or "")
         numbers = sorted({v[0] for v in extra})
         decided = _decided_rounds(_d_entries(decisions), refs, numbers)
         for k in numbers:
