@@ -39,6 +39,7 @@ STANDBY_GAP_MINUTES = 5.0  # a tick that ran this far over on either clock is a 
 LOG_CAP = 1024 * 1024  # runner.log is rotated above this size
 LOCK_BYTE = 4096  # Windows locks this byte, so the pid in the first bytes stays readable
 AGENTS = ("claude", "opencode")
+OPENCODE_SKILLS_SWITCH = "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS"
 REVIEW = "status:in-review"
 REQUESTS = ("connect-repo", "disconnect-repo")
 
@@ -400,6 +401,9 @@ def run_pass(
     env = dict(os.environ)
     if agent == "claude":
         env["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] = BG_WAIT_MS
+    if agent == "opencode":
+        # The method comes from the export; the user's personal ~/.claude/skills are noise.
+        env[OPENCODE_SKILLS_SWITCH] = "1"
     try:
         proc = subprocess.Popen(
             pass_argv(agent, exe, minutes),
