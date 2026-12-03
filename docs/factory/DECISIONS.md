@@ -1274,3 +1274,21 @@ Decides: #302 round 5
 **Why.** Both items are prose with a named rule and repro; the code and the exam are unchanged since round 3.
 **Alternatives.** Drop the reviewer step to a new issue (leaves the criterion unmet).
 **Revert.** Revert f154ced; round 4 findings return as open.
+
+
+## D102 · #172: error triage choices the exam left open
+in force · factory · 2026-12-03 · revertible
+
+**Context.** PR #303 review round 1 (CHANGES at c8dd96f) found four blocking items; the round 2 branch `f/172-error-triage-2` adds exam cases for them (0b71b71) and the fixes (a2ec913). These choices are not pinned by the exam.
+**Decision.**
+- The tool's own login (`gh api user --jq .login`) is read once per poll, after the dry-run decision; a failed read is exit 4 with no write. Only the issue body and comments by that login are state.
+- The count to beat is the largest of the body's `Count:` and the tool's own comment counts (at most 18 digits; longer is ignored). After every count or reopen comment the body's `Count:` (and `Release:` on reopen) line is edited too, so the body is the durable state past 100 comments; when the comment list is exactly 100 long the release is read from the body only.
+- Reopen still fires on any different release, not only a newer one: the exam's contract says "release differs" (review non-blocking 6 kept for later).
+- The title class is `metadata.type`, else the text before the first colon, only when it is identifier-shaped, at most 60 characters, unchanged by the scrubber and not token-shaped (`xx_live`, `xx_test`, `sntry`, `eyJ` prefixes, more than 3 digits); otherwise the fixed word `Error`.
+- The link is accepted only as a plain https URL with a strict character set; it is not restricted to the `FACTORY_SENTRY_URL` host, because the exam's own permalinks use another host. `FACTORY_SENTRY_URL` must be https (http only for loopback): otherwise exit 2 before any request. The token is never sent on a redirect: a 3xx is exit 4.
+- `type:error` and `source:sentry` are created with `gh label create --force` right before the first issue a poll opens; a poll that opens nothing makes no label call. Priority stays fixed by count (`priority:p0-p2`), not the profile's label map.
+- `retro collect` reads the largest count over all comments (display only, no viewer lookup), so a stranger's comment can inflate the retro's list but never a decision.
+- The hourly cap race between two concurrent passes, wiring `signals poll` into the skill's orient step, the profile label map and the Sentry id in the title stay open: follow-up issue.
+**Why.** Each choice is the smallest that meets the round 1 rules (state only from the tool's own text, the token only to the configured origin, outside values inert) and keeps every older exam case as strict as it is.
+**Alternatives.** Hidden marker comments instead of the body line (more parsing); restricting the link host (breaks the older exam); a newer-release comparison (contradicts the exam's contract).
+**Revert.** Revert a2ec913 and this entry; round 1 findings return as open.
