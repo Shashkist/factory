@@ -103,7 +103,8 @@ def test_part_of_without_any_claim_holds(make):
 
 def test_part_of_with_a_released_claim_holds(make):
     gh = make(body="Part of #5\n")
-    gh.issues["5"] = [claim_comment(), claim_comment(released=True)]
+    # A release edits the claim comment itself: one comment, now in its released form.
+    gh.issues["5"] = [claim_comment(released=True)]
     code, lines = gh.run()
     assert code == 1 and "claim for #5" in lines[0], lines
 
