@@ -147,6 +147,14 @@ flaky:
   quarantine: lf_quarantine
 ```
 
+### `docs_check`
+
+Optional. Whether `factory-tools docs check` fails on findings: `report` (the default, also when the key is absent) prints them and exits 0, `enforce` exits 1 when there are any. Any other value is an error.
+
+```yaml
+docs_check: report
+```
+
 ## `research_hints`
 
 List of strings: places to look when a design question needs research. Default: `[]`.

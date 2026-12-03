@@ -25,6 +25,7 @@ jobs:
       - run: uv run ruff check .
       - run: uv run mypy src
       - run: uv run pytest tests/unit -q
+      - run: uv run factory-tools docs check
 
   # The pin is a full SHA of main, so a PR runs main's judge, never its own (D25).
   # Move the pin with a PR when the judge on main changes; it follows a release tag (#82).
