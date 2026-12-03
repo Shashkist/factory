@@ -43,3 +43,22 @@ def test_promotions_sum_counts_and_skip_retired() -> None:
     assert rr.promotions([a, b]) == [("x", 3, 2)]
     assert rr.promotions([[entry("z", 2)]]) == [("z", 2, 1)]
     assert rr.promotions([[entry("z", 1)]]) == []
+
+
+def test_public_text_leak_check_ignores_punctuation_and_case() -> None:
+    got = rr._public_text(cand(public_title="T", public_body="the ClientApp repo"), CLIENT)
+    assert isinstance(got, str) and "names the client" in got
+
+
+def test_root_is_an_existing_directory(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert rr._root(str(tmp_path / "none.yaml")).is_dir()
+
+
+def test_promote_counts_a_ledger_given_twice_once(tmp_path, capsys) -> None:
+    from types import SimpleNamespace
+
+    f = tmp_path / "L.md"
+    f.write_text("# Lessons\n\n## L1 · t\ncause: c\nstatus: open\ncount: 1\n", encoding="utf-8")
+    rr.run_promote(SimpleNamespace(ledger=[str(f), str(tmp_path / "." / "L.md")]))
+    assert "no promotion candidates" in capsys.readouterr().out

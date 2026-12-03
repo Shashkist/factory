@@ -487,7 +487,7 @@ Which root causes recur (feedback into the methodology). Read-only: no `gh` call
 factory-tools retro promote --ledger FILE [--ledger FILE ...]
 ```
 
-Each `FILE` is a lessons ledger (#167). Entries are keyed by `cause`; `status: retired` entries are left out. A cause is a candidate when the sum of its `count` over all ledgers is at least 2 (in two ledgers, or twice in one). One line each, `promote <cause> seen <n>x in <k> ledger(s)`, highest `n` first, then by cause; none: `no promotion candidates`. Nothing else of an entry (title, text, link, ledger path) is printed. Exit 0; exit 2 for no `--ledger` or an unreadable file.
+Each `FILE` is a lessons ledger (#167). Entries are keyed by `cause`; `status: retired` entries are left out. A cause is a candidate when the sum of its `count` over all ledgers is at least 2 (in two ledgers, or twice in one). One line each, `promote <cause> seen <n>x in <k> ledger(s)`, highest `n` first, then by cause; none: `no promotion candidates`. A ledger given more than once (by resolved path) counts once. Entries marked `enforced` are listed too, not only `open` ones. Nothing else of an entry (title, text, link, ledger path) is printed. Exit 0; exit 2 for no `--ledger` or an unreadable file.
 
 ### `factory-tools retro security`
 

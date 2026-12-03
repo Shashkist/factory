@@ -251,9 +251,29 @@ def _public_text(c: dict[str, Any], client: str) -> tuple[str, str] | str:
         return f"{name}: no public_title and public_body"
     owner, _, repo = client.lower().partition("/")
     low = f"{title}\n{body}".lower()
-    if any(t in low for t in (client.lower(), owner, repo)):
+    flat = re.sub(r"[^a-z0-9]", "", low)
+    tokens = (client.lower(), owner, repo)
+    flat_tokens = (re.sub(r"[^a-z0-9]", "", t) for t in tokens)
+    if any(t in low for t in tokens) or any(t and t in flat for t in flat_tokens):
         return f"{name}: the public text names the client"
     return title, body
+
+
+def _root(profile: str) -> Path:
+    """The client repository root: the git top level, else the profile root, else the cwd."""
+    try:
+        r = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+            encoding="utf-8", errors="replace",
+        )  # fmt: skip
+        if r.returncode == 0 and r.stdout.strip():
+            return Path(r.stdout.strip()).resolve()
+    except OSError:
+        pass
+    try:
+        return retro.load_context(profile)[1].resolve()
+    except Exception:  # noqa: BLE001 - any trouble reading a profile falls back to the cwd
+        return Path.cwd().resolve()
 
 
 def _with_actions(text: str, opened: list[str], watched: list[str]) -> str:
@@ -307,10 +327,19 @@ def run_actions(args: Any) -> int:
     texts: dict[int, tuple[str, str]] = {}  # id(candidate) -> the title and body that are sent
     for c in ranked:
         own = c.get("body") or ""
-        if c.get("kind") != "methodology" or _target(c, args.repo).lower() == args.repo.lower():
+        target = _target(c, args.repo).lower()
+        if target != FACTORY_REPO.lower() or args.repo.lower() == target:
             texts[id(c)] = (c["title"], own)
-        elif args.visibility == "public":
-            link = f"https://github.com/{args.repo}/blob/HEAD/{Path(args.report).as_posix()}"
+        elif getattr(args, "visibility", "private") == "public":
+            if c.get("kind") != "methodology":
+                texts[id(c)] = (c["title"], own)
+                continue
+            try:
+                root = _root(getattr(args, "profile", profile_mod.DEFAULT_PATH))
+                rel = report.resolve().relative_to(root).as_posix()
+            except ValueError:
+                return _usage("retro actions: nothing posted. the report is outside the repository")
+            link = f"https://github.com/{args.repo}/blob/HEAD/{rel}"
             texts[id(c)] = (c["title"], f"{own}\n\nRetro: {link}".lstrip("\n"))
         else:
             pub = _public_text(c, args.repo)
@@ -400,8 +429,13 @@ def promotions(ledgers: list[list[lessons.Entry]]) -> list[tuple[str, int, int]]
 
 def run_promote(args: Any) -> int:
     ledgers = []
+    seen_paths: set[Path] = set()
     for path in args.ledger:
         try:
+            key = Path(path).resolve()
+            if key in seen_paths:
+                continue
+            seen_paths.add(key)
             ledgers.append(lessons.entries_of(lessons.parse(Path(path).read_text("utf-8-sig"))))
         except (OSError, UnicodeDecodeError) as exc:
             return _usage(f"retro promote: cannot read {path}: {exc}")
