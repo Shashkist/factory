@@ -2,7 +2,9 @@
 
 Offline and read-only: reads the commits of a window with ``git`` (never ``gh``), an optional
 dependency audit and an optional guard log. Writes no file. A secret is reported by file, line and
-rule only: never the value, a part of it or a hash.
+rule only: never the value, a part of it or a hash. Every piece of text copied from the repository
+into the output (a path, a rule taken from a workflow, a name from an audit) passes the same secret
+filter as file content; git's own error text and the command-line argument are never printed.
 """
 
 from __future__ import annotations
@@ -17,91 +19,85 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
-_HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-_WORKFLOW = re.compile(r"^\.github/workflows/[^/]+\.ya?ml$")
+_WORKFLOW = re.compile(
+    r"^\.github/(?:workflows/[^/]+|actions/(?:.+/)?action)\.ya?ml$"
+)  # fmt: skip
 _SECRET_RULES = (
     ("github-token", re.compile(r"gh[pousr]_[A-Za-z0-9]{36}")),
+    ("github-fine-grained-token", re.compile(r"github_pat_[A-Za-z0-9_]{82}")),
+    ("anthropic-api-key", re.compile(r"sk-ant-[A-Za-z0-9_-]{40,}")),
+    ("openai-api-key", re.compile(r"sk-proj-[A-Za-z0-9_-]{20,}")),
+    ("google-api-key", re.compile(r"AIza[0-9A-Za-z_-]{35}")),
+    ("stripe-live-key", re.compile(r"\b[rs]k_live_[0-9A-Za-z]{16,}")),
     ("aws-access-key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
     ("slack-token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}")),
     ("private-key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
 )
-_PERM_ALL = re.compile(r"^\s*permissions:\s*write-all\b")
-_PERM_SCOPE = re.compile(r"^\s*([A-Za-z][\w-]*):\s*write\s*(?:#.*)?$")
-_USES = re.compile(r"^\s*(?:-\s*)?uses:\s*['\"]?([\w.-]+/[\w.-]+(?:/[^\s@'\"]*)?)@([^\s'\"#]+)")
-_PRT = re.compile(r"\bpull_request_target\b")
-_SECRET_REF = re.compile(r"\$\{\{\s*secrets\.([A-Za-z0-9_]+)\s*\}\}")
+_SECRET_REF = re.compile(r"\bsecrets(?:\.([A-Za-z_][\w-]*)|\[\s*['\"]([^'\"]+)['\"]\s*\])")
 _SHA = re.compile(r"[0-9a-f]{40}")
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _BUILTIN_SECRETS = {"GITHUB_TOKEN"}
 _VULNERABILITIES = {"secret", "dependency"}
+_PATH_PLACEHOLDER = "redacted-path"
+_SUBMODULE = "160000"
+
+Fact = tuple[str, str]
 
 
 class NoVerdict(Exception):
-    pass
+    """The scan could not run. The message is a fixed reason: never git text or an argument."""
 
 
-def _git(*args: str) -> str:
-    cmd = ["git", "-c", "core.quotepath=off", *args]
-    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if r.returncode != 0:
-        lines = (r.stderr or "git failed").strip().splitlines()
-        raise NoVerdict(lines[-1] if lines else "git failed")
+def _git(*args: str, ok: tuple[int, ...] = (0,)) -> bytes:
+    try:
+        r = subprocess.run(["git", *args], capture_output=True)
+    except OSError as exc:
+        raise NoVerdict("git is not available") from exc
+    if r.returncode not in ok:
+        raise NoVerdict("git could not read the history")
     return r.stdout
 
 
-def _window(since: str) -> tuple[list[str], str | None, date]:
-    """The commits (oldest first), the base ref for the start-of-range files, the start date."""
+def _text(raw: bytes) -> str:
+    return raw.decode("utf-8", errors="replace")
+
+
+def _safe(value: Any, placeholder: str = "redacted") -> str:
+    """One word for the output: a secret-shaped value is replaced, white space becomes ``_``."""
+    text = str(value)
+    if secret_rule(text):
+        return placeholder
+    return re.sub(r"\s+", "_", text.strip()) or "_"
+
+
+def _window(since: str) -> tuple[str | None, date]:
+    """The base of the range (None: all of HEAD's history) and the start date of the window.
+
+    The range is the commits reachable from HEAD and not from the base. A ref is its own base; for
+    a date the base is the newest commit on HEAD's first-parent line committed before that date.
+    """
+    if since.startswith("-"):
+        raise NoVerdict("unknown start of the window")
     if _DATE.fullmatch(since):
         try:
             start = date.fromisoformat(since)
         except ValueError as exc:
-            raise NoVerdict(f"bad date {since}") from exc
+            raise NoVerdict("bad date") from exc
         floor = int(datetime(start.year, start.month, start.day, tzinfo=UTC).timestamp())
-        rows = _git("log", "--no-merges", "--reverse", "--format=%H %ct", "HEAD").splitlines()
-        hist = [r.split() for r in rows if r.strip()]
-        shas = [h[0] for h in hist if int(h[1]) >= floor]
-        base = None
-        if shas:
-            r = subprocess.run(
-                ["git", "rev-parse", "--verify", "-q", shas[0] + "^"],
-                capture_output=True, text=True, encoding="utf-8", errors="replace",
-            )  # fmt: skip
-            base = r.stdout.strip() if r.returncode == 0 else None
-        return shas, base, start
-    try:
-        _git("rev-parse", "--verify", "-q", since + "^{commit}")
-    except NoVerdict as exc:
-        raise NoVerdict(f"unknown ref {since}") from exc
-    shas = _git("rev-list", "--no-merges", "--reverse", f"{since}..HEAD").split()
-    stamp = _git("show", "-s", "--format=%cI", since + "^{commit}").strip()
-    return shas, since, datetime.fromisoformat(stamp).astimezone(UTC).date()
-
-
-def added_lines(diff: str) -> Iterator[tuple[str, int, str]]:
-    """``(file, line number, text)`` of every added line of a ``-U0`` diff."""
-    path: str | None = None
-    old_rem = new_rem = new_no = 0
-    for raw in diff.splitlines():
-        if old_rem > 0 or new_rem > 0:
-            if raw.startswith("+"):
-                if path:
-                    yield path, new_no, raw[1:]
-                new_no += 1
-                new_rem -= 1
-            elif raw.startswith("-"):
-                old_rem -= 1
-            elif raw.startswith(" "):
-                new_no += 1
-                new_rem -= 1
-                old_rem -= 1
-            continue
-        if raw.startswith("+++ "):
-            path = None if raw.endswith("/dev/null") else raw[6:]
-        m = _HUNK.match(raw)
-        if m:
-            old_rem = int(m.group(1) or 1)
-            new_no = int(m.group(2))
-            new_rem = int(m.group(3) or 1)
+        rows = _text(_git("log", "--first-parent", "--format=%H %ct", "HEAD")).splitlines()
+        for row in rows:
+            sha, _, stamp = row.partition(" ")
+            if stamp.isdigit() and int(stamp) < floor:
+                return sha, start
+        return None, start
+    rev = _text(_git("rev-parse", "--verify", "-q", f"{since}^{{commit}}", ok=(0, 1, 128))).strip()
+    if not rev:
+        raise NoVerdict("unknown start of the window")
+    stamp = _text(_git("show", "-s", "--format=%cI", rev)).strip()
+    return rev, datetime.fromisoformat(stamp).astimezone(UTC).date()
 
 
 def secret_rule(text: str) -> str | None:
@@ -111,89 +107,224 @@ def secret_rule(text: str) -> str | None:
     return None
 
 
-def action_rule(text: str) -> str | None:
-    """``owner/repo@x`` for a ``uses:`` line whose ref is not a 40 hex commit, else None."""
-    m = _USES.match(text)
-    if m and not _SHA.fullmatch(m.group(2)):
-        return f"{m.group(1)}@{m.group(2)}"
-    return None
+def added_lines(old: bytes, new: bytes) -> list[tuple[int, str]]:
+    """``(line number, text)`` of the lines of ``new`` that ``old`` does not account for.
 
-
-def permission_rule(text: str, context: list[str] | None) -> str | None:
-    """``write-all`` or ``<scope>-write``; the scope form needs a ``permissions:`` parent.
-
-    ``context`` is the lines of the file above the added one, nearest last.
+    A multiset comparison: a moved line is not added. Binary content is read as text.
     """
-    if _PERM_ALL.match(text):
-        return "write-all"
-    m = _PERM_SCOPE.match(text)
-    if not m or context is None:
+    pool = Counter(_text(old).split("\n")) if old else Counter()
+    out = []
+    for no, line in enumerate(_text(new).split("\n"), 1):
+        if pool[line] > 0:
+            pool[line] -= 1
+        else:
+            out.append((no, line))
+    return out
+
+
+# ---- workflow structure ---------------------------------------------------------------------
+
+
+def _load(blob: bytes) -> dict[Any, Any] | None:
+    if not blob:
         return None
-    indent = len(text) - len(text.lstrip())
-    for above in reversed(context):
-        if not above.strip():
+    try:
+        doc = yaml.safe_load(_text(blob))
+    except (yaml.YAMLError, ValueError, RecursionError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def _walk(node: Any, key: Any = None) -> Iterator[tuple[Any, Any]]:
+    """Every scalar with the key it hangs under (the nearest mapping key)."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield from _walk(v, k)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _walk(v, key)
+    else:
+        yield key, node
+
+
+def _permission_rules(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return ["write-all"] if value.strip() == "write-all" else []
+    if isinstance(value, dict):
+        return [f"{k}-write" for k, v in value.items() if str(v).strip() == "write"]
+    return []
+
+
+def action_rule(uses: str) -> str | None:
+    """``name@ref`` for a ``uses`` value that is not pinned (40 hex, or a docker digest)."""
+    uses = uses.strip()
+    if uses.startswith("./") or not uses:
+        return None
+    if uses.startswith("docker://"):
+        return None if _DIGEST.search(uses) else uses
+    name, _, ref = uses.rpartition("@")
+    if not name:
+        return f"{ref}@none"
+    return None if _SHA.fullmatch(ref) else f"{name}@{ref}"
+
+
+def _triggers_pull_request_target(doc: dict[Any, Any]) -> bool:
+    on = doc.get("on", doc.get(True))
+    if isinstance(on, str):
+        return on.strip() == "pull_request_target"
+    if isinstance(on, list | dict):
+        return "pull_request_target" in on
+    return False
+
+
+def _jobs(doc: dict[Any, Any]) -> list[dict[Any, Any]]:
+    jobs = doc.get("jobs")
+    return [j for j in jobs.values() if isinstance(j, dict)] if isinstance(jobs, dict) else []
+
+
+def _facts(doc: dict[Any, Any]) -> Counter[Fact]:
+    facts: Counter[Fact] = Counter()
+    for owner in (doc, *_jobs(doc)):
+        for rule in _permission_rules(owner.get("permissions")):
+            facts["workflow-permissions", rule] += 1
+    if _triggers_pull_request_target(doc):
+        facts["pull-request-target", "pull_request_target"] += 1
+    for key, value in _walk(doc):
+        if not isinstance(value, str):
             continue
-        if len(above) - len(above.lstrip()) < indent:
-            return f"{m.group(1)}-write" if above.strip().startswith("permissions:") else None
-    return None
+        if key == "uses" and (unpinned := action_rule(value)):
+            facts["unpinned-action", unpinned] += 1
+        if key == "secrets" and value.strip() == "inherit":
+            facts["new-secret-ref", "inherit"] += 1
+        for dotted, quoted in _SECRET_REF.findall(value):
+            facts["new-secret-ref", dotted or quoted] += 1
+    return facts
 
 
-def new_secret_refs(text: str, known: set[str]) -> list[str]:
-    return [n for n in _SECRET_REF.findall(text) if n not in known and n not in _BUILTIN_SECRETS]
+def _judge(old: dict[Any, Any] | None, new: dict[Any, Any] | None) -> Counter[Fact]:
+    """The facts the new version adds over the old one (a missing old one adds all)."""
+    if new is None:
+        return Counter()
+    facts = _facts(new)
+    if old is not None:
+        facts -= _facts(old)
+        jobs = _jobs(new)
+        covered = bool(jobs) and all("permissions" in j for j in jobs)
+        if "permissions" in old and "permissions" not in new and not covered:
+            facts["workflow-permissions", "permissions-removed"] += 1
+    return +facts
 
 
-def _base_secret_names(base: str | None) -> set[str]:
+# ---- scanning the window --------------------------------------------------------------------
+
+
+class _Blobs:
+    def __init__(self) -> None:
+        self._cache: dict[str, bytes] = {}
+
+    def get(self, sha: str) -> bytes:
+        if not sha.strip("0"):
+            return b""
+        if sha not in self._cache:
+            self._cache[sha] = _git("cat-file", "blob", sha)
+        return self._cache[sha]
+
+
+def _changes(sha: str, parent: str | None) -> dict[str, tuple[str, str, str, str]]:
+    """``path -> (old blob, new blob, status letter, new mode)`` between a parent and a commit."""
+    args = ["diff-tree", "-z", "-r", "--no-renames", "--no-commit-id"]
+    args += [parent, sha] if parent else ["--root", sha]
+    tokens = _text(_git(*args)).split("\0")
+    out: dict[str, tuple[str, str, str, str]] = {}
+    i = 0
+    while i < len(tokens) - 1:
+        if tokens[i].startswith(":"):
+            f = tokens[i][1:].split(" ")
+            out[tokens[i + 1]] = (f[2], f[3], f[4][:1], f[1])
+            i += 2
+        else:
+            i += 1
+    return out
+
+
+def _known_secret_names(base: str | None, blobs: _Blobs) -> set[str]:
+    """Secret names referenced by the workflows and composite actions at the start of the range."""
     if not base:
         return set()
-    r = subprocess.run(
-        ["git", "grep", "-h", "-o", "-E", r"secrets\.[A-Za-z0-9_]+", base, "--",
-         ".github/workflows"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-    )  # fmt: skip
-    return {x.split(".", 1)[1] for x in r.stdout.split()}
+    names: set[str] = set()
+    for entry in _text(_git("ls-tree", "-r", "-z", base)).split("\0"):
+        meta, _, path = entry.partition("\t")
+        fields = meta.split()
+        if len(fields) != 3 or fields[1] != "blob" or not _WORKFLOW.match(path):
+            continue
+        doc = _load(blobs.get(fields[2]))
+        if doc is not None:
+            names |= {r for k, r in _facts(doc) if k == "new-secret-ref"}
+    return names
 
 
-def scan_commits(shas: list[str], base: str | None) -> list[str]:
-    known = _base_secret_names(base)
+def _scan_commit(sha: str, parents: list[str], known: set[str], blobs: _Blobs) -> list[str]:
     found: list[str] = []
-    for sha in shas:
-        diff = _git("show", "--format=", "-p", "-U0", "--no-color", "--no-ext-diff",
-                    "--no-renames", sha)  # fmt: skip
-        files: dict[str, list[str]] = {}
-        for path, no, text in added_lines(diff):
-            at = f"{path}:{no}"
-            rule = secret_rule(text)
-            if rule:
-                found.append(f"secret {at} {rule}")
-            if not _WORKFLOW.match(path):
-                continue
-            if path not in files:
-                files[path] = _git("show", f"{sha}:{path}").splitlines()
-            perm = permission_rule(text, files[path][: no - 1])
-            if perm:
-                found.append(f"workflow-permissions {at} {perm}")
-            act = action_rule(text)
-            if act:
-                found.append(f"unpinned-action {at} {act}")
-            if _PRT.search(text.split("#", 1)[0]):
-                found.append(f"pull-request-target {at} pull_request_target")
-            for name in new_secret_refs(text, known):
-                found.append(f"new-secret-ref {at} {name}")
+    per_parent = [_changes(sha, p) for p in parents] or [_changes(sha, None)]
+    for path in sorted(set.intersection(*(set(c) for c in per_parent))):
+        ents = [c[path] for c in per_parent]
+        if any(e[3] == _SUBMODULE for e in ents):
+            continue
+        shown = _safe(path, _PATH_PLACEHOLDER)
+        rule = secret_rule(path)
+        if rule and all(e[2] == "A" for e in ents):
+            found.append(f"secret {_PATH_PLACEHOLDER} {rule}")
+        # A merge is judged by what it adds over every parent (a resolution), not what it merges.
+        adds = [added_lines(blobs.get(e[0]), blobs.get(e[1])) for e in ents]
+        texts = [{t for _, t in a} for a in adds]
+        for no, text in adds[0]:
+            line_rule = secret_rule(text)
+            if line_rule and all(text in t for t in texts):
+                found.append(f"secret {shown}:{no} {line_rule}")
+        if _WORKFLOW.match(path):
+            facts: Counter[Fact] | None = None
+            for e in ents:
+                old = _load(blobs.get(e[0]))
+                one = _judge(old, _load(blobs.get(e[1])))
+                facts = one if facts is None else facts & one
+            for kind, name in sorted(facts or ()):
+                if kind != "new-secret-ref" or name not in known | _BUILTIN_SECRETS:
+                    found.append(f"{kind} {shown} {_safe(name)}")
+    return found
+
+
+def scan_window(base: str | None) -> list[str]:
+    blobs = _Blobs()
+    known = _known_secret_names(base, blobs)
+    rng = f"{base}..HEAD" if base else "HEAD"
+    log = _text(_git("log", "-z", "--reverse", "--format=%H %P%n%B", rng))
+    found: list[str] = []
+    for record in log.split("\0"):
+        head, _, message = record.lstrip("\n").partition("\n")
+        ids = head.split()
+        if not ids:
+            continue
+        rule = secret_rule(message)
+        if rule:
+            found.append(f"secret commit-message {rule}")
+        found += _scan_commit(ids[0], ids[1:], known, blobs)
     return list(dict.fromkeys(found))
+
+
+# ---- audit and guard log --------------------------------------------------------------------
 
 
 def read_audit(path: str) -> list[str]:
     """``dependency <package> <vuln id>`` per vulnerability; descriptions are never read out."""
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
-        deps = data["dependencies"]
         out = []
-        for dep in deps:
+        for dep in data["dependencies"]:
             for vuln in dep.get("vulns") or []:
-                out.append(f"dependency {_word(dep['name'])} {_word(vuln['id'])}")
+                out.append(f"dependency {_safe(dep['name'])} {_safe(vuln['id'])}")
         return out
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-        raise NoVerdict(f"{path}: not a readable audit ({type(exc).__name__})") from exc
+        raise NoVerdict("the audit file is not a readable pip-audit JSON file") from exc
 
 
 def read_guard_denials(path: str, start: date) -> Counter[str]:
@@ -201,21 +332,17 @@ def read_guard_denials(path: str, start: date) -> Counter[str]:
     try:
         text = Path(path).read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
-        raise NoVerdict(f"{path}: not readable ({type(exc).__name__})") from exc
+        raise NoVerdict("the guard log is not readable") from exc
     counts: Counter[str] = Counter()
     for line in text.splitlines():
         try:
             rec: Any = json.loads(line)
             if rec["decision"] != "deny" or date.fromisoformat(str(rec["at"])[:10]) < start:
                 continue
-            counts[_word(rec["rule"])] += 1
+            counts[_safe(rec["rule"])] += 1
         except (ValueError, KeyError, TypeError):
             continue
     return counts
-
-
-def _word(value: Any) -> str:
-    return re.sub(r"\s+", "_", str(value).strip()) or "_"
 
 
 def route(finding: str, visibility: str) -> str:
@@ -226,13 +353,13 @@ def route(finding: str, visibility: str) -> str:
 
 def run_command(args: Any) -> int:
     try:
-        shas, base, start = _window(args.since)
-        findings = scan_commits(shas, base)
+        base, start = _window(args.since)
+        findings = scan_window(base)
         if args.audit:
             findings += read_audit(args.audit)
         guard: list[str] = []
         if args.guard_log:
-            name = Path(args.guard_log).name
+            name = _safe(Path(args.guard_log).name)
             counts = read_guard_denials(args.guard_log, start)
             guard = [f"guard-denial {name} {r} count={n}" for r, n in sorted(counts.items())]
             guard.append(f"guard-denials total={sum(counts.values())}")

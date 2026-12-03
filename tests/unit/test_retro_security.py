@@ -1,4 +1,4 @@
-"""Unit tests for the parsing helpers of ``retro security``."""
+"""Unit tests for the helpers of ``retro security``."""
 
 import json
 from datetime import date
@@ -9,56 +9,91 @@ import pytest
 from factory_tools import retro_security as rs
 
 TOKEN = "gh" + "p_" + "A1" * 18
-DIFF = """diff --git a/a.txt b/a.txt
---- a/a.txt
-+++ b/a.txt
-@@ -3,0 +4,2 @@ ctx
-+one
-++++ two
-@@ -9 +11 @@
--old
-+new
-diff --git a/gone.txt b/gone.txt
---- a/gone.txt
-+++ /dev/null
-@@ -1 +0,0 @@
--x
-"""
+FINE = "github" + "_pat_" + "a" * 82
+ANTHROPIC = "sk" + "-ant-" + "x" * 44
 
 
-def test_added_lines_numbers_and_ignores_removed():
-    assert list(rs.added_lines(DIFF)) == [
-        ("a.txt", 4, "one"),
-        ("a.txt", 5, "+++ two"),
-        ("a.txt", 11, "new"),
-    ]
+def test_added_lines_numbers_and_ignores_moved_lines():
+    old = b"a\nb\nc"
+    new = b"c\na\nnew\nb\nnew"
+    assert rs.added_lines(old, new) == [(3, "new"), (5, "new")]
+    assert rs.added_lines(b"", b"x") == [(1, "x")]
 
 
 def test_secret_rule():
     assert rs.secret_rule(f"T={TOKEN}") == "github-token"
     assert rs.secret_rule("ghp_short") is None
     assert rs.secret_rule("-----BEGIN RSA PRIVATE KEY-----") == "private-key"
+    assert rs.secret_rule(FINE) == "github-fine-grained-token"
+    assert rs.secret_rule(ANTHROPIC) == "anthropic-api-key"
+    assert rs.secret_rule("AIza" + "b" * 35) == "google-api-key"
+    assert rs.secret_rule("sk" + "-proj-" + "c" * 30) == "openai-api-key"
+    assert rs.secret_rule("sk" + "_live_" + "d" * 20) == "stripe-live-key"
+
+
+def test_safe_replaces_secrets_and_white_space():
+    assert rs._safe(TOKEN) == "redacted"
+    assert rs._safe(f"a/{TOKEN}.yml", "redacted-path") == "redacted-path"
+    assert rs._safe(" my\tfile name.yml ") == "my_file_name.yml"
+    assert rs._safe("") == "_"
 
 
 def test_action_rule():
-    assert rs.action_rule("      - uses: actions/checkout@v4") == "actions/checkout@v4"
-    assert rs.action_rule("  uses: a/b/sub@main # c") == "a/b/sub@main"
-    assert rs.action_rule("- uses: a/b@" + "0f" * 20) is None
-    assert rs.action_rule("- uses: ./.github/actions/x") is None
+    assert rs.action_rule("actions/checkout@v4") == "actions/checkout@v4"
+    assert rs.action_rule("a/b/sub@main") == "a/b/sub@main"
+    assert rs.action_rule("a/b@" + "0f" * 20) is None
+    assert rs.action_rule("./.github/actions/x") is None
+    assert rs.action_rule("docker://alpine:3.19") == "docker://alpine:3.19"
+    assert rs.action_rule("docker://alpine@sha256:" + "ab" * 32) is None
 
 
-def test_permission_rule():
-    assert rs.permission_rule("permissions: write-all", []) == "write-all"
-    ctx = ["jobs:", "  t:", "    permissions:"]
-    assert rs.permission_rule("      contents: write", ctx) == "contents-write"
-    assert rs.permission_rule("      contents: read", ctx) is None
-    assert rs.permission_rule("      contents: write", ["with:"]) is None
-    assert rs.permission_rule("      contents: write", None) is None
+def facts(text: str):
+    doc = rs._load(text.encode())
+    assert doc is not None
+    return set(rs._facts(doc))
 
 
-def test_new_secret_refs_skip_known_and_builtin():
-    text = "${{ secrets.OLD }} ${{ secrets.NEW }} ${{ secrets.GITHUB_TOKEN }}"
-    assert rs.new_secret_refs(text, {"OLD"}) == ["NEW"]
+def test_facts_of_flow_quoted_and_expression_forms():
+    got = facts(
+        "on: [push, pull_request_target]\n'permissions': {contents: write}\njobs:\n  t:\n"
+        "    permissions: write-all\n    secrets: inherit\n    steps:\n"
+        "      - {uses: 'a/b@v1'}\n      - run: ${{ secrets.A || secrets['B'] }}\n"
+    )
+    assert got == {
+        ("workflow-permissions", "contents-write"),
+        ("workflow-permissions", "write-all"),
+        ("pull-request-target", "pull_request_target"),
+        ("new-secret-ref", "inherit"),
+        ("unpinned-action", "a/b@v1"),
+        ("new-secret-ref", "A"),
+        ("new-secret-ref", "B"),
+    }
+
+
+def test_facts_ignore_read_and_pinned():
+    assert not facts("on: push\npermissions: {contents: read, issues: none}\n")
+
+
+def test_judge_reports_only_additions_and_a_removed_permissions_block():
+    old = rs._load(b"on: push\npermissions: {contents: read}\njobs: {}\n")
+    new = rs._load(b"on: push\njobs: {}\n")
+    assert dict(rs._judge(old, new)) == {("workflow-permissions", "permissions-removed"): 1}
+    assert not rs._judge(new, new)
+    assert not rs._judge(old, None)
+
+
+def test_unparseable_yaml_is_not_a_workflow():
+    assert rs._load(b"a: [unclosed") is None
+    assert rs._load(b"- a list") is None
+
+
+def test_workflow_path_forms():
+    good = (".github/workflows/a b.yml", ".github/workflows/x.yaml",
+            ".github/actions/build/action.yml", ".github/actions/a/b/action.yaml")  # fmt: skip
+    for path in good:
+        assert rs._WORKFLOW.match(path), path
+    for path in (".github/workflows/sub/x.yml", ".github/actions/build/other.yml", "x.yml"):
+        assert not rs._WORKFLOW.match(path), path
 
 
 def test_route_by_visibility():
@@ -92,8 +127,8 @@ def test_read_guard_denials_window_and_junk(tmp_path: Path):
         rs.read_guard_denials(str(tmp_path / "missing"), date(2026, 11, 15))
 
 
-def test_window_rejects_bad_date_and_unknown_ref():
-    with pytest.raises(rs.NoVerdict):
-        rs._window("2026-13-45")
-    with pytest.raises(rs.NoVerdict):
-        rs._window("no-such-ref-173")
+def test_window_rejects_bad_date_unknown_ref_and_option_lookalike():
+    for bad in ("2026-13-45", "no-such-ref-173", "--output=x", TOKEN):
+        with pytest.raises(rs.NoVerdict) as exc:
+            rs._window(bad)
+        assert bad not in str(exc.value)
