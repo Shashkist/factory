@@ -24,8 +24,8 @@ Contract chosen for the tests (run as `python -m factory_tools export --agent op
             was). `AGENTS.md` is "ours" when it carries the marker; `opencode.json` has no marker
             in the older exam (it is exempt), so "ours" is whatever a previous export wrote: a
             re-export over an earlier export (also one made with another flag) still overwrites.
-            A client's file under `.opencode/` that the export would write itself (for example a
-            hand-made `.opencode/agents/manager.md`) is not settled here.
+            The same holds for a client's unmarked file at any path the export writes itself (see
+            test_issue_194_review_round_1.py).
   older     `test_check_fails_and_names_a_stray_agent_file` in test_issue_140_export.py puts an
   exam      UNMARKED `rogue.md` under `.opencode/agents` and expects the write to delete it. That
             is the behaviour this issue removes: that one case must give `rogue.md` the generated
