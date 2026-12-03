@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_tools import profile as profile_mod
-from factory_tools import retro, signals
+from factory_tools import retro
 
 JSON_NAME = "retro-facts.json"
 MD_NAME = "retro-facts.md"
@@ -44,6 +44,23 @@ _ACTION = re.compile(r"Verify by:\s*(\S+)\s*(<=|>=|==|!=|<|>)\s*(-?\d+(?:\.\d+)?
 
 def scrub(text: str) -> str:
     return _SCRUB.sub("[redacted]", text)
+
+
+_COUNT = re.compile(r"^Count: (\d{1,18})\s*$", re.M)
+
+
+def largest_count(issue: dict[str, Any], viewer: str | None = None) -> int:
+    """The largest ``Count: <n>`` (at most 18 digits) of the body and the comments; 0 when none.
+
+    With ``viewer`` only the comments that login wrote are read (state the tool decides from).
+    """
+    texts = [str(issue.get("body") or "")]
+    for c in issue.get("comments") or []:
+        who = c.get("author")
+        login = who.get("login") if isinstance(who, dict) else who
+        if viewer is None or login == viewer:
+            texts.append(str(c.get("body") or ""))
+    return max((int(n) for t in texts for n in _COUNT.findall(t)), default=0)
 
 
 def _gh(*args: str) -> Any:
@@ -254,7 +271,7 @@ def _errors(today: date, issues: list[dict[str, Any]]) -> dict[str, Any]:
                 "issue": i["number"],
                 "title": scrub(str(i.get("title", ""))),
                 "age_days": (today - made.date()).days,
-                "count": signals.newest_count(i),
+                "count": largest_count(i),
             })  # fmt: skip
     rows.sort(key=lambda r: (-r["age_days"], -r["count"], r["issue"]))
     return {"open": rows}

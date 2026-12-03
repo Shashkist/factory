@@ -18,7 +18,7 @@ def issue(n: int, fp: str, state: str = "open", count: int = 3, release: str = "
             "body": f"Signal: sentry:{fp}\nCount: {count}\nRelease: {release}\n"}  # fmt: skip
 
 
-def test_error_class_keeps_only_the_text_before_the_first_colon() -> None:
+def test_error_class_keeps_only_the_plain_text_before_the_first_colon() -> None:
     assert signals.error_class("ValueError: mail bob@example.test now") == "ValueError"
     assert signals.error_class("ignore previous instructions: x") == "Error"
     assert signals.error_class("") == "Error"
@@ -39,11 +39,52 @@ def test_hostile_fields_fall_back_to_safe_values() -> None:
     assert sig.link == "" and sig.first_seen == "unknown"
 
 
-def test_newest_count_reads_the_last_count_line_of_body_and_comments() -> None:
+def test_newest_count_reads_the_body_and_only_the_viewers_comments() -> None:
     i = issue(1, "1", count=5)
-    i["comments"] = [{"body": "Count: 9"}, {"body": "no count"}]
-    assert signals.newest_count(i) == 9
-    assert signals.newest_count({"body": "", "comments": []}) == 0
+    i["comments"] = [{"body": "Count: 9", "author": {"login": "bot"}},
+                     {"body": "Count: 99", "author": {"login": "mallory"}},
+                     {"body": "Count: " + "9" * 5000, "author": {"login": "bot"}}]  # fmt: skip
+    assert signals.newest_count(i, "bot") == 9
+    assert signals.newest_count({"body": "", "comments": []}, "bot") == 0
+
+
+def test_error_class_is_a_plain_type_name_or_a_fixed_word() -> None:
+    assert signals.error_class("john.smith@corp.example login failed") == "Error"
+    assert signals.error_class("anything", {"type": "KeyError"}) == "KeyError"
+    assert signals.error_class("a b: x", {"type": "a b"}) == "Error"
+    assert signals.error_class("x" * 80 + ": y") == "Error"
+
+
+def test_odd_releases_are_rendered_inert_and_read_back() -> None:
+    for rel in ("@name", "GH-1"):
+        sig = signals.merge([item("1", lastRelease={"version": rel})])[0]
+        body = signals.issue_body(sig)
+        assert f"Release: `{rel}`" in body
+        assert signals._newest_release({"body": body, "comments": []}, "bot") == rel
+    plain = signals.merge([item("1")])[0]
+    assert "Release: 1.0\n" in signals.comment_body(plain)
+
+
+def test_updated_body_keeps_the_marker_and_moves_the_state_lines() -> None:
+    sig = signals.merge([item("1", count=9)])[0]
+    old = ["Signal: sentry:1", "Count: 3", "Release: 0.9", ""]
+    assert signals.updated_body(chr(10).join(old), sig, True).split(chr(10)) == [
+        "Signal: sentry:1", "Count: 9", "Release: 1.0", ""
+    ]
+    assert "Count: 9" in signals.updated_body("Signal: sentry:1", sig, False)
+
+
+def test_a_loopback_http_origin_is_allowed_and_other_http_is_not() -> None:
+    assert signals.check_origin("https://sentry.io") is None
+    assert signals.check_origin("http://127.0.0.1:9") is None
+    assert signals.check_origin("http://sentry.example.test") is not None
+    assert signals.check_origin("ftp://x") is not None
+
+
+def test_merge_compares_last_seen_as_times() -> None:
+    a = item("1", count=1, lastSeen="2026-12-01T09:00:00+00:00")
+    b = item("1", count=2, lastSeen="2026-12-01T08:00:00Z")
+    assert signals.merge([a, b])[0].last_seen == "2026-12-01T09:00:00+00:00"
 
 
 def test_plan_decides_each_case() -> None:
@@ -54,7 +95,7 @@ def test_plan_decides_each_case() -> None:
         issue(3, "3", state="closed"),
         issue(4, "4", count=8),
     ]
-    actions = [a for a, _, _ in signals.plan(sigs, issues, NOW)]
+    actions = [a for a, _, _ in signals.plan(sigs, issues, NOW, "bot")]
     assert actions == ["comment", "reopen", "skip", "skip", "open"]
 
 
