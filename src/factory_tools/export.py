@@ -130,6 +130,9 @@ the merge gate and the reviewer hold them.
   one spelling.
 - Reads of environment files by other tools (`sed`, `awk`, `less`, `python -c`, `source .env`,
   `env`, `set`): only `cat`, `grep`, `head`, `tail` and `printenv` are denied.
+- An environment file or the environment reached without spelling `.env` (`grep -r KEY .`,
+  `cat .e*`, `cat .*`, `cat /proc/self/environ`): the denies match the file name as written,
+  so even `cat`, `grep`, `head` and `tail` read it this way.
 - `gh api` calls that reach secrets or variables through a variable path or a hidden
   endpoint, and `gh auth` flags in a spelling the globs do not list.
 - `git push --all`, `git push --mirror`, and a bare push while on main: the branch is not in
