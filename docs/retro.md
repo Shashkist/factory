@@ -31,7 +31,7 @@ Always the same nine items, in this order:
 3. Architecture drift.
 4. Flaky tests: `factory-tools flaky scan --json FILE` finds them from CI history and opens an issue for each test with 2 or more flakes; the result goes into the facts file under the key `flaky` and the report lists every test with its flake count and issue.
 5. Error triage.
-6. Security review: `factory-tools retro security --since <ref|date>` lists secrets added in the period (by file and rule, never the value), widened workflow permissions, unpinned actions, `pull_request_target`, new secret references, audited vulnerable dependencies and guard denials, and says where each goes (`route advisory-draft|issue`). In a public repository a secret or dependency vulnerability goes only to a private security advisory draft; a fresh-context reviewer also reads the cumulative diff of the period.
+6. Security review: `factory-tools retro security --since <ref|date>` lists secrets added in the period (by file and rule, never the value), widened workflow permissions, unpinned actions, `pull_request_target`, new secret references, audited vulnerable dependencies and guard denials, and says where each goes (`route advisory-draft|issue`). In a public repository a secret or dependency vulnerability goes only to a private security advisory draft; a fresh-context reviewer also reads the cumulative diff of the period before the retro agent is dispatched, and its findings take the same routing (in a public repository only hygiene findings become issues).
 7. Tech debt.
 8. Docs and design drift.
 9. Improvements to the factory itself.
