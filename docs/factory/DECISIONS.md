@@ -1243,3 +1243,14 @@ in force · factory · 2026-12-03 · revertible
 **Why.** The factory's own repository and Learning Factory's manager are Python; one audit format with exams beats two half-tested parsers in the last review round. A guard-log reader with a documented format lets a guard start logging later without another change here.
 **Alternatives.** Parse both audit formats now (more surface in the last review round, no exam for npm). Drop `--guard-log` (loses the issue's guard signal once a guard logs).
 **Revert.** Add the npm format to `read_audit` (the follow-up), or remove `--guard-log` and its docs line.
+
+## D101 · #302 (#173): the manager fixes the last-round CHANGES; a fresh reviewer verifies it as round 3
+in force · factory · 2026-12-03 · revertible
+
+Decides: #302 round 3
+
+**Context.** #302 re-sequences #298 (#173) after its round 1 CHANGES. Review round 2, the last round (`review_rounds: 2`), was CHANGES at 0609d8e: every round 1 finding was fixed, but two blocking items broke the same rules in new ways. B1: the skill dispatched the fresh-context reviewer after the retro agent, so its findings could open up to 7 more issues past the cap in a second `retro actions` run. B2: a use of the whole `secrets` context (`toJSON(secrets)`) and a job-level `permissions` block removed without a top-level one gave no finding.
+**Decision.** The manager has both items fixed on the branch in one code commit: the reviewer runs before the agent's actions step and its findings join the single capped `retro actions` run (nothing opened under `--dry-run`); `new-secret-ref <path> all-secrets` and job-level `permissions-removed` are findings, with unit tests. Cheap wording items (round 2 N2, N5) ride along. A fresh reviewer verifies the fix and re-runs the round 1 and round 2 repros; the manager posts its verdict as `Review round 3: APPROVE|CHANGES at <head>`. The other round 2 non-blocking items (N1, N3, N4, N6) are split into #304.
+**Why.** The rules the review named are now met by code and prose at a small, local diff; a third full exam round trip for two shapes would re-sequence the PR a second time (L11).
+**Alternatives.** Re-sequence again with exam cases for B1 and B2 first (another full review round). Merge as is and split B1 and B2 (leaves a cap bypass and two silent widenings on main).
+**Revert.** Revert the fix commit; B1 and B2 return as open findings for a new issue.
