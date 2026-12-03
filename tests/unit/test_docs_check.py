@@ -61,3 +61,82 @@ def test_scan_text_commands_in_spans_and_fences(tmp_path: Path) -> None:
         (1, "missing-command", "factory-tools nope"),
         (3, "missing-command", "scripts/x.py"),
     ]
+
+
+def test_long_segment_and_nul_count_as_missing(tmp_path: Path) -> None:
+    (tmp_path / "docs").mkdir()
+    long = "x" * 300
+    text = f"[a]({long}.md) [b](a\x00b.md) `docs/{long}.md`\n"
+    got = dc.scan_text(text, "README.md", tmp_path, set())
+    assert [g[1] for g in got] == ["dead-link", "dead-link", "missing-file"]
+
+
+def test_links_outside_the_root_are_skipped(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    (root / "docs").mkdir(parents=True)
+    (tmp_path / "outside.md").write_text("")
+    text = "[a](../outside.md) [b](../nope.md) [c](C:/nope.md) [d](docs/gone.md)\n"
+    got = dc.scan_text(text, "README.md", root, set())
+    assert [g[2] for g in got] == ["docs/gone.md"]
+
+
+def test_symlinked_targets_and_files_are_skipped(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "real.md").write_text("[x](gone.md)\n")
+    try:
+        (tmp_path / "ln.md").symlink_to(tmp_path / "real.md")
+        (tmp_path / "dl").symlink_to(tmp_path / "docs", target_is_directory=True)
+    except OSError:
+        return
+    assert dc.scan_text("[f](dl/gone.md)\n", "README.md", tmp_path, set()) == []
+    monkeypatch.setattr(dc, "tracked_markdown", lambda root: ["ln.md"])
+    assert dc.check(tmp_path) == []
+
+
+class _Args:
+    def __init__(self, root: Path, profile: str | None = None) -> None:
+        self.root = str(root)
+        self.profile = profile
+
+
+def test_output_never_fails_on_a_narrow_console(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import io
+    import sys
+
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252"))
+    bad = ["a.md:1: dead-link: \u05e9\u05dc\u05d5\u05dd.md"]
+    monkeypatch.setattr(dc, "check", lambda root: bad)
+    assert dc.run_command(_Args(tmp_path)) == 0
+    sys.stdout.flush()
+    assert b"dead-link" in raw.getvalue()
+
+
+def _boom(root: Path) -> list[str]:
+    raise RuntimeError("boom")
+
+
+def test_unexpected_error_in_report_mode_exits_zero_with_one_line(
+    tmp_path: Path, monkeypatch, capsys  # type: ignore[no-untyped-def]
+) -> None:
+    monkeypatch.setattr(dc, "check", _boom)
+    assert dc.run_command(_Args(tmp_path)) == 0
+    assert len(capsys.readouterr().err.strip().splitlines()) == 1
+
+
+def test_enforce_mode_keeps_its_exit_codes(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import re
+
+    import pytest
+
+    prof = tmp_path / "p.yaml"
+    text = (Path(__file__).parents[2] / ".factory" / "factory.yaml").read_text(encoding="utf-8")
+    text = re.sub(r"(?m)^docs_check:.*$", "", text)
+    prof.write_text(text + "\ndocs_check: enforce\n", encoding="utf-8")
+    monkeypatch.setattr(dc, "check", lambda root: ["a.md:1: dead-link: x"])
+    assert dc.run_command(_Args(tmp_path, str(prof))) == 1
+    monkeypatch.setattr(dc, "check", lambda root: [])
+    assert dc.run_command(_Args(tmp_path, str(prof))) == 0
+    monkeypatch.setattr(dc, "check", _boom)
+    with pytest.raises(RuntimeError):
+        dc.run_command(_Args(tmp_path, str(prof)))

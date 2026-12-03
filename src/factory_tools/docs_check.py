@@ -8,6 +8,7 @@ says ``docs_check: enforce``.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -75,6 +76,36 @@ def link_target(raw: str) -> str | None:
     return None if _NOT_PATH & set(target) else unquote(target) or None
 
 
+def _exists(path: Path, *, file: bool = False) -> bool:
+    """Existence that never raises: a name over the limit or an embedded NUL is missing."""
+    try:
+        return path.is_file() if file else path.exists()
+    except (OSError, ValueError):
+        return False
+
+
+def lookup(base: Path, target: str, root: Path) -> str:
+    """``skip`` (outside the root, or through a symlink: never stat'ed), ``missing`` or ``ok``."""
+    top = os.path.normpath(str(root))
+    full = os.path.normpath(os.path.join(str(base), target))
+    try:
+        if os.path.commonpath([top, full]) != top:
+            return "skip"
+    except ValueError:
+        return "skip"
+    here = Path(top)
+    for part in Path(os.path.relpath(full, top)).parts:
+        if part == ".":
+            continue
+        here = here / part
+        try:
+            if here.is_symlink():
+                return "skip"
+        except (OSError, ValueError):
+            return "missing"
+    return "ok" if _exists(Path(full)) else "missing"
+
+
 def repo_path(token: str, root: Path) -> bool:
     """Whether an inline-code token is a repository path (D107: contains /, no space, ...)."""
     if "/" not in token or " " in token or "://" in token or token.startswith("-"):
@@ -84,7 +115,7 @@ def repo_path(token: str, root: Path) -> bool:
     first = token.split("/", 1)[0]
     if first in ("", ".git") or not first.strip("."):
         return False
-    return (root / first).exists()
+    return _exists(root / first)
 
 
 def _relative(path: str) -> bool:
@@ -97,9 +128,10 @@ def module_missing(module: str, root: Path) -> bool:
     """A module under a package of the root (or of src/) that has no file or package."""
     top, *rest = module.split(".")
     for base in (root, root / "src"):
-        if (base / top).is_dir():
+        if _exists(base / top):
             path = base.joinpath(top, *rest)
-            return not (path.is_dir() or path.with_suffix(".py").is_file())
+            is_pkg = _exists(path) and path.is_dir()
+            return not (is_pkg or _exists(path.with_suffix(".py"), file=True))
     return False
 
 
@@ -112,19 +144,19 @@ def scan_text(text: str, rel: str, root: Path, commands: set[str]) -> list[tuple
             if target is None:
                 continue
             base = root if target.startswith("/") else folder
-            if not (base / target.lstrip("/")).exists():
+            if lookup(base, target.lstrip("/"), root) == "missing":
                 found.append((n, "dead-link", target))
         for code in codes:
             for m in _FT.finditer(code):
                 if m.group(1) not in commands:
                     found.append((n, "missing-command", f"factory-tools {m.group(1)}"))
             for m in _SCRIPT.finditer(code):
-                if _relative(m.group(1)) and not (root / m.group(1)).is_file():
+                if _relative(m.group(1)) and not _exists(root / m.group(1), file=True):
                     found.append((n, "missing-command", m.group(1)))
             for m in _MODULE.finditer(code):
                 if module_missing(m.group(1), root):
                     found.append((n, "missing-command", f"python -m {m.group(1)}"))
-            if not fenced and repo_path(code, root) and not (root / code).exists():
+            if not fenced and repo_path(code, root) and lookup(root, code, root) == "missing":
                 found.append((n, "missing-file", code))
     return found
 
@@ -155,13 +187,27 @@ def check(root: Path) -> list[str]:
     found: list[tuple[str, int, str]] = []
     for rel in files:
         path = root / rel
-        if not path.is_file():
+        if lookup(root, rel, root) != "ok" or not _exists(path, file=True):
             continue
-        text = path.read_text(encoding="utf-8", errors="replace")
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            continue
         for n, kind, target in scan_text(text, rel, root, commands):
             found.append((rel, n, f"{rel}:{n}: {kind}: {target}"))
     found.sort(key=lambda f: f[:2])  # stable: one line keeps its order of appearance
     return list(dict.fromkeys(f[2] for f in found))
+
+
+def _emit(text: str, stream: Any = None) -> None:
+    """Print without ever raising on the stream's encoding: unencodable characters become ``?``."""
+    out = stream or sys.stdout
+    enc = getattr(out, "encoding", None) or "utf-8"
+    try:
+        text = text.encode(enc, errors="replace").decode(enc, errors="replace")
+    except LookupError:
+        text = text.encode("ascii", errors="replace").decode("ascii")
+    print(text, file=out)
 
 
 def run_command(args: Any) -> int:
@@ -172,17 +218,22 @@ def run_command(args: Any) -> int:
         prof, problems = profile_mod.load_profile(prof_path)
         if prof is None:
             for p in problems:
-                print(f"docs check: profile: {p.path or '(file)'}: {p.message}", file=sys.stderr)
+                _emit(f"docs check: profile: {p.path or '(file)'}: {p.message}", sys.stderr)
             return 2
         mode = prof.docs_check
     try:
         lines = check(root)
     except ValueError as exc:
-        print(f"docs check: {exc}", file=sys.stderr)
+        _emit(f"docs check: {exc}", sys.stderr)
         return 2
+    except Exception as exc:  # noqa: BLE001 - report mode never fails the build
+        if mode == "enforce":
+            raise
+        _emit(f"docs check: unexpected error, skipped: {type(exc).__name__}", sys.stderr)
+        return 0
     for line in lines:
-        print(line)
-    print(f"docs check: {len(lines)} finding(s)" if lines else "docs check: no drift")
+        _emit(line)
+    _emit(f"docs check: {len(lines)} finding(s)" if lines else "docs check: no drift")
     return 1 if lines and mode == "enforce" else 0
 
 
