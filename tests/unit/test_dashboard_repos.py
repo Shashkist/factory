@@ -52,7 +52,7 @@ def test_a_missing_doc_through_gh_is_empty(monkeypatch: pytest.MonkeyPatch) -> N
 def test_gh_calls_name_the_repository_and_read_raw(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[list[str]] = []
 
-    def fake(args: list[str]) -> str:
+    def fake(args: list[str], token: str | None = None) -> str:
         seen.append(args)
         return "[]"
 

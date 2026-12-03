@@ -176,7 +176,7 @@ def private_token() -> str:
     return os.environ.get(TOKEN_VAR, "").strip()
 
 
-def gh_run(args: list[str], token: str = "") -> str:
+def gh_run(args: list[str], token: str | None = None) -> str:
     """Run gh; a `token` becomes GH_TOKEN for this call only (never an argument)."""
     env = {k: v for k, v in os.environ.items() if k != TOKEN_VAR}
     if token:
@@ -193,8 +193,8 @@ def gh_run(args: list[str], token: str = "") -> str:
     return proc.stdout
 
 
-def gh_json(args: list[str], token: str = "") -> Any:
-    return json.loads(gh_run(args, token) if token else gh_run(args))
+def gh_json(args: list[str], token: str | None = None) -> Any:
+    return json.loads(gh_run(args, token))
 
 
 class Source:
@@ -212,8 +212,7 @@ class Source:
         if not self.readable:
             return None
         try:
-            issues = self.issues()
-            opened = [i for i in issues if i["state"] == "OPEN"]
+            opened = [i for i in self.open_issues() if i["state"] == "OPEN"]
             return {
                 "open": len(opened),
                 "in_progress": sum("in-progress" in label_values(i, "status:") for i in opened),
@@ -221,6 +220,15 @@ class Source:
         except (RuntimeError, ValueError, KeyError, TypeError) as err:
             print(f"warning: private repository not read: {type(err).__name__}", file=sys.stderr)
             return None
+
+    def open_issues(self) -> list[dict[str, Any]]:
+        """Open issues with state and labels only (no titles), for the private counts."""
+        if self.fixtures:
+            return self.issues()
+        return cast(list[dict[str, Any]], gh_json([
+            "issue", "list", "-R", self.repo, "--state", "open", "--limit", "1000", "--json",
+            "state,labels",
+        ], self.token))
 
     def _fixture(self, name: str) -> Any:
         assert self.fixtures is not None
@@ -294,11 +302,35 @@ def is_private(visibility: object) -> bool:
 def read_entries(path: Path) -> list[tuple[str, bool]]:
     """(repo, is private) per entry; an entry without a visibility is public."""
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or []
-    return [
+    found = [
         (str(e["repo"]), is_private(e.get("visibility")))
         for e in data
         if isinstance(e, dict) and e.get("repo")
     ]
+    # a name is private (any spelling) if any of its entries is private
+    hidden = {repo.lower() for repo, private in found if private}
+    return [(repo, repo.lower() in hidden) for repo, _ in found]
+
+
+def reported_private(repo: str) -> bool:
+    """Ask GitHub; anything but a clear PUBLIC (a failed call included) counts as private."""
+    try:
+        return is_private(gh_json(["repo", "view", repo, "--json", "visibility"])["visibility"])
+    except (RuntimeError, ValueError, KeyError, TypeError) as err:
+        print(f"warning: visibility of {repo} not read, treated as private: {type(err).__name__}",
+              file=sys.stderr)
+        return True
+
+
+def check_visibility(entries: list[tuple[str, bool]]) -> list[tuple[str, bool]]:
+    """Ask GitHub about each name once; a repository it reports private is private."""
+    asked: dict[str, bool] = {}
+    out = []
+    for repo, private in entries:
+        if not private and repo.lower() not in asked:
+            asked[repo.lower()] = reported_private(repo)
+        out.append((repo, private or asked.get(repo.lower(), False)))
+    return out
 
 
 def tag(repo: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -411,7 +443,10 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     now = parse_time(args.now) if args.now else datetime.now(UTC)
     fixtures = Path(args.fixtures) if args.fixtures else None
-    sources = [Source(fixtures, r, p) for r, p in read_entries(Path(args.repos))]
+    entries = read_entries(Path(args.repos))
+    if fixtures is None:
+        entries = check_visibility(entries)
+    sources = [Source(fixtures, r, p) for r, p in entries]
     snap = build(sources, now)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
