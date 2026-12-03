@@ -634,6 +634,26 @@ def test_a_real_cron_install_keeps_other_lines_and_adds_one(tmp_path: Path, seed
     assert not [c for c in w.calls("systemctl") if [a for a in c if a in MUTATING]]
 
 
+@pytest.mark.parametrize("seeded", [True, False])
+def test_a_real_cron_install_with_another_interval_leaves_one_factory_line(
+    tmp_path: Path, seeded: bool
+) -> None:
+    w = OWorld(tmp_path, systemctl="absent")
+    other = "0 3 * * * /usr/local/bin/nightly-backup"
+    if seeded:
+        (w.fake / "crontab.txt").write_text("# mine\n" + other + "\n", encoding="utf-8")
+    for every in ("10", "20", "5"):
+        rc, text = w.install("--every", every, dry=False)
+        assert rc == 0, text
+        stored = (w.fake / "crontab.txt").read_text(encoding="utf-8")
+        when, tokens = cron_command(cron_line(stored))  # exactly one factory line
+        assert when == f"*/{every} * * * *"
+        check_command(tokens, w)
+        assert len(re.findall(r"runner\s+once", stored)) == 1, stored
+        if seeded:
+            assert "# mine" in stored and other in stored
+
+
 # --- least privilege: root, Linux only, no secret ---
 
 
