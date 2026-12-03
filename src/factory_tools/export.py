@@ -51,7 +51,7 @@ DEFAULT_HOOKS = (
 Rules = tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]
 GENERATED_TREES = (".opencode/agents", ".opencode/skills", ".opencode/commands")
 # Every markdown file the export writes carries this text; a file without it is the client's.
-MARKER = "generated from plugin"
+MARKER = "<!-- generated from plugin"
 QUALIFIERS = ("/usr/bin/", "/usr/local/bin/")
 
 
@@ -95,8 +95,10 @@ BASH_DENY = (
 )
 # shell reads of environment files; the `.env.example` allow comes after, so it wins
 ENV_READERS = ("cat", "grep", "head", "tail")
-ENV_DENY = tuple(f"{c} {g}" for c in ENV_READERS for g in ("*.env *", "*.env.*"))
+ENV_DENY = tuple(f"{c} *.env*" for c in ENV_READERS)
 ENV_ALLOW = tuple(f"{c} *.env.example" for c in ENV_READERS)
+# an env file next to an example file: the allow above matches by its last argument
+ENV_DENY_AFTER = tuple(f"{c} *.env* *.env.example" for c in ENV_READERS)
 PUSH_MAIN_DENY = (
     "git push*:main",
     "git push*:main *",
@@ -247,6 +249,7 @@ def _config(siblings: str | None = None) -> dict[str, Any]:
                 "*": "allow",
                 **{p: "deny" for p in _qualified(BASH_DENY + ENV_DENY)},
                 **{p: "allow" for p in _qualified(ENV_ALLOW)},
+                **{p: "deny" for p in _qualified(ENV_DENY_AFTER)},
             },
             "edit": "allow",
             "external_directory": external,
@@ -389,18 +392,22 @@ def _our_config(path: Path) -> bool:
         return False
     return (
         isinstance(data, dict)
+        and set(data) == {"$schema", "instructions", "permission"}
         and data.get("instructions") == ["CLAUDE.md"]
         and isinstance(data.get("permission"), dict)
     )
 
 
-def _unowned(out: Path) -> list[str]:
-    """Top-level files the export would write that exist and are not its own."""
+def _unowned(files: dict[str, str], out: Path) -> list[str]:
+    """Files the export would write that exist and are not its own."""
     found = []
-    if (out / "AGENTS.md").is_file() and not _ours(out / "AGENTS.md"):
-        found.append("AGENTS.md")
-    if (out / "opencode.json").is_file() and not _our_config(out / "opencode.json"):
-        found.append("opencode.json")
+    for rel in files:
+        path = out / rel
+        if not path.is_file():
+            continue
+        ours = _our_config(path) if rel == "opencode.json" else _ours(path)
+        if not ours:
+            found.append(rel)
     return found
 
 
@@ -454,7 +461,7 @@ def run(args: argparse.Namespace) -> int:
         for rel in stale:
             print(f"stale or missing: {rel}")
         return 1 if stale else 0
-    blocked = _unowned(out)
+    blocked = _unowned(files, out)
     if blocked:
         names = ", ".join(blocked)
         print(
