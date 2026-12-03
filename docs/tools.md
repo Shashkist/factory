@@ -472,10 +472,22 @@ Exit codes: 0 clean, 1 drift found, 2 usage or `--report` errors (unreadable fil
 Opens the action issues of a retro (at most 7) and records them in the report.
 
 ```
-factory-tools retro actions --repo OWNER/NAME --candidates FILE --report FILE [--dry-run]
+factory-tools retro actions --repo OWNER/NAME --candidates FILE --report FILE [--visibility public|private] [--dry-run]
 ```
 
 `FILE` is a JSON list of `{"title", "priority" (p0|p1|p2), "verify_by" ("<metric> <op> <value>"), "body", "repo"}`; `repo` defaults to `--repo`, a methodology fix names `Shashkist/factory`. Candidates are ranked by priority, ties in file order. A candidate whose exact title is an open `from:retro` issue of its repository (read with `gh issue list --label from:retro --limit 1000`), or an earlier candidate of the same file, is skipped. Of the rest the first 7 are opened with `gh issue create -R <repo> --label from:retro --label priority:<p>`, the body ending in `Verify by: <metric> <op> <value>`; each prints `opened <repo>#<n> <title>`. Before the first create in a repository the label is created with `gh label create from:retro --color 5319e7 --description ...` (no `--force`: an existing label keeps its color); a failure there (the label exists, or no triage access) is only a warning on stderr. The opened issues are listed under an `## Actions` heading after item 9 of the report (one line each: `#<n> (<priority>) Verify by: ...`, so the next `retro collect` finds them; a later run adds to the same heading). An issue of another repository is written `<owner>/<name>#<n>` and `retro collect` does not read it back (D86 amendment 1); the own repository is compared case-insensitively. Candidates over the 7, and a candidate whose `gh issue create` fails, go under a last `## Watched` heading; after a failed create the later candidates are still opened and the command exits 1 (issues may have been opened: read the `opened` lines). The ledger is not touched. Exit 2, nothing posted or written, when a candidate has no valid `verify_by` or priority, a file is unreadable or the duplicate listing fails. `--dry-run` makes no `gh` write and writes no file; it prints `would open <repo> <title>`.
+
+A candidate may carry `"kind": "methodology" | "code"` (any other value: exit 2, nothing posted or written, stderr names the candidate). `methodology` is filed in `Shashkist/factory`, `code` in `--repo`, whatever `repo` says; with no `kind` the `repo` rule above holds. `--visibility` is the visibility of the `--repo` repository, default `private` (exit 2 for another value). For a public client a methodology issue keeps the candidate's `title` and `body` and the body gains `Retro: https://github.com/<client>/blob/HEAD/<report path>`. For a private client it is built only from `public_title` and `public_body` plus the `Verify by:` line: no `Retro:` line, no link, nothing of the candidate's `title` and `body`; a methodology candidate without both (non-empty), or whose public text names the client (`owner/name`, the name or the owner, any case), stops everything (exit 2, stderr names the candidate; `names the client`). A `code` issue keeps its own title and body. The `would open` and `opened` lines and the duplicate check use the title that is sent. The cap of 7 and the Watched list count both repositories together.
+
+### `factory-tools retro promote`
+
+Which root causes recur (feedback into the methodology). Read-only: no `gh` call, no file written.
+
+```
+factory-tools retro promote --ledger FILE [--ledger FILE ...]
+```
+
+Each `FILE` is a lessons ledger (#167). Entries are keyed by `cause`; `status: retired` entries are left out. A cause is a candidate when the sum of its `count` over all ledgers is at least 2 (in two ledgers, or twice in one). One line each, `promote <cause> seen <n>x in <k> ledger(s)`, highest `n` first, then by cause; none: `no promotion candidates`. Nothing else of an entry (title, text, link, ledger path) is printed. Exit 0; exit 2 for no `--ledger` or an unreadable file.
 
 ### `factory-tools retro security`
 
