@@ -61,3 +61,15 @@ def test_echo_plain_stream_without_buffer(monkeypatch):
     monkeypatch.setattr(sys, "stdout", p)
     runner.echo("hi", end="")
     assert p.got == "hi"
+
+
+def test_echo_without_stdout_does_not_raise(monkeypatch):
+    monkeypatch.setattr(sys, "stdout", None)
+    runner.echo("x")
+
+
+def test_say_without_stdout_still_logs(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "stdout", None)
+    log = tmp_path / "runner.log"
+    runner.say(log, "pass done", stamp=False)
+    assert b"pass done" in log.read_bytes()

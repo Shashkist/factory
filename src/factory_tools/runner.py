@@ -252,8 +252,12 @@ def default_lock() -> Path:
 
 
 def echo(text: str, end: str = "\n") -> None:
-    """Print without ever raising on a character the console cannot encode (it becomes `?`)."""
+    """Print without ever raising on a character the console cannot encode (it becomes `?`).
+    Bytes go to the buffer, so there is no newline translation (LF on Windows). With no stdout
+    at all (pythonw) nothing is written."""
     out = sys.stdout
+    if out is None:
+        return
     data = text + end
     try:
         buf = getattr(out, "buffer", None)
@@ -270,7 +274,7 @@ def echo(text: str, end: str = "\n") -> None:
         except (OSError, ValueError, UnicodeError):
             pass
     except (OSError, ValueError):
-        pass  # a closed or broken console must not fail a pass
+        pass  # a write or flush error is ignored (Python's shutdown flush may still report it)
 
 
 def say(log: Path, text: str, stamp: bool = True) -> None:
