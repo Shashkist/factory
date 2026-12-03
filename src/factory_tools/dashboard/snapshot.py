@@ -22,6 +22,8 @@ from typing import Any, cast
 
 import yaml
 
+from factory_tools.progress import repo_rows
+
 CLAIM_MARKER = "<!-- pulsesign-issue-claim"
 CLAIM_END = "-->"
 DAYS = 14
@@ -294,35 +296,27 @@ def read_repos(path: Path) -> list[str]:
     return [repo for repo, _ in read_entries(path)]
 
 
-def is_private(visibility: object) -> bool:
-    """A missing key is public; any value other than `public` is private."""
-    return visibility is not None and str(visibility).strip().lower() != "public"
-
-
 def read_entries(path: Path) -> list[tuple[str, bool]]:
-    """(repo, is private) per entry; an entry without a visibility is public."""
+    """(repo, is private) per entry, from the parser the progress events use; a name is private
+    (any spelling) if any of its entries is private."""
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or []
-    found = [
-        (str(e["repo"]), is_private(e.get("visibility")))
-        for e in data
-        if isinstance(e, dict) and e.get("repo")
-    ]
-    # a name is private (any spelling) if any of its entries is private
+    found = [(name, private) for name, private, _ in repo_rows(data)]
     hidden = {repo.lower() for repo, private in found if private}
     return [(repo, repo.lower() in hidden) for repo, _ in found]
 
 
 def reported_private(repo: str) -> bool:
-    """Ask GitHub. A failed call counts as private (it may be a repository the job cannot see);
-    an answer that holds no visibility says nothing, so the list's word stands."""
+    """Ask GitHub; fails closed. A failed call, output that is not JSON, and a `visibility` that
+    is not a clear PUBLIC all count as private. Only valid JSON without a `visibility` key says
+    nothing, and then the list's word stands."""
     try:
         answer = gh_json(["repo", "view", repo, "--json", "visibility"])
-    except RuntimeError as err:
+    except (RuntimeError, ValueError) as err:
         print(f"warning: visibility of {repo} not read, treated as private: {err}", file=sys.stderr)
         return True
-    except ValueError:
-        return False
-    return isinstance(answer, dict) and "visibility" in answer and is_private(answer["visibility"])
+    if isinstance(answer, dict) and "visibility" in answer:
+        return str(answer["visibility"]).strip().lower() != "public"
+    return False
 
 
 def check_visibility(entries: list[tuple[str, bool]]) -> list[tuple[str, bool]]:
