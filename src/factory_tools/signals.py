@@ -33,10 +33,10 @@ _SECRETISH = re.compile(r"(?:[a-z]{2}_(?:live|test)|sntry|eyJ)", re.I)
 _COUNT_LINE = re.compile(r"^Count: \d+[ 	]*$", re.M)
 _RELEASE_LINE = re.compile(r"^Release: .*$", re.M)
 _RELEASE = re.compile(r"^Release: `?([^`\s]+)`?\s*$", re.M)
-_PLAIN_RELEASE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
-_CROSS_REF = re.compile(r"[A-Za-z]+-\d+", re.I)
+_PLAIN_RELEASE = re.compile(r"\d{1,9}(?:\.\d{1,9}){0,3}")
 _SIGNAL = re.compile(r"^Signal: sentry:(\S+)\s*$", re.M)
-_CLASS = re.compile(r"[A-Za-z_][\w.]*")
+_CLASS = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*")
+_CLASS_TAIL = re.compile(r"(?:Error|Exception|Warning|Exit|Interrupt|Iteration)")
 _SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _SAFE_VERSION = re.compile(r"[\w.+@-]{1,64}")
 _SAFE_TIME = re.compile(r"[0-9T:.+Z-]{1,40}")
@@ -61,6 +61,8 @@ def _identifier(text: Any) -> str:
     ok = _CLASS.fullmatch(t) and len(t) <= CLASS_MAX and retro_collect.scrub(t) == t
     # a type name has few digits and is no key or JWT that scrub does not know
     ok = ok and sum(c.isdigit() for c in t) <= MAX_DIGITS and not _SECRETISH.match(t)
+    # only an exception type name: its last dotted part ends in Error, Exception, ...
+    ok = ok and bool(re.search(_CLASS_TAIL.pattern + "$", t.rsplit(".", 1)[-1]))
     return t if ok and not _INSTRUCTION.search(t) else ""
 
 
@@ -184,9 +186,8 @@ def _author(comment: dict[str, Any]) -> Any:
 
 
 def _inert(version: str) -> str:
-    """A release GitHub would not turn into a mention or a cross-reference stays plain."""
-    plain = _PLAIN_RELEASE.fullmatch(version) and not _CROSS_REF.fullmatch(version)
-    return version if plain else f"`{version}`"
+    """Only digits and dots stay plain; anything else GitHub could link goes in backticks."""
+    return version if _PLAIN_RELEASE.fullmatch(version) else f"`{version}`"
 
 
 def comment_body(sig: Signal) -> str:
@@ -285,7 +286,7 @@ def _act(repo: str, action: str, sig: Signal, issue: dict[str, Any] | None, dry:
         if action == "reopen":
             _gh("issue", "reopen", str(n), "-R", repo)
         _gh("issue", "comment", str(n), "-R", repo, "--body-file", "-", stdin=comment_body(sig))
-        body = updated_body(str((issue or {}).get("body") or ""), sig, action == "reopen")
+        body = updated_body(str((issue or {}).get("body") or ""), sig, True)
         _gh("issue", "edit", str(n), "-R", repo, "--body-file", "-", stdin=body)
         if action == "reopen":
             print(f"reopened {repo}#{n}")

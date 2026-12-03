@@ -55,6 +55,33 @@ def test_error_class_is_a_plain_type_name_or_a_fixed_word() -> None:
     assert signals.error_class("x" * 80 + ": y") == "Error"
 
 
+def test_only_an_exception_type_name_becomes_the_class() -> None:
+    for head in ("jsmith", "alice.cohen", "Jürgen", "db.internal.corp",
+                 "rk_prod_AbCdEfGhIjKlMnOpQrSt", "pk_AbCdEfGhIjKlMnOpQrStUvWx",
+                 "ErrorHandler"):  # fmt: skip
+        assert signals.error_class(f"{head}: login failed") == "Error", head
+        assert signals.error_class("x", {"type": head}) == "Error", head
+    for name in ("ValueError", "requests.ConnectionError", "RuntimeWarning", "SystemExit",
+                 "KeyboardInterrupt", "StopIteration", "MyException"):  # fmt: skip
+        assert signals.error_class(f"{name}: boom") == name
+
+
+def test_a_release_stays_plain_only_when_it_is_digits_and_dots() -> None:
+    for rel in ("1.0+GH-1", "v1.GH-1", "www.evil.example", "1.0.0-rc1"):
+        sig = signals.merge([item("1", lastRelease={"version": rel})])[0]
+        assert f"Release: `{rel}`" in signals.issue_body(sig), rel
+        assert f"Release: `{rel}`" in signals.comment_body(sig), rel
+    for rel in ("1", "1.4.0", "2026.12.3.1"):
+        sig = signals.merge([item("1", lastRelease={"version": rel})])[0]
+        assert f"Release: {rel}\n" in signals.issue_body(sig), rel
+
+
+def test_a_count_comment_also_rewrites_the_body_release() -> None:
+    sig = signals.merge([item("1", count=9, lastRelease={"version": "2.0.0"})])[0]
+    body = signals.updated_body("Signal: sentry:1\nCount: 3\nRelease: 1.0.0\n", sig, True)
+    assert signals._newest_release({"body": body, "comments": [{}] * 150}, "bot") == "2.0.0"
+
+
 def test_odd_releases_are_rendered_inert_and_read_back() -> None:
     for rel in ("@name", "GH-1"):
         sig = signals.merge([item("1", lastRelease={"version": rel})])[0]
