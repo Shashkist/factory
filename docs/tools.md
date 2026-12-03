@@ -443,6 +443,30 @@ factory-tools retro report check FILE
 
 `check` exits 0 for a valid report: a `status: complete` or `status: unfinished` line in the first 15 lines, the nine headings in order (any heading level, the text after the number compared case-insensitively), and a link in every list item under heading 2 (`#<n>`, an `http(s)://` URL, `D<n>` or `L<n>`). Exit 1 with every problem on stderr, 2 when the file cannot be read.
 
+### `factory-tools retro drift`
+
+The declared design against the code (retro agenda item 3). Offline and read-only.
+
+```
+factory-tools retro drift [--profile PATH] [--spec PATH] [--decisions PATH] [--report PATH]
+```
+
+Run in the checkout. One line per finding, sorted; `no drift` when clean:
+
+- `drift area-import <file>:<line> <from> -> <to> <module>`: a static import between two areas of the profile's `areas` globs. A dotted name resolves to a `*.py` file by path suffix at a segment boundary (nested source roots and namespace packages work); `from pkg import name` targets `pkg.name` when that is a file, else `pkg`. Relative imports, the standard library and unindexed names are ignored.
+- `drift missing-module <path>`: a path in the spec's `Module map` that is not in the tree.
+- `drift unmapped-module <path>`: a `*.py` file (not `__init__.py`) directly in a folder that holds a mapped file, but not listed in the map.
+- `drift decision D<n> <path>`: an in-force decision whose `Subject:` file is gone.
+
+Input formats, which a team adds to its own files (no real decisions file or spec has them until then):
+
+- In the decisions file (`owner_files.decisions`, or `--decisions`), a `Subject: <path>` line inside a `## D<n>` entry whose status line (the first non-empty line after the heading) starts with `in force`.
+- In the spec (`planning.spec`, or `--spec`), a `Module map` heading (any level) followed by a fenced block with one repository-relative path per line (`#` lines are comments).
+
+Absolute paths and paths with `..` are skipped. Without a spec or a decisions file that check is skipped. `--report PATH` rewrites only the body of agenda section 3 of a retro report (`No architecture drift.` when clean), keeping the file's line ending and every other byte; a heading inside a fenced block is text.
+
+Exit codes: 0 clean, 1 drift found, 2 usage or `--report` errors (unreadable file, no section 3 heading; nothing is written), 4 no verdict (invalid profile, unreadable `--spec` or `--decisions`).
+
 ### `factory-tools retro actions`
 
 Opens the action issues of a retro (at most 7) and records them in the report.

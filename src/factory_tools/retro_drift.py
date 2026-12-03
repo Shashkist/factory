@@ -1,15 +1,18 @@
 """``factory-tools retro drift``: the declared design against the code (spec section 20, item 3).
 
-Offline and read-only (D106). Three checks: an import between two declared areas, a module the
-spec's module map names that is gone from the tree, and an in-force decision whose ``Subject:``
-file is gone. With ``--report`` only agenda section 3 of the retro report is rewritten.
+Offline and read-only (D106). Four checks: an import between two declared areas, a module the
+spec's module map names that is gone from the tree, the reverse (an unlisted file beside mapped
+ones), and an in-force decision whose ``Subject:`` file is gone.
+With ``--report`` only agenda section 3 of the retro report is rewritten.
 """
 
 from __future__ import annotations
 
 import ast
+import os
 import re
 import sys
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -21,8 +24,9 @@ _MAP_HEADING = re.compile(r"^#{1,6}\s+module map\s*#*\s*$", re.I)
 _FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 _ENTRY = re.compile(r"^## (D\d+)\b")
 _SUBJECT = re.compile(r"^\s*subject:\s*`?([^`\s]+)`?\s*$", re.I)
-_SECTION = re.compile(r"^#{1,6}\s+3\.\s+architecture drift[ \t]*$", re.I | re.M)
-_ANY_HEADING = re.compile(r"^#{1,6}\s", re.M)
+_SECTION = re.compile(r"^#{1,6}\s+3\.\s+architecture drift[ \t]*$", re.I)
+_ANY_HEADING = re.compile(r"^#{1,6}\s")
+_DRIVE = re.compile(r"^[A-Za-z]:")
 
 
 class NoVerdict(Exception):
@@ -53,40 +57,60 @@ def area_of(path: str, areas: dict[str, tuple[str, ...]]) -> str | None:
     return None
 
 
-def module_name(path: str) -> str:
-    name = path.removeprefix("src/").removesuffix(".py").replace("/", ".")
-    return name.removesuffix(".__init__")
-
-
 def python_files(root: Path) -> list[str]:
     out = []
-    for p in root.rglob("*.py"):
-        rel = p.relative_to(root)
-        if p.is_file() and not _SKIP_DIRS.intersection(rel.parts):
-            out.append(rel.as_posix())
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS]
+        rel = Path(dirpath).relative_to(root)
+        out += [(rel / f).as_posix() for f in filenames if f.endswith(".py")]
     return sorted(out)
 
 
-def imports(source: str) -> list[tuple[int, str]]:
-    """The (line, absolute module) of every import statement; relative imports are ignored."""
+def safe_path(path: str) -> bool:
+    """A repository-relative path: not absolute, no ``..`` segment."""
+    p = path.replace("\\", "/")
+    return not (p.startswith("/") or _DRIVE.match(p) or ".." in p.split("/"))
+
+
+def imports(source: str) -> list[tuple[int, str, tuple[str, ...]]]:
+    """The (line, absolute module, imported names) of every import statement.
+
+    ``import a.b`` has no names; relative imports are ignored.
+    """
     try:
-        tree = ast.parse(source)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return []
-    found = []
+    found: list[tuple[int, str, tuple[str, ...]]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            found += [(node.lineno, a.name) for a in node.names]
+            found += [(node.lineno, a.name, ()) for a in node.names]
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            found.append((node.lineno, node.module))
+            found.append((node.lineno, node.module, tuple(a.name for a in node.names)))
     return found
+
+
+def suffix_index(files: list[str]) -> dict[str, str]:
+    """Every segment suffix of every file's module path, mapped to a file (shortest path first)."""
+    index: dict[str, str] = {}
+    for f in sorted(files, key=lambda x: (len(x), x)):
+        segs = f.removesuffix(".py").split("/")
+        if segs[-1] == "__init__":
+            segs = segs[:-1]
+        for i in range(len(segs)):
+            index.setdefault("/".join(segs[i:]), f)
+    return index
 
 
 def area_imports(root: Path, areas: dict[str, tuple[str, ...]]) -> list[str]:
     files = python_files(root)
-    index: dict[str, str] = {}
-    for f in files:
-        index.setdefault(module_name(f), f)
+    index = suffix_index(files)
+
+    def resolve(mod: str) -> str | None:
+        return index.get(mod.replace(".", "/"))
+
     items = set()
     for f in files:
         src_area = area_of(f, areas)
@@ -96,12 +120,27 @@ def area_imports(root: Path, areas: dict[str, tuple[str, ...]]) -> list[str]:
             text = (root / f).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        for line, mod in imports(text):
-            target = index.get(mod)
-            dst_area = area_of(target, areas) if target else None
-            if dst_area is not None and dst_area != src_area:
-                items.add(f"drift area-import {f}:{line} {src_area} -> {dst_area} {mod}")
+        for line, mod, names in imports(text):
+            targets: list[tuple[str, str | None]] = []
+            for name in names or (None,):
+                sub = resolve(f"{mod}.{name}") if name and name != "*" else None
+                targets.append((f"{mod}.{name}", sub) if sub else (mod, resolve(mod)))
+            for tmod, target in targets:
+                dst_area = area_of(target, areas) if target else None
+                if dst_area is not None and dst_area != src_area:
+                    items.add(f"drift area-import {f}:{line} {src_area} -> {dst_area} {tmod}")
     return sorted(items)
+
+
+def unmapped_modules(root: Path, mapped: list[str]) -> list[str]:
+    """``*.py`` files (not ``__init__.py``) next to mapped files that the map does not list."""
+    listed = {p.removeprefix("./") for p in mapped}
+    dirs = {p.rpartition("/")[0] for p in listed}
+    return [
+        f
+        for f in python_files(root)
+        if f not in listed and f.rpartition("/")[0] in dirs and not f.endswith("__init__.py")
+    ]
 
 
 def module_map(text: str) -> list[str]:
@@ -138,7 +177,7 @@ def decision_subjects(text: str) -> list[tuple[str, str]]:
             entry = None
         elif entry is not None:
             if in_force is None and ln.strip():
-                in_force = "in force" in ln.lower()
+                in_force = ln.lstrip(" \t*_`>").lower().startswith("in force")
             s = _SUBJECT.match(ln)
             if s and in_force:
                 out.append((entry, s.group(1)))
@@ -146,13 +185,39 @@ def decision_subjects(text: str) -> list[tuple[str, str]]:
 
 
 def replace_section(text: str, lines: list[str]) -> str | None:
-    """``text`` with the body under the section 3 heading replaced; None without that heading."""
-    m = _SECTION.search(text)
-    if not m:
+    """``text`` with the body under the section 3 heading replaced; None without that heading.
+
+    The heading is the first match outside a fenced block; the body runs to the next heading
+    outside a fence. Every other byte, and the file's own line ending, are kept.
+    """
+    fence: str | None = None
+    start = pos = 0
+    end = len(text)
+    head_found = False
+    eol = "\n"
+    for ln in text.splitlines(keepends=True):
+        bare = ln.rstrip("\r\n")
+        f = _FENCE.match(bare)
+        if fence is not None:
+            if f and f.group(1)[0] == fence[0] and len(f.group(1)) >= len(fence):
+                fence = None
+        elif f:
+            fence = f.group(1)
+        elif head_found and _ANY_HEADING.match(bare):
+            end = pos
+            break
+        elif not head_found and _SECTION.match(bare):
+            head_found, start = True, pos + len(ln)
+            eol = ln[len(bare) :] or ("\r\n" if "\r\n" in text else "\n")
+        pos += len(ln)
+    if not head_found:
         return None
-    nxt = _ANY_HEADING.search(text, m.end())
-    tail = text[nxt.start() :] if nxt else ""
-    return text[: m.end()] + "\n\n" + "\n".join(lines) + ("\n\n" if tail else "\n") + tail
+    head = text[:start]
+    if not head.endswith(("\n", "\r")):
+        head += eol
+    tail = text[end:]
+    body = eol + "".join(x + eol for x in lines) + (eol if tail else "")
+    return head + body + tail
 
 
 def _read(path: Path, what: str) -> str:
@@ -167,7 +232,8 @@ def run_command(args: Any) -> int:
     text = None
     if report is not None:
         try:
-            text = report.read_text(encoding="utf-8")
+            with report.open(encoding="utf-8", newline="") as fh:
+                text = fh.read()
         except (OSError, UnicodeDecodeError) as exc:
             print(f"retro drift: cannot read --report {report}: {exc}", file=sys.stderr)
             return 2
@@ -183,13 +249,13 @@ def run_command(args: Any) -> int:
         items = area_imports(root, prof.areas)
         spec = args.spec or (prof.planning.spec if prof.planning else None)
         if spec:
-            for p in module_map(_read(root / spec, "--spec")):
-                if not (root / p).exists():
-                    items.append(f"drift missing-module {p}")
+            mapped = [p for p in module_map(_read(root / spec, "--spec")) if safe_path(p)]
+            items += [f"drift missing-module {p}" for p in mapped if not (root / p).exists()]
+            items += [f"drift unmapped-module {p}" for p in unmapped_modules(root, mapped)]
         dec = Path(root / (args.decisions or prof.owner_files.decisions))
         if args.decisions or dec.is_file():
             for d, p in decision_subjects(_read(dec, "--decisions")):
-                if not (root / p).exists():
+                if safe_path(p) and not (root / p).exists():
                     items.append(f"drift decision {d} {p}")
     except NoVerdict as exc:
         print(f"no verdict: {exc}", file=sys.stderr)
@@ -199,7 +265,8 @@ def run_command(args: Any) -> int:
     if report is not None and text is not None:
         new = replace_section(text, items or ["No architecture drift."])
         assert new is not None
-        report.write_text(new, encoding="utf-8", newline="\n")
+        with report.open("w", encoding="utf-8", newline="") as fh:
+            fh.write(new)
     return 1 if items else 0
 
 
