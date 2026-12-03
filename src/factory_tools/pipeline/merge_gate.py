@@ -38,6 +38,18 @@ DECISIONS = "docs/factory/DECISIONS.md"
 PROFILE = ".factory/factory.yaml"
 WORKFLOWS_DIR = ".github/workflows/"
 CLOSES = re.compile(r"^\s*closes\s+#(\d+)\s*$", re.IGNORECASE | re.MULTILINE)
+PART_OF = re.compile(r"^[ \t]*part\s+of\s+#(\d+)[ \t]*$", re.IGNORECASE | re.MULTILINE)
+_FENCE = re.compile(r"^[ \t]*(```|~~~).*?(?:^[ \t]*\1[^\n]*$|\Z)", re.MULTILINE | re.DOTALL)
+_CODE_SPAN = re.compile(r"`[^`\n]*`")
+
+
+def claimed_numbers(body: str) -> set[int]:
+    """Issue numbers a PR body claims: `Closes #n` lines and line-anchored `Part of #n` lines.
+
+    `Part of #n` is not read inside a fenced block or an inline code span.
+    """
+    plain = _CODE_SPAN.sub("", _FENCE.sub("", body))
+    return {int(n) for n in CLOSES.findall(body)} | {int(n) for n in PART_OF.findall(plain)}
 
 
 def _is_exam_integrity(name: str) -> bool:
@@ -717,7 +729,7 @@ def _commit_reasons(
 
 def _claim_reasons(pr: dict[str, Any], session: str, gh: claims.Run) -> list[str]:
     reasons = []
-    closed = {int(n) for n in CLOSES.findall(pr.get("body") or "")}
+    closed = claimed_numbers(pr.get("body") or "")
     pr_repo = (pr.get("url") or "").split("/pull/")[0].lower()
     for ref in pr.get("closingIssuesReferences") or []:
         ref_repo = (ref.get("url") or "").split("/issues/")[0].lower()
@@ -780,7 +792,7 @@ def decide(
             reasons.append("the latest verdict is not an APPROVE at the head, past the limit")
         refs = {int(pr["number"])}
         refs |= {int(r["number"]) for r in pr.get("closingIssuesReferences") or []}
-        refs |= {int(n) for n in CLOSES.findall(pr.get("body") or "")}
+        refs |= claimed_numbers(pr.get("body") or "")
         numbers = sorted({v[0] for v in extra})
         decided = _decided_rounds(_d_entries(decisions), refs, numbers)
         for k in numbers:
