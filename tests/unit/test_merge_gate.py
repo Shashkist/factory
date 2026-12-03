@@ -492,7 +492,9 @@ def _decide_rounds(monkeypatch, tmp_path, rounds):
     """decide() on review verdicts only: every other rule passes; D1 decides rounds 3 and 4."""
     log = tmp_path / "DECISIONS.md"
     log.write_text("## D1\nDecides: #9 round 3\nDecides: #9 round 4\n", encoding="utf-8")
-    for name in ("_check_reasons", "_binding_reasons", "_commit_reasons", "_claim_reasons"):
+    for name in (
+        "_check_reasons", "_binding_reasons", "_commit_reasons", "_claim_reasons", "_count_reasons"
+    ):
         monkeypatch.setattr(merge_gate, name, lambda *a, **k: [])
     comments = [
         {"author": {"login": "me"}, "createdAt": f"2026-01-01T00:00:{i:02d}Z",
