@@ -35,8 +35,9 @@ jobs:
       # Only the root pytest.ini (exam) configures the run; no addopts, and no
       # conftest/config picked up from above tests/.
       test-command: uv run pytest -c pytest.ini tests/acceptance -q -o addopts="" --confcutdir=tests --junitxml=acceptance.xml
-      # The exam took 9.5 of the default 10 minutes (#243); room for it to grow.
-      timeout-minutes: 25
+      # The exam took 9.5 of the default 10 minutes (#243), then 17 to 25+ of 25
+      # on hosted runners (#350, D117); room for it to grow.
+      timeout-minutes: 45
 
   # Pinned to a full SHA of main for the same reason (D25).
   exam-integrity:

@@ -1534,3 +1534,12 @@ in force · factory · 2026-12-04 · revertible
 **Revert.** Revert the #225 commits; collect goes back to one listing per kind.
 
 **Amendment 1 (review round 1 of #345, CHANGES at 9941811).** Actions of the previous complete retro take their state from the three issue listings when the issue is in them; an action whose issue is in none of them (for example closed before `since`) is read with `gh issue view <n> -R <repo> --json state`, and a failed or unreadable view leaves it `unknown` without failing the collect. This keeps the #169 meaning of `state` (from the repository's issue list) and the main behaviour for older closed actions. The three issue listings run side by side, in a fixed merge order. Search listings come from GitHub's search index, which can lag live data by a few minutes; a retro runs on days-old windows, so the lag only touches the last minutes of `until` and is accepted. Fixed in e13cc08 with unit tests that fail on 9941811; docs ab0ae65. Review round 2 is the last.
+
+## D117 · #350: the acceptance exam gets 45 minutes; parallel workers later
+in force · factory · 2026-12-04 · revertible
+
+**Context.** Main CI on 01fec54 was cancelled at the acceptance job's 25-minute limit (86% of 5,483 cases). The serial exam took 17.0 and 20.6 minutes on the two PR runs before it; the time is spread evenly across files (the largest takes 72 s), so the suite outgrew the limit set in #243 and hosted-runner speed varies by several minutes.
+**Decision.** Raise the acceptance job's `timeout-minutes` from 25 to 45 in `ci.yml`. The test command is unchanged. Running the exam in parallel workers (pytest-xdist) is a follow-up issue, measured on the Linux runner, not part of this incident.
+**Why.** It is the smallest change that makes main green again and stops PR runs being cancelled near the limit. A local trial of `-n 8` on Windows lost a worker ("node down: Not properly terminated") at 27%: some exams start and kill process trees, so parallel runs need their own check first.
+**Alternatives.** pytest-xdist now (faster, but unproven isolation; an incident fix should not add that risk); split the exam into several jobs by file (more required checks to rename in every profile).
+**Revert.** Set `timeout-minutes` back to 25.
