@@ -44,8 +44,23 @@ _ACTION = re.compile(r"Verify by:\s*(\S+)\s*(<=|>=|==|!=|<|>)\s*(-?\d+(?:\.\d+)?
 
 
 def scrub(text: str) -> str:
-    """Token shapes first, then emails, so ``x@y.<token>`` does not leak the token body."""
-    return _EMAIL.sub("[redacted]", _SCRUB.sub("[redacted]", text))
+    """Replace token and email spans, found on the original text, once per merged span.
+
+    An address is replaced whole: ``desk-support@acme.com`` is not cut at ``sk-support``.
+    """
+    spans = sorted(m.span() for rx in (_SCRUB, _EMAIL) for m in rx.finditer(text))
+    merged: list[list[int]] = []
+    for start, end in spans:
+        if merged and start <= merged[-1][1]:  # overlapping or touching
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    out, pos = [], 0
+    for start, end in merged:
+        out += [text[pos:start], "[redacted]"]
+        pos = end
+    out.append(text[pos:])
+    return "".join(out)
 
 
 _COUNT = re.compile(r"^Count: (\d{1,18})\s*$", re.M)
@@ -404,6 +419,11 @@ def _baseline(root: Path, win: Window, rel: str) -> str:
     return ""
 
 
+def _baseline_of(root: Path, win: Window, rel: str) -> str:
+    """A baseline matters only for a file that exists now; without one every count is 0."""
+    return _baseline(root, win, rel) if (root / rel).is_file() else ""
+
+
 def _read(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8", errors="replace")
@@ -418,8 +438,8 @@ def _new_lines(now: str, then: str, prefix: re.Pattern[str]) -> int:
 
 
 _AMENDMENT = re.compile(
-    r"^(?:>\s*|-\s+)?\*\*(?:D\d+ amendment|Amendment\b|Amended\b)"
-)  # the forms the decisions files use, a quote marker optional
+    r"^(?:#{2,6}\s+D\d+ amendment\b|(?:>\s*|-\s+)?\*\*(?:D\d+ amendment|Amendment\b|Amended\b))"
+)  # the forms the decisions files use: headings, bold lines, a quote marker optional
 
 
 def _decisions(now: str, then: str) -> dict[str, int]:
@@ -542,8 +562,8 @@ def collect(
         "ci": _ci(repo, win, _default_branch(repo)),
         "passes": _passes(win),
         "incidents": _incidents(win, listed),
-        "decisions": _decisions(decisions, _baseline(root, win, owned.decisions)),
-        "owner": _owner(_read(root / owned.owner), _baseline(root, win, owned.owner)),
+        "decisions": _decisions(decisions, _baseline_of(root, win, owned.decisions)),
+        "owner": _owner(_read(root / owned.owner), _baseline_of(root, win, owned.owner)),
         "needs_owner": {"issue_days": _needs_owner(repo, win, listed)},
         "errors": _errors(until, listed),
         "debt": _debt(
