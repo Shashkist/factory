@@ -1603,3 +1603,16 @@ in force · factory · 2026-12-04 · revertible
 **Revert.** Revert the #236 commits; the runner wakes on labels only again and the page and CLI patterns differ.
 
 **Amendment 1 (review round 1).** The repositories list PR is reviewed and merged by the owner (or a member with write access), not by a manager pass, and the closing comment says so. A repositories list that cannot be parsed is refused with a fixed comment ("the repositories list could not be read; the owner has to fix it") with no parser text, list line or local path; the detail goes to stderr only. `members` items must be strings; a non-string item, a `members.yaml` that is not a mapping, or one that cannot be parsed is ignored with one stderr line naming the file, so only the owner (and the valid items) are allowed. The mixed-case clone path unit test now drives `connect()` with `os.path.normcase` patched, so it runs on Linux CI.
+
+## D118 · #176: the tech-debt budget
+in force · factory · 2026-12-04 · revertible
+
+**Context.** Review follow-ups (`(review of #n)`, `(from #n)`) pile up behind new work because `pick` is strictly by priority, and nothing measures how old they are.
+**Decision.**
+1. A debt issue is an open issue with the debt label (profile `labels.debt`, default `type:debt`) or a title containing `(review of #<n>)` or `(from #<n>)`, case-insensitive.
+2. Profile key `debt` (optional mapping): `every_nth_claim` (positive integer, default 5) and `max_age_days` (positive integer, default 21). Without the key the pick budget is off and `pick` is unchanged (no extra `gh` calls), so Learning Factory's passes keep today's order (rule 8, G8).
+3. Budget in `pick`: K is, across all picked repositories, the completed closures (stateReason COMPLETED, `gh issue list --state closed --limit 50`) newest `closedAt` first, counted until the first debt one, plus the live claims on non-debt issues; a live claim on a debt issue makes K 0. When K is at least `every_nth_claim` - 1 the oldest ready, unclaimed, dependency-free debt issue goes first, never ahead of an incident p0 or a p0; a `debt budget:` line on stderr names it and K; stdout format is unchanged. An invalid `debt` block or an unreadable closed list turns the budget off with one `warning:` line. Stateless on purpose: counted from GitHub, so every machine and session gets the same answer; the 50-closure window bounds the cost.
+4. `retro collect` facts gain `debt: {max_age_days, open, over_age: [{issue, title, age_days}]}` (age strictly greater than the limit, oldest first, scrubbed titles), with or without the profile key.
+**Why.** A fixed share of claims keeps debt moving without a priority fight each time, and the inventory gives the retro (agenda item 7) numbers to decide from.
+**Alternatives.** A local claim counter file (per machine, so machines diverge); a counter in the state file (needs writes from `pick`, which is read-only); label-only detection (misses the dozens of existing `(review of #n)` follow-ups).
+**Revert.** Remove the `debt` key from the profile (the budget is off), or revert the #176 commits.
