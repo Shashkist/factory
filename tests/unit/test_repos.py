@@ -52,8 +52,16 @@ def test_only_the_factorys_own_list_pr_counts_as_already_requested(
         {"url": "u/fork", "title": "chore(factory): connect acme/app", "isCrossRepository": True},
         {"url": "u/other", "title": "chore(factory): connect other/app"},
     ]
-    monkeypatch.setattr(repos, "_gh", lambda *a: json.dumps(prs))
+    asked: list[tuple[str, ...]] = []
+
+    def gh(*a: str) -> str:
+        asked.append(a)
+        return json.dumps(prs)
+
+    monkeypatch.setattr(repos, "_gh", gh)
     assert not req.already_requested("f/connect-app") and not said
+    fields = asked[0][asked[0].index("--json") + 1].split(",")
+    assert {"url", "title", "isCrossRepository", "author"} <= set(fields)
     own = {"url": "u/own", "title": "chore(factory): connect ACME/app", "isCrossRepository": False,
            "author": {"login": "LF-bot"}}
     prs.append(own)
@@ -84,3 +92,104 @@ def test_parse_repos_text_reads_text_like_the_file() -> None:
     from factory_tools import claims
 
     assert [e["repo"] for e in claims.parse_repos_text(LISTED)] == ["a/one", "a/two", "a/three"]
+
+
+def _req() -> "repos._Request":
+    req = object.__new__(repos._Request)
+    req.slug, req.origin, req.here, req._me = "acme/app", "o/factory", None, "lf-bot"  # type: ignore[attr-defined]
+    return req
+
+
+def test_a_fork_pr_with_the_same_branch_is_not_the_factorys_own(
+    monkeypatch,  # type: ignore[no-untyped-def]
+) -> None:
+    import json
+
+    fork = {"url": "u/fork", "title": "chore(factory): connect acme/app", "isCrossRepository": True,
+            "author": {"login": "lf-bot"}}
+    monkeypatch.setattr(repos, "_gh", lambda *a: json.dumps([fork]))
+    assert _req().open_pr("o/factory", "f/connect-app") is None
+
+
+def test_clone_paths_compare_without_regard_to_case_on_windows() -> None:
+    import sys
+
+    import pytest
+
+    if sys.platform != "win32":
+        pytest.skip("paths are case-sensitive here")
+    assert repos._norm("C:\\Roots\\App") == repos._norm("c:\\roots\\app")
+
+
+def test_members_must_be_a_list(tmp_path, capsys) -> None:  # type: ignore[no-untyped-def]
+    f = tmp_path / "members.yaml"
+    for text, want in (("members:\n  - a\n  - b\n", ["a", "b"]), ("", []), ("members:\n", []),
+                       ("members: alice\n", []), ("- alice\n", [])):
+        f.write_text(text, encoding="utf-8")
+        assert repos._members(f) == want
+    f.write_text("members: alice\n", encoding="utf-8")
+    capsys.readouterr()
+    repos._members(f)
+    assert "members.yaml" in capsys.readouterr().err
+
+
+def test_a_list_without_a_repo_key_is_refused_with_a_comment_and_exit_1(
+    monkeypatch, tmp_path, capsys,  # type: ignore[no-untyped-def]
+) -> None:
+    import argparse
+    import json
+
+    said: list[str] = []
+
+    def gh(*a: str) -> str:
+        if a[:2] == ("issue", "view") and "comments" in a:
+            return json.dumps({"comments": []})
+        if a[:2] == ("issue", "view"):
+            return json.dumps({"number": 1, "title": "Connect repository a/b", "state": "OPEN",
+                               "labels": [], "author": {"login": "o"},
+                               "body": "repo: a/b\nship: main-ci\n"})
+        if a[:2] == ("repo", "view"):
+            return json.dumps({"nameWithOwner": "o/f", "defaultBranchRef": {"name": "main"}})
+        if a[:2] == ("issue", "comment"):
+            said.append(a[-1])
+        return ""
+
+    monkeypatch.setattr(repos, "_gh", gh)
+    monkeypatch.setattr(repos, "_origin_slug", lambda *a: "o/f")
+    monkeypatch.setattr(repos, "_fetch", lambda *a: None)
+    monkeypatch.setattr(repos, "_show", lambda *a: "- clone: /x\n  ship: main-ci\n")
+    monkeypatch.chdir(tmp_path)
+    ns = argparse.Namespace(issue=1, repo="o/f", verb="connect", owner="o", clone_root=None)
+    assert repos.run(ns) == 1
+    assert said and "repo:" in said[0]
+    assert "Traceback" not in capsys.readouterr().err
+
+
+def test_a_slug_that_makes_no_valid_branch_name_is_refused_before_anything_else(
+    monkeypatch, tmp_path,  # type: ignore[no-untyped-def]
+) -> None:
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    req = _req()
+    req.here, req.entry, req.name = tmp_path, None, "x.lock"  # type: ignore[assignment]
+    req.slug = "a/x.lock"
+    said: list[str] = []
+    req.say = lambda text, close: said.append(text)  # type: ignore[method-assign]
+
+    def boom(*a: object, **k: object) -> None:
+        raise AssertionError("went on past the branch name check")
+
+    monkeypatch.setattr(repos, "_gh", boom)
+    req.connect()
+    assert said and "not valid" in said[0]
+
+
+def test_the_pages_slug_pattern_is_the_clis() -> None:
+    from pathlib import Path
+
+    static = Path(repos.__file__).parent / "dashboard" / "static"
+    js = (static / "app.js").read_text(encoding="utf-8")
+    part = repos.PART
+    assert "/^" + part + "\\/" + part + "$/.test(repo)" in js
+    assert 'id="connect-msg"' in (static / "index.html").read_text(encoding="utf-8")

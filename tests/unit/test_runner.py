@@ -538,3 +538,22 @@ def test_once_without_a_repository_logs_before_the_state_folder_exists(tmp_path:
     log = (lock.parent / "runner.log").read_text(encoding="utf-8")
     assert "no repository: pass --repo owner/name" in log
     assert not lock.exists()
+
+
+def test_a_request_is_found_by_label_or_by_the_title_prefix(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from factory_tools import runner
+
+    titles: list[str] = []
+
+    def issues(repo: str, *args: str, fields: str = "number") -> list[dict[str, object]]:
+        if "--label" in args:
+            return []
+        assert "title" in fields.split(",")
+        return [{"number": 1, "title": t} for t in titles]
+
+    monkeypatch.setattr(runner, "_issues", issues)
+    for t, want in (("Connect repository a/b", True), ("DISCONNECT REPOSITORY a/b", True),
+                    ("Connect repository", False), ("Please connect repository a/b", False)):
+        titles[:] = [t]
+        assert runner._has_request("o/f") is want, t
+
