@@ -269,6 +269,11 @@ class Gate:
         # tells it (None: as many as `pr view` lists), and an error text that makes that read fail.
         self.commit_count: int | None = None
         self.pulls_error: str | None = None
+        # #222: files per page of a commit (GitHub: 300), the cap of `pr view --json commits`
+        # (None: no cap; the real gh lists 100), and commits whose Nth page cannot be read.
+        self.file_page: int = 300
+        self.pr_view_cap: int | None = None
+        self.page_errors: dict[str, int] = {}
 
     def serve_profile(self, text: Any, ref: str | None = None, repo: str = "*") -> None:
         """Serve `.factory/factory.yaml` at `ref` (default: the PR's base branch) of `repo`."""
@@ -369,6 +374,11 @@ class Gate:
             repo["pulls"] = {"9": {"commits": self.commit_count}}
         if self.pulls_error:
             repo["pulls_error"] = self.pulls_error
+        repo["file_page"] = self.file_page
+        if self.pr_view_cap is not None:
+            repo["pr_view_cap"] = self.pr_view_cap
+        if self.page_errors:
+            repo["page_errors"] = self.page_errors
         repos = {HERE: repo, OTHER: repo}
         repos.setdefault(self.wf_repo, repo)
         keys = {self.pr_repo.lower(), HERE.lower(), OTHER.lower()}
