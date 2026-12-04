@@ -19,8 +19,8 @@ The contract pinned here:
 * Exam-only SHAs never count (D89 item 2): a SHA whose commit is exam-only under the gate's exam
   globs (default `tests/acceptance/**`, or `--exam-paths`) is not a round even when it has a
   run. Without the option a nested exam commit is code and its run counts.
-* A commit that changes only the decisions file never counts on its own: it is a round only if
-  a CI run exists for its SHA, which falls out of the run rule and is pinned explicitly.
+* A commit that changes only the decisions file never counts as a round, even with a CI run of
+  its own (D89 item 3, amended): it adds no code to fix.
 * The #212 shape (4 exam commits, 4 decision commits, 2 code commits, 1 run) gives no
   ci-round reason.
 * Replaced PRs (D89 item 4): the rounds of a PR named in
