@@ -1580,3 +1580,8 @@ in force · factory · 2026-12-04 · revertible
 **Why.** Criterion 2 of #222: every page read, or the PR holds naming that commit; a gate fails closed (D36).
 **Alternatives.** Page the commit listing with the GraphQL API (more code for PRs that are rare and better split); list a large commit's files through the compare API (also capped, at 300 files per page and a total limit).
 **Revert.** Revert the #222 commits; D83 item 4's manual check applies again.
+
+**Amendment 1 (rebase of the round 2 APPROVE).**
+Decides: #346 round 3
+
+Round 2 approved b45a848. The branch was then rebased onto main e90bc9e (#351 D117, #347 D115): the code and exam commits are unchanged (range-diff `=`), only the D116 append moved after D115. Round 3 re-approves the rebased head. Round 2 notes are in #354.
