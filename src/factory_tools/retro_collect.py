@@ -102,6 +102,23 @@ def _search(*args: str, search: str) -> list[dict[str, Any]]:
     return found if isinstance(found, list) else []
 
 
+def _listing(repo: str, fields: str, *query: str) -> list[dict[str, Any]]:
+    args = ("issue", "list", "-R", repo, "--json", fields)
+    if "--search" in query:
+        return _search(*args, *query[:2], search=query[3])
+    found = _gh(*args, *query, "--limit", LIMIT)
+    return found if isinstance(found, list) else []
+
+
+def _state(repo: str, number: int) -> str:
+    """The state of one issue the listings missed; ``unknown`` when it cannot be read."""
+    try:
+        got = _gh("issue", "view", str(number), "-R", repo, "--json", "state")
+    except retro.NoVerdict:
+        return "unknown"
+    return str(got.get("state") or "unknown").lower() if isinstance(got, dict) else "unknown"
+
+
 def _side_by_side(fn: Callable[[Any], Any], items: Iterable[Any]) -> list[Any]:
     """Map independent gh calls over a pool of POOL threads; results in input order."""
     with ThreadPoolExecutor(max_workers=POOL) as pool:
@@ -396,7 +413,10 @@ def _needs_owner(repo: str, win: Window, issues: list[dict[str, Any]]) -> float:
 
 
 def _previous(
-    folder: Path, since: date, states: dict[int, str]
+    folder: Path,
+    since: date,
+    states: dict[int, str],
+    read_state: Callable[[int], str] = lambda n: "unknown",
 ) -> tuple[str | None, list[dict[str, Any]]]:
     done = [r for r in retro._reports(folder) if retro._status(r[2]) == "complete"]
     done = [r for r in done if r[0] <= since]
@@ -409,7 +429,7 @@ def _previous(
             n, text = int(ref.group(1)), verify.group(3)
             actions.append({
                 "issue": n,
-                "state": states.get(n, "unknown"),
+                "state": states[n] if n in states else read_state(n),
                 "verify_by": {
                     "metric": verify.group(1),
                     "op": verify.group(2),
@@ -441,13 +461,12 @@ def collect(
     owned = prof.owner_files if prof else profile_mod.OwnerFiles()
     win = Window(since, until)
     fields = "number,title,state,labels,body,createdAt,closedAt,comments"
-    parts = [  # closed since the window began, created in it, and everything still open
-        _search("issue", "list", "-R", repo, "--state", "closed", "--json", fields,
-                search=f"closed:>={win.first}"),
-        _search("issue", "list", "-R", repo, "--state", "all", "--json", fields,
-                search=f"created:{win.first}..{win.last}"),
-        _gh("issue", "list", "-R", repo, "--state", "open", "--limit", LIMIT, "--json", fields),
-    ]  # fmt: skip
+    queries = [  # closed since the window began, created in it, and everything still open
+        ("--state", "closed", "--search", f"closed:>={win.first}"),
+        ("--state", "all", "--search", f"created:{win.first}..{win.last}"),
+        ("--state", "open"),
+    ]
+    parts = _side_by_side(lambda q: _listing(repo, fields, *q), queries)
     listed = list({i["number"]: i for part in parts for i in part}.values())
     decisions = _read(root / owned.decisions)
     facts: dict[str, Any] = {
@@ -466,7 +485,7 @@ def collect(
     }
     folder = root / Path(owned.decisions).parent / "retros"
     states = {i["number"]: str(i.get("state", "")).lower() for i in listed}
-    report, actions = _previous(folder, since, states)
+    report, actions = _previous(folder, since, states, lambda n: _state(repo, n))
     for a in actions:
         v = a["verify_by"]
         v["current"] = _lookup(facts, v["metric"])

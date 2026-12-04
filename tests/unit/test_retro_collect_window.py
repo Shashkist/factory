@@ -54,3 +54,49 @@ def test_ci_lists_per_day_dedupes_and_flags_a_capped_day(monkeypatch: pytest.Mon
 def test_booleans_render_in_the_table() -> None:
     _, md = rc.render({"ci": {"runs_capped": False, "x": True}})
     assert "| ci.runs_capped | false |" in md and "| ci.x | true |" in md
+
+
+def _report(tmp_path: Any) -> Any:
+    folder = tmp_path / "docs" / "factory" / "retros"
+    folder.mkdir(parents=True)
+    (folder / "2026-11-20.md").write_text(
+        "status: complete\n\n- #1 cut flakes. Verify by: ci.flake_candidates <= 1\n",
+        encoding="utf-8",
+    )
+    return folder
+
+
+def test_action_state_is_read_when_the_listings_miss_the_issue(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    folder = _report(tmp_path)
+    monkeypatch.setattr(rc.retro, "_status", lambda p: "complete")
+    seen: list[tuple[str, ...]] = []
+
+    def fake(*args: str) -> Any:
+        seen.append(args)
+        return {"state": "CLOSED"}
+
+    monkeypatch.setattr(rc, "_gh", fake)
+    _, actions = rc._previous(folder, date(2026, 12, 1), {}, lambda n: rc._state("o/r", n))
+    assert actions[0]["state"] == "closed"
+    assert seen == [("issue", "view", "1", "-R", "o/r", "--json", "state")]
+
+
+def test_listed_action_state_needs_no_view(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = _report(tmp_path)
+    monkeypatch.setattr(rc.retro, "_status", lambda p: "complete")
+
+    def boom(n: int) -> str:
+        raise AssertionError("viewed")
+
+    _, actions = rc._previous(folder, date(2026, 12, 1), {1: "open"}, boom)
+    assert actions[0]["state"] == "open"
+
+
+def test_failed_issue_view_stays_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*args: str) -> Any:
+        raise rc.retro.NoVerdict("gh issue view failed")
+
+    monkeypatch.setattr(rc, "_gh", fail)
+    assert rc._state("o/r", 1) == "unknown"
