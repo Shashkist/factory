@@ -1671,3 +1671,8 @@ in force · factory · 2026-12-04 · revertible
 **Alternatives.** Trust `workflowName` and forbid a duplicate workflow `name:` on the head (the PR can still add the file). Treat a missing key as foreign (breaks the #190 exam's fixtures, #358).
 **Out of scope.** A PR can edit the real `ship.ci` job itself (for example make `docker` a no-op in `ci.yml`); the gate reads the head's run of the base file, not the head's job content. Follow-up #360.
 **Revert.** Revert the amendment 1 code commit: the filter returns to `workflowName` alone, with the three gaps above open.
+
+**D120 amendment 2 (rebase of the round 2 APPROVE).**
+Decides: #364 round 3
+
+Round 2 approved b6f4c6a. The branch was then rebased onto main 1da2c48 (#362, D121 and its amendment 1): the exam and code commits are unchanged (range-diff `=`), only the D120 append moved after D121. Round 3 is a rebase check (range-diff, conflict resolution, the #223 exam once more), not a new review of the code.
