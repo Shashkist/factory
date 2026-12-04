@@ -9,7 +9,7 @@ import base64
 import json
 import re
 import urllib.parse
-from collections.abc import Hashable
+from collections.abc import Callable, Hashable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -120,20 +120,29 @@ def _check_reasons(checks: list[dict[str, Any]], exam_gate: str = EXAM_GATE) -> 
 
 
 def _stamp(c: dict[str, Any]) -> datetime | None:
-    """When a run started (else completed); None when missing or unreadable."""
+    """When a run started (else completed); None when missing, unreadable or gh's null time."""
     raw = c.get("startedAt") or c.get("completedAt")
     try:
         then = datetime.fromisoformat(str(raw)) if raw else None
     except ValueError:
         return None
-    return then if then is None or then.tzinfo else then.replace(tzinfo=UTC)
+    if then is None or then.year <= 1:
+        return None
+    return then if then.tzinfo else then.replace(tzinfo=UTC)
 
 
-def _newest_runs(checks: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
-    """Only the newest run of each check (by workflow and name, or status context) is kept.
+def _newest_runs(
+    checks: list[dict[str, Any]],
+    legs: Callable[[], dict[str, int]] | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Only the newest runs of each check (by workflow and name, or status context) are kept.
 
-    Runs that cannot be ordered (a missing, unreadable or equal timestamp) are all kept, each
-    judged; the check is held when their results differ, never guessed from the order of the list.
+    A name the head's workflow expands into k legs keeps its k newest completed runs (`legs`
+    gives the leg counts, read only when a name has several runs). A run that has not
+    completed is always kept, and so are all runs of a check whose kept runs include a skipped
+    or neutral one, so it cannot hide an older failure. Completed runs that cannot be ordered
+    (a missing, unreadable, null or tied time) are all kept, each judged; the check is held
+    when their results differ, never guessed from the order of the list.
     """
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for c in checks:
@@ -145,15 +154,22 @@ def _newest_runs(checks: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], li
         if len(runs) == 1:
             kept += runs
             continue
-        stamps = [_stamp(r) for r in runs]
+        k = max(1, legs().get(name, 1)) if legs else 1
+        done = [r for r in runs if r.get("status", "COMPLETED") == "COMPLETED"]
+        stamps = [_stamp(r) for r in done]
         known = [s for s in stamps if s is not None]
-        top = max(known) if known else None
-        if len(known) == len(runs) and top is not None and known.count(top) == 1:
-            kept.append(runs[stamps.index(top)])
-        else:
+        newest = sorted(known, reverse=True)
+        tied = len(newest) > k and newest[k - 1] == newest[k]
+        if len(known) < len(done) or tied:
             kept += runs
             if len({(_check_state(r), r.get("status")) for r in runs}) > 1:
                 reasons.append(f"{name} has runs that cannot be put in order")
+            continue
+        top = [r for r, s in zip(done, stamps, strict=True) if s is not None and s >= newest[k - 1]]
+        if any(_check_state(r) in ("SKIPPED", "NEUTRAL") for r in top):
+            kept += runs
+        else:
+            kept += [r for r in runs if r in top or r not in done]
     return kept, reasons
 
 
@@ -371,6 +387,15 @@ class _Reads:
                         " so a check of that name cannot be told apart"
                     )
         return jobs
+
+    def leg_counts(self) -> dict[str, int]:
+        """How many legs each expanded matrix name has in the head's ci.yml."""
+        self.ci_jobs()
+        counts: dict[str, int] = {}
+        for _, names in self.matrix:
+            for n in names:
+                counts[n] = counts.get(n, 0) + 1
+        return counts
 
     def on_main(self, sha: str) -> bool:
         """The workflows repository's compare of main with `sha` says `behind` or `identical`."""
@@ -868,9 +893,10 @@ def decide(
     pr = json.loads(gh(["pr", "view", pr_number, "--json", fields]))
     head = pr["headRefOid"].lower()
     author = author or pr["author"]["login"]
-    checks, reasons = _newest_runs(pr.get("statusCheckRollup") or [])
+    reads = _Reads(gh, repo, workflows_repo, head)
+    checks, reasons = _newest_runs(pr.get("statusCheckRollup") or [], reads.leg_counts)
     reasons += _check_reasons(checks, exam_gate)
-    reasons += _binding_reasons(checks, exam_gate, _Reads(gh, repo, workflows_repo, head))
+    reasons += _binding_reasons(checks, exam_gate, reads)
     if pr.get("isCrossRepository") is True:
         reasons.append("cross-repository pull request")
 
