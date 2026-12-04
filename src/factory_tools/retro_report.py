@@ -244,24 +244,44 @@ def _target(c: dict[str, Any], client: str) -> str:
     return client if c.get("kind") == "code" else c.get("repo") or client
 
 
-# Latin letters with no Unicode decomposition: NFKD leaves them whole and the ASCII filter
-# would delete them, so a natural spelling of a brand (Bjørn, Straße) lost a letter.
-_LATIN = str.maketrans({
-    "ß": "ss", "ẞ": "ss", "æ": "ae", "Æ": "ae", "œ": "oe", "Œ": "oe",
-    "ø": "o", "Ø": "o", "ł": "l", "Ł": "l", "đ": "d", "Đ": "d",
-    "ð": "d", "Ð": "d", "ħ": "h", "Ħ": "h", "ı": "i", "þ": "th",
-    "Þ": "th",
-})  # fmt: skip
+# Letters whose Unicode name does not give their ASCII spelling (the name rule below covers
+# the rest): NFKD leaves them whole and the ASCII filter would delete them.
+_LATIN = {
+    "ß": "ss", "ẞ": "ss", "þ": "th", "Þ": "th", "ð": "d", "Ð": "d", "ı": "i",
+    "ŋ": "n", "Ŋ": "n",
+}  # fmt: skip
+_LATIN_NAME = re.compile(
+    r"LATIN (?:(?:SMALL|CAPITAL) (?:LETTER|LIGATURE)|LETTER SMALL CAPITAL)"
+    r"(?: SMALL CAPITAL)? ([A-Z]{1,2})(?: WITH .*)?"
+)
+
+
+def _fold_char(ch: str) -> str:
+    """One character as lowercase ASCII letters and digits ('' when it has none)."""
+    if ch.isascii():
+        return ch.lower() if ch.isalnum() else ""
+    if ch in _LATIN:
+        return _LATIN[ch]
+    m = _LATIN_NAME.fullmatch(unicodedata.name(ch, ""))
+    return m.group(1).lower() if m else ""
 
 
 def _fold(text: str) -> str:
-    """Transliterate, NFKD-fold, lowercase and keep only ASCII letters and digits.
+    """NFKD-fold, then spell each letter in ASCII by its name; keep ASCII letters and digits.
 
-    NFKD (not NFKC) keeps an accented letter as its base letter plus a mark, which the
-    ASCII filter then drops, so an accented spelling of a name folds to the plain name.
+    NFKD (not NFKC) comes first so canonically equivalent texts fold the same and an accented
+    letter becomes its base letter plus a mark, which is dropped.
     """
-    decomposed = unicodedata.normalize("NFKD", text.translate(_LATIN))
-    return re.sub(r"[^a-z0-9]", "", decomposed.lower())
+    return "".join(map(_fold_char, unicodedata.normalize("NFKD", text)))
+
+
+def _unfoldable(text: str) -> bool:
+    """True when a non-ASCII letter or decimal digit of the text folds to nothing."""
+    return any(
+        unicodedata.category(ch)[0] == "L" or unicodedata.category(ch) == "Nd"
+        for ch in unicodedata.normalize("NFKD", text)
+        if not ch.isascii() and not _fold_char(ch)
+    )
 
 
 def _public_text(c: dict[str, Any], client: str) -> tuple[str, str] | str:
@@ -272,9 +292,12 @@ def _public_text(c: dict[str, Any], client: str) -> tuple[str, str] | str:
         return f"{name}: no public_title and public_body"
     owner, _, repo = client.partition("/")
     copied = (title, body, str(c.get("verify_by") or ""), str(c.get("priority") or ""))
-    flat = _fold("\n".join(copied))
+    joined = "\n".join(copied)
+    flat = _fold(joined)
     if any(t and t in flat for t in map(_fold, (client, owner, repo))):
         return f"{name}: the public text names the client"
+    if _unfoldable(joined):
+        return f"{name}: the public text has letters that cannot be checked against the client name"
     return title, body
 
 
