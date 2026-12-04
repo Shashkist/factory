@@ -1585,3 +1585,19 @@ in force · factory · 2026-12-04 · revertible
 Decides: #346 round 3
 
 Round 2 approved b45a848. The branch was then rebased onto main e90bc9e (#351 D117, #347 D115): the code and exam commits are unchanged (range-diff `=`), only the D116 append moved after D115. Round 3 re-approves the rebased head. Round 2 notes are in #354.
+
+## D119 · #236: repos connect follow-ups 2
+in force · factory · 2026-12-04 · revertible
+
+**Context.** #236 collects the items the review of #152 left open (rounds 1 to 3 of #150, PR #153, and #152's own nits). Items 1-3 are unit-test gaps; the rest change `repos.py`, the runner's work check, the dashboard page and the wording of the closing comment, `docs/tools.md` and the skill.
+**Decision.**
+1. Item 5: before cloning, `repos connect` checks `f/connect-<name>` with `git check-ref-format --branch`. An invalid one is refused with a comment on the request issue saying the name is not valid for the branch: no clone, no PR, no label, the issue stays open.
+2. Item 8: `members` in `docs/factory/members.yaml` must be a list. Any other value (a string, a mapping, a top-level list) is ignored with one stderr line naming the file, so only the owner is allowed (fail closed).
+3. Runner: the work check wakes on an open request issue labelled `connect-repo` or `disconnect-repo`, or whose title starts (case-insensitive) with `Connect repository ` or `Disconnect repository ` (D88). It asks GitHub for the title words and checks the prefix itself.
+4. Item 10: `default: yes` is already accepted (disconnect), and `gh repo view <origin slug>` is already used; nothing to do. A clone without `origin` is already refused with a comment (kept; the #236 exam pins it). A repositories list that cannot be parsed (for example an entry without a `repo` key) is refused with a comment on the request issue and exit 1 instead of a traceback. The parser (`claims.parse_repos_text`) already takes text, not a file; not changed.
+5. Items 4, 6, 9: the closing comment says the new tab appears once the list PR is merged and that the manager's next pass merges it (D51, no `Closes` line), and that the labels are created directly on the target repository, not through a PR; `docs/tools.md` says the same; `SKILL.md` (both copies) says "requests" arrive unlabelled, not only connect.
+6. Item 7: the page's slug pattern in `app.js` now equals the CLI's `SLUG` (each part starts with a letter or digit) and an invalid value shows a message in the form (`#connect-msg`) instead of doing nothing. The page has no unit test for the connect form (the #129 exam covers it); a unit test pins that the page's pattern is the CLI's.
+7. Items 1-3 have unit tests in `tests/unit/test_repos.py`: the stubbed `gh` asserts its `--json` fields, a fork case returns `isCrossRepository`, and a mixed-case clone path compares equal (Windows only; paths are case-sensitive elsewhere).
+**Why.** Each item closes a gap found in review; the checks fail closed and the comments tell the requester what to do.
+**Alternatives.** Validating the name only in the `SLUG` regex (cannot express git's rules without becoming unreadable); iterating a string `members` value as one login (a one-letter requester would then pass); waking the runner on every open issue and filtering later (a model pass per tick).
+**Revert.** Revert the #236 commits; the runner wakes on labels only again and the page and CLI patterns differ.
