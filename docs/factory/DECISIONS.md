@@ -1036,7 +1036,7 @@ in force · factory · 2026-12-02 · revertible
 **Decision.**
 1. A live pid in a leftover lock file counts as a holder when its process started before the file's mtime plus 2 s (process start times have a one-second resolution on Linux and macOS). A start time that cannot be read counts as a holder: a pass is never started twice because of a failed read.
 2. `runner.log` is capped at 1 MiB: above that it becomes `runner.log.1` (one older generation, replaced each time) and a fresh file starts. The log is opened 0600 and `fchmod` to 0600 on POSIX, so an older 0644 log is tightened on its next write. Rotation is not done under the runner lock, because lines are written after the lock is released; two writers rotating at once can at worst put one line in `.1` or replace the older generation early (`os.replace` is atomic, no line is torn). A comment in `say()` says so.
-3. The macOS plist sets `StandardOutPath` to `/dev/null` (the runner writes `runner.log` itself) and `StandardErrorPath` to `launchd.log` (tracebacks only), with `Umask` 63 (0600 files).
+3. The macOS plist sets `StandardOutPath` to `/dev/null` (the runner writes `runner.log` itself) and `StandardErrorPath` to `launchd.log` (tracebacks only), with `Umask` 63 (0600 files). *Amended by D115 (#235): the `Umask` is dropped; `runner install` creates `launchd.log` 0600 before loading.*
 4. Items 7 and 10 of #160 stay open. Item 7 (`pythonw.exe` and an `/XML` task definition for the Windows task, so no console window opens and the task also runs on battery) is marked "consider" in the issue and changes how the scheduled task of an installed runner is created; it waits for a Windows install trial. Item 10 offers keeping the documented one-entry-per-machine rule, and that rule stays as documented. The exam pins neither.
 **Alternatives.** Rotate `launchd.log` as well (a second rotation to keep correct for text that is almost always empty); take the runner lock around every log write (restructures `once` for a race with no lasting effect); treat an unknown start time as not a holder (can start two passes).
 **Revert.** Point `StandardOutPath` back at `launchd.log` and drop `Umask`; drop the 2 s tolerance; remove the cap and `fchmod` from `say()`.
@@ -1543,3 +1543,28 @@ in force · factory · 2026-12-04 · revertible
 **Why.** It is the smallest change that makes main green again and stops PR runs being cancelled near the limit. A local trial of `-n 8` on Windows lost a worker ("node down: Not properly terminated") at 27%: some exams start and kill process trees, so parallel runs need their own check first.
 **Alternatives.** pytest-xdist now (faster, but unproven isolation; an incident fix should not add that risk); split the exam into several jobs by file (more required checks to rename in every profile).
 **Revert.** Set `timeout-minutes` back to 25.
+
+## D115 · #235: runner follow-ups 2 (launchd log mode, one stop, the pythonw task, missing folder, state folder)
+in force · factory · 2026-12-04 · revertible
+
+**Context.** #235 collects the runner items #232 (#160) left open. Item 4 asks for `pythonw.exe` and an `/XML` task definition, but the older #133 exam (`test_install_dry_run_windows_prints_a_schtasks_create` and the default-OS `/mo 30` case) pins the `schtasks /Create /TN FactoryRunner /SC MINUTE /MO <n> /TR ...` form, and the spec does not require XML. Numbered D115 because D114 (#225) is in review.
+**Decision.**
+1. The macOS plist has no `Umask` (it applied to the whole launchd job and everything the pass starts). `runner install` creates `launchd.log` in the state folder with mode 0600 before loading the job, and tightens an existing file to 0600; `--dry-run` creates nothing. D87 item 3 is amended accordingly.
+2. The signal handler acts fully on its first call only (it sets a flag); a later call, with the same or another signal, only kills the process tree and returns, so the "interrupted" line is written once and nothing raises again.
+3. The runner comment and `docs/tools.md` say only launchd's stderr goes to `launchd.log`; stdout goes to `/dev/null`.
+4. The Windows task keeps the `/SC MINUTE /MO <n> /TR <command> /F` form, so the #133 exam stays as strict as it is. The `/TR` command runs the quoted `pythonw.exe` beside the interpreter (no console window each tick), `python.exe` only when no `pythonw.exe` exists there. The `/XML` definition (run on battery, `IgnoreNew`) is not done: it would loosen the #133 exam without a spec reason; it goes to a follow-up issue together with a spec change, after a Windows install trial.
+5. `runner once` and `runner install` (also `--dry-run`) refuse a repository folder that does not exist: non-zero exit, a line naming the folder, nothing installed or started.
+6. The launchd plist (`EnvironmentVariables`) and the systemd service (`Environment=`) carry `XDG_STATE_HOME` set to the installer's state base, so the scheduled pass and `runner status` use the same state folder.
+**Why.** Each item fixes a real defect found in review; item 4 follows the factory rule that a new issue's criteria yield to an older exam unless the spec requires otherwise.
+**Alternatives.** Item 4 with `/XML` (loosens #133); a second `powershell Set-ScheduledTask` command for the battery settings (calls a real system tool that the exams do not fake, from tests on a developer's machine); keeping `Umask` with a narrower value (still the whole job).
+**Revert.** Revert the #235 commits; the plist gets `Umask` 63 back and the Windows `/TR` runs `python.exe`.
+
+**Amendment 1 (review round 2 of #347, CHANGES at a1e581e).**
+Decides: #347 round 3
+
+Decided by the manager past the last review round. Rule: every result line of `runner once` (the scheduled path) lands in `runner.log`, whether or not the state folder exists yet. The two refusals before `take_lock` (missing repository folder, no repository) were lost when the state folder did not exist; `say()` now creates the log's folder before it opens the log (`say()` is only called from `once()`). Two unit tests run with no state folder and fail on a1e581e. `install`, `uninstall` and `status` are run by hand, so printing their refusals is enough. Round 1 and round 2 non-blocking notes go to a follow-up issue. A fresh reviewer verifies this fix as round 3.
+
+**Amendment 2 (rebase of the round 3 APPROVE).**
+Decides: #347 round 4
+
+Round 3 approved 34bdc20. The branch was then rebased onto main 757c939 (#351, D117): the code and exam commits are unchanged (range-diff `=`), only the D115 append moved after D117. Round 4 re-approves the rebased head.

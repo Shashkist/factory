@@ -66,12 +66,20 @@ DEFAULT_STALE_AFTER = timedelta(minutes=90)
 GH_TIMEOUT = 60  # seconds: a gh call that hangs must not stop a whole pass
 
 
+def no_window() -> int:
+    """Windows: the creation flag that keeps a child of a console-less process (pythonw, the
+    scheduled runner) from opening its own console window. 0 elsewhere."""
+    if sys.platform == "win32":
+        return int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+    return 0
+
+
 def _run(args: list[str]) -> str:
     """Run `gh` and return stdout. Injected in tests; never mocked in src."""
     try:
         proc = subprocess.run(
             ["gh", *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=GH_TIMEOUT, check=False,
+            timeout=GH_TIMEOUT, check=False, creationflags=no_window(),
         )
     except subprocess.TimeoutExpired as e:
         raise RuntimeError("gh " + " ".join(args) + " timed out") from e
@@ -869,7 +877,8 @@ def origin_repo(run: Run | None = None) -> str | None:
         pass
     try:
         proc = subprocess.run(
-            ["git", "remote", "get-url", "origin"], capture_output=True, text=True
+            ["git", "remote", "get-url", "origin"], capture_output=True, text=True,
+            creationflags=no_window(),
         )
     except OSError:
         return None

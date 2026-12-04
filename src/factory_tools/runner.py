@@ -289,6 +289,8 @@ def say(log: Path, text: str, stamp: bool = True) -> None:
     except OSError:
         pass
     try:
+        # The state folder may not exist yet (refusals come before take_lock creates it).
+        log.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as f:
             if sys.platform != "win32":  # an older, wider log becomes private too
@@ -378,7 +380,8 @@ def kill_tree(proc: subprocess.Popen[bytes], job: Any) -> None:
             k32.TerminateJobObject(job, 1)
         else:
             subprocess.run(
-                ["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, check=False
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, check=False,
+                creationflags=claims.no_window(),
             )
     else:
         try:
@@ -440,7 +443,8 @@ def run_pass(
             cwd=repo_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             start_new_session=sys.platform != "win32",
             # Windows: start suspended, join the job, then resume, so no child escapes the job.
-            creationflags=0x4 if sys.platform == "win32" else 0,  # CREATE_SUSPENDED
+            # CREATE_SUSPENDED, and no console window of its own when the runner has none.
+            creationflags=(0x4 | claims.no_window()) if sys.platform == "win32" else 0,
         )
     except OSError as e:
         return 127, f"{agent} could not start: {e}", False
@@ -466,8 +470,14 @@ def run_pass(
     reader = threading.Thread(target=read, daemon=True)
     reader.start()
 
+    stopping = False
+
     def stop(signum: int, _frame: Any) -> None:
+        nonlocal stopping
         kill_tree(proc, job)
+        if stopping:  # a later signal: the cleanup is under way, only the tree is killed
+            return
+        stopping = True
         raise SystemExit(128 + signum)
 
     previous: dict[int, Any] = {}
@@ -543,9 +553,13 @@ def run_pass(
 def once(a: argparse.Namespace) -> int:
     agent = getattr(a, "agent", "claude")
     repo_dir = Path(a.repo_dir).resolve()
-    repos = a.repo or claims.read_repos(repo_dir / claims.REPOS_FILE, "")[0]
     lock = Path(a.lock) if a.lock else default_lock()
     log = lock.parent / "runner.log"
+    if not repo_dir.is_dir():
+        # A scheduler discards what is printed: the refusal must reach runner.log.
+        say(log, f"repository folder not found: {repo_dir}")
+        return 1
+    repos = a.repo or claims.read_repos(repo_dir / claims.REPOS_FILE, "")[0]
     if not repos:
         say(log, "no repository: pass --repo owner/name")
         return 1
@@ -653,10 +667,17 @@ def entry(
     if bad:
         raise ValueError(bad)
     path_env = os.environ.get("PATH", "")
+    state_base = str(state_dir().parent)  # the installer's state base, kept by the entry
     if os_name == "windows":
+        # pythonw.exe has no console, so no window opens every tick (python.exe if it is absent).
+        exe = Path(cmd[0])
+        gui = exe.with_name("pythonw.exe") if exe.name.lower() == "python.exe" else exe
+        if gui.exists():
+            exe = gui
+        tr = f'"{exe}" ' + subprocess.list2cmdline(cmd[1:])
         create = [
             "schtasks", "/Create", "/TN", TASK, "/SC", "MINUTE", "/MO", str(every), "/F",
-            "/TR", subprocess.list2cmdline(cmd),
+            "/TR", tr,
         ]
         return [create], {}
     if os_name == "macos":
@@ -664,9 +685,9 @@ def entry(
         plist = {
             "Label": LABEL, "ProgramArguments": cmd, "StartInterval": every * 60,
             "WorkingDirectory": str(repo_dir), "RunAtLoad": True,
-            "EnvironmentVariables": {"PATH": path_env},
+            "EnvironmentVariables": {"PATH": path_env, "XDG_STATE_HOME": state_base},
             "StandardOutPath": "/dev/null",  # the runner writes runner.log itself
-            "StandardErrorPath": log, "Umask": 63,  # tracebacks only; files stay 0600
+            "StandardErrorPath": log,  # stderr only (tracebacks); install creates it 0600
         }
         path = agent_path()
         uid = getattr(os, "getuid", lambda: 501)()
@@ -680,6 +701,7 @@ def entry(
         "[Unit]\nDescription=Factory runner, one manager pass\n\n[Service]\nType=oneshot\n"
         f"WorkingDirectory={str(repo_dir).replace('%', '%%')}\n"
         f'Environment="PATH={unit_env_quote(path_env)}"\n'
+        f'Environment="XDG_STATE_HOME={unit_env_quote(state_base)}"\n'
         f"ExecStart={unit_quote(shlex.join(cmd))}\n"
     )
     timer = (
@@ -794,8 +816,23 @@ def linger_note() -> None:
         return
 
 
+def private_log(path: Path) -> None:
+    """Create `path` (or keep its content) with mode 0600: launchd appends to an existing file
+    without changing its mode."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        if sys.platform != "win32":
+            os.fchmod(fd, 0o600)
+    finally:
+        os.close(fd)
+
+
 def install(a: argparse.Namespace) -> int:
     agent = getattr(a, "agent", "claude")
+    repo_dir = Path(a.repo_dir).resolve()
+    if not repo_dir.is_dir():
+        echo(f"repository folder not found: {repo_dir}")
+        return 1
     max_minutes = getattr(a, "max_minutes", None)
     if agent == "opencode":
         if a.os != "linux":
@@ -819,6 +856,8 @@ def install(a: argparse.Namespace) -> int:
         return 0
     # launchd neither creates the folder of StandardOutPath nor starts a job without it.
     state_dir().mkdir(parents=True, exist_ok=True)
+    if a.os == "macos":
+        private_log(state_dir() / "launchd.log")  # before the job is loaded
     for path, text in files.items():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
