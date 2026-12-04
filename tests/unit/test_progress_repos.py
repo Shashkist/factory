@@ -228,3 +228,33 @@ def test_main_starts_no_watchdog_but_run_does(monkeypatch: pytest.MonkeyPatch) -
     progress.run(["publish", "--key", "k", "--host", "h"])
     progress.run(["pass-end", "--help"])
     assert started == ["hook", "pub"]
+
+
+def test_without_env_the_working_directory_list_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "docs" / "factory").mkdir(parents=True)
+    (tmp_path / "docs" / "factory" / "repos.yaml").write_text(
+        "- repo: acme/widgets\n  default: true\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+    assert progress._repo_list() == (("acme/widgets",), "acme/widgets")
+
+
+def test_env_file_wins_over_the_working_directory_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "docs" / "factory").mkdir(parents=True)
+    (tmp_path / "docs" / "factory" / "repos.yaml").write_text(
+        "- repo: acme/widgets\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+    listing(tmp_path, monkeypatch, "- repo: acme/other\n")
+    assert progress._repo_list()[0] == ("acme/other",)
+
+
+def test_no_env_and_no_list_gives_the_built_in_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert progress._repo_list() == (progress.DEFAULT_REPOS, progress.DEFAULT_REPO)
