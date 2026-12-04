@@ -1727,3 +1727,13 @@ in force · 2026-12-04 · revertible
 **Decision.** O1 applied as written: `main` requires `Lint, types, unit tests`, `exam-integrity / exam-integrity` and `acceptance / gate` (the names checked against the latest merged pull request), `enforce_admins` false so direct `docs/factory/*` state pushes keep working. O2 not needed while no private repository is connected. O3 deferred while no second runner is kept: the OpenCode trials of #140 run on throwaway machines or the owner's laptop. #117: both owner parts are done (LF O30 made the progress hooks async; the laptop runner pins v0.4.0, which contains 494826e), so it goes back to `status:ready` for the manager to check the live page and close it.
 **Alternatives.** Leaving O1 open (the checks stay advisory). Adding a server key for each trial runner (rejected: a key on the production server for a machine that is destroyed after the trial).
 **Revert.** `gh api -X DELETE repos/Shashkist/factory/branches/main/protection` for O1; untick O2 or O3 when a private repository or a kept second runner arrives.
+
+**D83 amendment 1 (follow-ups of the review of #229, #231).**
+Decides: #231
+
+**Decision.**
+1. A 404 means "no profile" (and "no workflow named `ship.ci`") only from gh's answer, the text after ` failed: ` (`(HTTP 404)` or `Not Found`). "404" in the command line (repository `acme/web404`, base `hotfix/404-page`, base `a@4` sent as `a%404`) no longer counts: such a failed read holds the PR. One helper serves the profile read and the base workflow listing.
+2. On a workflow change, `changes_check` SUCCESS never excuses a skipped heavy check: every leg of `heavy_check` must succeed. This is stricter than #190 AC2's wording, on purpose. A repository whose path filter does not count workflow files (so `changes` can be SUCCESS while the heavy jobs are skipped) therefore holds its workflow PRs until the heavy check really runs; it must add the workflow files to the path filter, or its workflow PRs are held.
+3. With no `changes_check` in the profile, a skipped heavy check holds with `<check> was skipped and the profile names no path-filter check`; a named `changes_check` that did not succeed keeps `<changes> did not succeed`.
+4. A newer factory-tools is installed before a new profile key is added to the base branch: a profile the gate cannot read holds every PR (`docs/profile.md`).
+**Revert.** Revert the #231 code commit (the substring match returns); the wording in 2 and 4 is text only.
