@@ -1523,3 +1523,12 @@ Decided by the manager past the last review round, fixed in one code commit (`fi
 Decides: #333 round 4
 
 Round 3 approved aad8c78. The branch was then rebased onto main 2cb637b: the code and exam commits are unchanged, only the decisions-file commits moved because D113 (#220) now precedes D109. A fresh reviewer verifies the rebase and re-runs the round 1-3 inputs on the new head; its verdict is posted as `Review round 4: APPROVE at <new head> (rebase of aad8c78)`, the rebase marker form of D95. Round 4 is a re-approval of an unchanged change, not a new review round of findings.
+
+## D114 · #225: `retro collect` lists the whole window and flags a capped list
+in force · factory · 2026-12-04 · revertible
+
+**Context.** #225 (widened by the review of #224): `retro collect` read CI runs, issues and merged PRs with one listing each, `--limit 1000`, newest first. Learning Factory's history holds more than 1000 runs in a week, so the oldest part of the window was silently lost.
+**Decision.** (1) CI runs are listed one UTC day of the window at a time, `gh run list -R <repo> --created <YYYY-MM-DD> --limit 1000`, eight days side by side, merged by run id and filtered to the window; `ci.runs_capped` is `true` when any day returned 1000 runs. (2) Issues are three listings merged by number: closed since the window began (`--search "closed:>=<since>"`, no upper bound, because needs-owner days need issues closed later), created in the window (`--search "created:<since>..<until>"`) and every open issue; `issues.capped` is `true` when any of them returned 1000. (3) Merged PRs use `--search "merged:<since>..<until>"`; `prs.capped` likewise. (4) The three flags are always present as explicit `true`/`false`, and the Markdown table renders booleans as `true`/`false`. (5) The per-branch run listings behind `red_ci_rounds` stay as they are (one branch rarely holds 1000 runs). The run-view sample stays the newest 50.
+**Why.** The exam requires full counts in a busy week and an explicit flag otherwise; a per-day listing stays within one listing's cap for any realistic day and within the 2-minute bound.
+**Alternatives.** `gh api --paginate .../actions/runs?created=>=<since>` (one call, but the REST search is also capped at 1000 results per query, so it needs the same split); flag only, no split (loses the counts the retro needs).
+**Revert.** Revert the #225 commits; collect goes back to one listing per kind.
