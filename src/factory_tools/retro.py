@@ -64,8 +64,10 @@ def _closed_dates(repo: str, since: date) -> list[date]:
         items: Any = json.loads(r.stdout or "[]")
         if not isinstance(items, list):
             raise NoVerdict(f"gh issue list gave {type(items).__name__}, not a list")
-        rows = [i for i in items if isinstance(i, dict) and i.get("closedAt")]
-        return [date.fromisoformat(str(i["closedAt"])[:10]) for i in rows]
+        bad = [i for i in items if not (isinstance(i, dict) and isinstance(i.get("closedAt"), str))]
+        if bad:
+            raise NoVerdict(f"gh issue list gave {len(bad)} entries without a closedAt date")
+        return [date.fromisoformat(i["closedAt"][:10]) for i in items]
     except (OSError, ValueError, TypeError) as exc:
         raise NoVerdict(f"gh issue list failed: {exc}") from exc
 

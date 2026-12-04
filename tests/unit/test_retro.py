@@ -123,7 +123,14 @@ def test_profile_path_is_resolved_before_the_factory_parent_check(
     assert root == tmp_path.resolve()
 
 
-@pytest.mark.parametrize("reply", ["{}", '{"a": 1}', '"text"', "3"])
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "{}", '{"a": 1}', '"text"', "3", "[1, 2]", '[{"number": 1}]',
+        '[{"number": 1, "closedAt": null}]',
+        '[{"closedAt": "2026-01-02T00:00:00Z"}, {"number": 2}]',
+    ],
+)  # fmt: skip
 def test_a_gh_reply_that_is_not_a_list_is_no_verdict(
     reply: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
