@@ -1676,3 +1676,17 @@ in force · factory · 2026-12-04 · revertible
 Decides: #364 round 3
 
 Round 2 approved b6f4c6a. The branch was then rebased onto main 1da2c48 (#362, D121 and its amendment 1): the exam and code commits are unchanged (range-diff `=`), only the D120 append moved after D121. Round 3 is a rebase check (range-diff, conflict resolution, the #223 exam once more), not a new review of the code.
+
+## D122 · #226: retro collect counts the real decision forms, scrubs like #169, and treats git failures as no verdict
+in force · factory · 2026-12-04 · revertible
+
+**Context.** Review of #224 (the #169 `retro collect`) found faults that would make #170's real retro read wrong numbers: amendment lines of the forms the decisions files use were not counted, the token scrubber missed what the #169 exam's `TOKEN_RX` flags, a failing `git` call gave an empty baseline (every entry looked new), `past_limit` and red runs on the default branch were hard-coded (2 rounds, `main`), and the last-retro lookup existed twice.
+**Decision.**
+1. Decisions: a line that starts with `**D<n> amendment`, `**Amendment <k> (`, `> **D<n> amendment` or `**Amended after` (the quote marker is optional) is an amendment; a mid-line mention is not. An amendment line is neither a new entry nor a revert. A `Decides: #<n>` followed by a space or the end of the line counts once for that PR when it starts a line or sits inside an amendment line; a mention in the middle of a plain line does not.
+2. Scrubber: the `sk-` lookbehind is dropped, so `risk-assessment` is redacted (`sk-assessment` is flagged by the #169 `TOKEN_RX`); `risk-free` and `task-list` stay. The unit test that kept `risk-assessment` follows.
+3. Git: a failing git call (not a checkout, a shallow clone without the commit before `since`, a root below the top level, git missing) gives no verdict: exit 4, `no verdict` on stderr, no files written. Only "no commit before `since` in a full checkout" and "the file is not in the baseline commit" mean an empty baseline (exit 0).
+4. `past_limit` uses the profile's `limits.review_rounds` (default 2). Red runs "on main" are counted on the repository's default branch (`gh api repos/<repo>`, field `default_branch`); when it cannot be read the branch is `main`. The fact keeps its key `red_runs_on_main`.
+5. One helper, `retro.last_retro_date`, gives the last-retro date to `retro due` and `retro collect` (newest complete report, else the README start date).
+**Why.** A wrong baseline or a wrong limit is worse than no number: the retro would act on it. `gh api` rather than `gh repo view` because the #169 exam allows only `issue`, `pr`, `run` and `api` calls.
+**Alternatives.** Narrow the #169 `TOKEN_RX` (weakens the privacy check); keep an empty baseline on git failure (silent wrong facts).
+**Revert.** Revert the #226 commits.
