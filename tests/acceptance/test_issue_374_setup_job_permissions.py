@@ -5,15 +5,15 @@ repository, as the #131 exam does, and parses the generated workflows with the Y
 ==========================================================================================
 
 A called (reusable) workflow cannot get more permission than its caller grants. The generated
-`factory.yml` has top-level `permissions: contents: read` and calls `exam-integrity.yml`, which
+`ci.yml` has top-level `permissions: contents: read` and calls `exam-integrity.yml`, which
 declares `pull-requests: read`: GitHub refuses the run (`startup_failure`) before any job starts.
 
-1. In the generated `factory.yml` the job `exam-integrity` has its own `permissions` block that
+1. In the generated `ci.yml` the job `exam-integrity` has its own `permissions` block that
    covers every scope the repository's `exam-integrity.yml` declares at top level (today
    `contents: read` and `pull-requests: read`; the scopes are read from that file, not
    hardcoded). The job `acceptance` keeps exactly `contents: read` (its effective permissions
    are `{contents: read}`: nothing more).
-2. General rule, for every generated caller job (`factory.yml` and `factory-incident.yml`) that
+2. General rule, for every generated caller job (`ci.yml` and `factory-incident.yml`) that
    `uses:` one of `exam-integrity.yml`, `junit-gate.yml`, `incident.yml`: its effective
    permissions (the job's block, else the workflow's top-level block; an absent scope is
    `none`; `write` covers `read`) cover the top-level `permissions` of that reusable workflow as
@@ -35,7 +35,7 @@ from test_issue_131_setup import KINDS, USES, workflow_of
 
 REUSABLE = ["exam-integrity.yml", "junit-gate.yml", "incident.yml"]
 LEVEL = {"none": 0, "read": 1, "write": 2}
-GENERATED = ["factory.yml", "factory-incident.yml"]
+GENERATED = ["ci.yml", "factory-incident.yml"]
 
 
 @pytest.fixture(params=["python", "node"])
@@ -79,7 +79,7 @@ def shortfalls(wf: dict[str, Any], resolve: Any = declared) -> list[str]:
 
 
 def test_exam_integrity_job_has_the_permissions_the_called_workflow_declares(kit: World) -> None:
-    wf = workflow_of(kit, "factory.yml")
+    wf = workflow_of(kit, "ci.yml")
     job = wf["jobs"]["exam-integrity"]
     assert "permissions" in job, "the exam-integrity job has no permissions block of its own"
     needed = declared("exam-integrity.yml")
@@ -90,7 +90,7 @@ def test_exam_integrity_job_has_the_permissions_the_called_workflow_declares(kit
 
 
 def test_acceptance_job_keeps_contents_read_only(kit: World) -> None:
-    wf = workflow_of(kit, "factory.yml")
+    wf = workflow_of(kit, "ci.yml")
     assert effective(wf, wf["jobs"]["acceptance"]) == {"contents": "read"}
 
 
