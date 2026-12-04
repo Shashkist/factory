@@ -69,7 +69,7 @@ def test_entries_name_the_repo_dir_interval_and_path(tmp_path: Path) -> None:
     assert plist["EnvironmentVariables"]["PATH"] == os.environ.get("PATH", "")
     assert plist["StandardOutPath"] == "/dev/null"
     assert plist["StandardErrorPath"].endswith("launchd.log")
-    assert plist["Umask"] == 63
+    assert "Umask" not in plist
     _, files = runner.entry("linux", 10, tmp_path)
     timer = next(t for p, t in files.items() if p.name.endswith(".timer"))
     assert "OnUnitActiveSec=10min" in timer
@@ -272,6 +272,7 @@ def test_a_line_break_in_an_argument_is_refused(
 ) -> None:
     monkeypatch.setattr(runner, "is_root", lambda: False)
     monkeypatch.setattr(runner, "systemd_user_works", lambda: False)
+    monkeypatch.setattr(Path, "is_dir", lambda self: True)  # the folder name has a line break
     assert runner.install(_opencode_args(tmp_path, repo_dir=str(tmp_path / bad))) == 1
     assert "line break" in capsys.readouterr().out
     for os_name in ("windows", "macos", "linux"):
@@ -455,3 +456,68 @@ def test_the_prompt_never_says_zero_minutes() -> None:
 def test_macos_entry_boots_the_job_out_first() -> None:
     cmds, _ = runner.entry("macos", 5, Path("."))
     assert cmds[0][1] == "bootout" and cmds[1][1] == "load"
+
+
+# --- follow-ups 2 (#235) ---
+
+
+def test_no_window_flag_only_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    from factory_tools import claims
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert claims.no_window() == 0
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    assert claims.no_window() == 0x08000000
+
+
+def test_gh_children_start_without_a_console_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    from factory_tools import claims
+
+    seen: dict[str, Any] = {}
+
+    def fake_run(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        seen.update(kw)
+        return subprocess.CompletedProcess(argv, 0, "[]", "")
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    claims._run(["issue", "list"])
+    assert seen["creationflags"] == 0x08000000
+
+
+def test_echo_and_say_survive_no_stdout_and_no_stderr(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    runner.say(tmp_path / "runner.log", "hello")
+    assert "hello" in (tmp_path / "runner.log").read_text(encoding="utf-8")
+
+
+def test_windows_task_runs_a_quoted_pythonw_beside_the_interpreter(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "python.exe").write_bytes(b"")
+    (tmp_path / "pythonw.exe").write_bytes(b"")
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "python.exe"))
+    cmds, _ = runner.entry("windows", 30, tmp_path)
+    assert cmds[0][-1].startswith(f'"{tmp_path / "pythonw.exe"}" -m factory_tools runner once')
+
+
+def test_private_log_is_created_and_keeps_content(tmp_path: Path) -> None:
+    log = tmp_path / "launchd.log"
+    log.write_text("old\n", encoding="utf-8")
+    runner.private_log(log)
+    assert log.read_text(encoding="utf-8") == "old\n"
+    if sys.platform != "win32":
+        assert log.stat().st_mode & 0o777 == 0o600
+
+
+def test_once_and_install_refuse_a_missing_folder(tmp_path: Path) -> None:
+    missing = str(tmp_path / "nope")
+    once = argparse.Namespace(repo_dir=missing, repo=["o/r"], lock=None, max_minutes=1)
+    assert runner.once(once) == 1
+    inst = argparse.Namespace(os="linux", every=30, repo_dir=missing, dry_run=True)
+    assert runner.install(inst) == 1
