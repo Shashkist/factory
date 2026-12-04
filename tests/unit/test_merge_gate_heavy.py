@@ -197,3 +197,71 @@ def test_author_controlled_names_are_cleaned_in_a_hold_line():
     name = "x" + chr(27) + "[31m" + chr(10) + "y" * 200
     reasons = merge_gate._heavy_reasons([run_of("docker", "SUCCESS", name)], WF, "docker", None)
     assert chr(27) not in reasons[0] and chr(10) not in reasons[0] and len(reasons[0]) < 200
+
+
+def test_a_404_counts_only_after_the_failed_marker():
+    nf = merge_gate._is_not_found
+    assert nf(RuntimeError("gh api repos/acme/web404/contents/x failed: gh: Not Found (HTTP 404)"))
+    assert nf(RuntimeError("gh api x failed: HTTP 404: Not Found"))
+    assert not nf(RuntimeError("gh api repos/acme/web404/contents/x failed: HTTP 500"))
+    assert not nf(RuntimeError("gh api x?ref=hotfix/404-page failed: boom"))
+    assert not nf(RuntimeError("gh api x?ref=a%404 failed: boom"))
+    assert nf(RuntimeError("gh: Not Found (HTTP 404)"))
+
+
+def test_the_hold_line_without_a_changes_check_names_the_missing_key():
+    reasons = merge_gate._heavy_reasons([chk("docker", "SKIPPED")], ["a.py"], "docker", None)
+    assert reasons == ["docker was skipped and the profile names no path-filter check"]
+
+
+def test_a_404_is_decided_by_the_status_only():
+    nf = merge_gate._is_not_found
+    assert not nf(RuntimeError("gh api x failed: gh: Branch not found (HTTP 422)"))
+    assert not nf(RuntimeError("gh api x failed: gh: Not Found (HTTP 403)"))
+    assert not nf(RuntimeError("gh: Not Found"))
+    assert nf(RuntimeError("gh api x failed: HTTP 404: Not Found"))
+
+
+def test_a_file_that_cannot_be_read_after_the_listing_is_not_a_missing_workflow():
+    errors = (
+        RuntimeError("gh api x failed: HTTP 500"),
+        RuntimeError("gh api x failed: (HTTP 404)"),
+    )
+    for error in errors:
+        def gh(args, error=error):
+            if args[1].split("/contents/", 1)[1].startswith(".github/workflows?"):
+                return listing("ci.yml")
+            raise error
+
+        reason = merge_gate._base_workflow(gh, "main", "CI")[1]
+        assert "cannot be read" in reason and "no workflow" not in reason
+
+
+def test_a_nameless_rollup_entry_does_not_excuse_a_skip_without_a_changes_check():
+    nameless = {"status": "COMPLETED", "conclusion": "SUCCESS", "name": "", "context": None}
+    reasons = merge_gate._heavy_reasons(
+        [chk("docker", "SKIPPED"), nameless], ["a.py"], "docker", None
+    )
+    assert reasons == ["docker was skipped and the profile names no path-filter check"]
+
+
+def test_one_gate_run_counts_ci_rounds_with_the_base_branch_ship_ci(tmp_path, monkeypatch):
+    (tmp_path / ".factory").mkdir()
+    (tmp_path / ".factory" / "factory.yaml").write_text(
+        "methodology: '0.1'\nship:\n  ci: CI\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+    asked = []
+    monkeypatch.setattr(
+        merge_gate, "_ci_run_shas", lambda run, repo, branch, wf: asked.append(wf) or set()
+    )
+    pr = {"number": 9, "author": {"login": "me"}, "body": "", "headRefOid": "9" * 40,
+          "headRefName": "f/9-x", "comments": [], "closingIssuesReferences": []}
+
+    def gh(args):
+        if args[0] == "api" and "/contents/.factory/factory.yaml" in args[1]:
+            return b64("methodology: '0.1'\nship:\n  ci: Build\n")
+        return json.dumps(pr)
+
+    merge_gate.decide("9", "s", run=gh)
+    assert asked == ["Build"]

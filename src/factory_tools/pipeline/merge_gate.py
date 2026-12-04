@@ -272,10 +272,13 @@ def _heavy_reasons(
             return [f"a workflow changed and the {heavy} check did not conclude success{came}"]
         return []
     if any(_check_state(c) == "SKIPPED" for c in legs) and not any(
-        (c.get("name") or c.get("context")) == changes and _check_state(c) == "SUCCESS"
+        changes is not None
+        and (c.get("name") or c.get("context")) == changes and _check_state(c) == "SUCCESS"
         for c in checks
     ):
-        return [f"{heavy} was skipped and {changes or 'no path-filter check'} did not succeed"]
+        if not changes:
+            return [f"{heavy} was skipped and the profile names no path-filter check"]
+        return [f"{heavy} was skipped and {changes} did not succeed"]
     return []
 
 
@@ -298,6 +301,13 @@ def _with_run_path(c: dict[str, Any], heavy: str, reads: _Reads) -> dict[str, An
     return {**c, "_runpath": str(run.get("path")) if run else "?"}
 
 
+def _is_not_found(exc: Exception) -> bool:
+    """True when gh's answer (the text after ` failed: `) carries the status 404, never the
+    command line and never free text."""
+    answer = str(exc).split(" failed: ", 1)[-1]
+    return "(HTTP 404)" in answer or "HTTP 404:" in answer
+
+
 def _base_workflow(gh: claims.Run, base: str, ci: str) -> tuple[set[str], str | None]:
     """The paths of the base branch's workflow files named `ci`, and why not when there is none
     (fails closed)."""
@@ -313,14 +323,17 @@ def _base_workflow(gh: claims.Run, base: str, ci: str) -> tuple[set[str], str | 
             if entry.get("type") != "file" or not path.endswith((".yml", ".yaml")):
                 continue
             q = urllib.parse.quote(path, safe="/")
-            data = json.loads(gh(["api", f"repos/{{owner}}/{{repo}}/contents/{q}?ref={ref}"]))
+            try:
+                data = json.loads(gh(["api", f"repos/{{owner}}/{{repo}}/contents/{q}?ref={ref}"]))
+            except (RuntimeError, OSError) as exc:
+                return set(), f"the workflows of the base branch cannot be read: {_read_error(exc)}"
             text = base64.b64decode(data["content"]).decode("utf-8")
             doc = yaml.safe_load(text)
             name = doc.get("name") if isinstance(doc, dict) else None
             if (name if isinstance(name, str) else path) == ci:
                 found.add(path)
     except (RuntimeError, OSError) as exc:
-        if "404" in str(exc) or "not found" in str(exc).lower():
+        if _is_not_found(exc):
             return set(), f"the base branch has no workflow named {ci}"
         return set(), f"the workflows of the base branch cannot be read: {_read_error(exc)}"
     except (ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as exc:
@@ -358,7 +371,7 @@ def _remote_profile(gh: claims.Run, base: str) -> Any:
     try:
         text = gh(["api", f"repos/{{owner}}/{{repo}}/contents/{PROFILE}?ref={ref}"])
     except (RuntimeError, OSError) as exc:
-        if "404" in str(exc) or "not found" in str(exc).lower():
+        if _is_not_found(exc):
             return None
         return f"the profile at the base branch cannot be read: {exc}"
     try:
@@ -1112,7 +1125,9 @@ def decide(
 
     names: list[str] = []
     reasons += _count_reasons(pr, run, repo)
-    reasons += _commit_reasons(pr, run, repo, exam_paths, ci_paths, decisions=decisions, seen=names)
+    reasons += _commit_reasons(
+        pr, run, repo, exam_paths, ci_paths, decisions=decisions, seen=names, ci_workflow=ci
+    )
     if heavy:
         reasons += _heavy_reasons(
             checks, names, heavy, changes, ci, lambda: _base_workflow(gh, base, ci),
