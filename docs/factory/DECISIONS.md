@@ -1719,3 +1719,11 @@ in force · factory · 2026-12-04 · revertible
 **Why.** The title is written by the Deploy workflow from the commit it deploys, so when present it is the stronger evidence; (a) is a heuristic for runs that carry no such evidence. Deciding by the title alone closes the race (rerun of an older CI finishing last, then a stale titled Deploy at the head) and saves up to 10 API pages.
 **Alternatives.** Keep OR (the race stays open); require both (a) and (b) for titled Deploys (still drains the history, and rejects Y's own correct titled Deploy created after a rerun of an older CI finished last); fix item 3 by treating a head with no CI run as unproven (more pending verdicts for a case that does not occur here).
 **Revert.** Revert the #253 code commit: a titled Deploy counts again through (a) or (b), and the exam cases for the race and the page reads fail and are removed with it. Revisit item 3 when a connected repository allows direct pushes or `[skip ci]` commits to its default branch.
+
+## D124 · Owner items O1-O3 and #117 resolved by the owner's delegate
+in force · 2026-12-04 · revertible
+
+**Context.** The owner delegated every waiting owner decision. Three boxes in `OWNER.md` were open, and #117 waited on owner-side changes that are now in place.
+**Decision.** O1 applied as written: `main` requires `Lint, types, unit tests`, `exam-integrity / exam-integrity` and `acceptance / gate` (the names checked against the latest merged pull request), `enforce_admins` false so direct `docs/factory/*` state pushes keep working. O2 not needed while no private repository is connected. O3 deferred while no second runner is kept: the OpenCode trials of #140 run on throwaway machines or the owner's laptop. #117: both owner parts are done (LF O30 made the progress hooks async; the laptop runner pins v0.4.0, which contains 494826e), so it goes back to `status:ready` for the manager to check the live page and close it.
+**Alternatives.** Leaving O1 open (the checks stay advisory). Adding a server key for each trial runner (rejected: a key on the production server for a machine that is destroyed after the trial).
+**Revert.** `gh api -X DELETE repos/Shashkist/factory/branches/main/protection` for O1; untick O2 or O3 when a private repository or a kept second runner arrives.
