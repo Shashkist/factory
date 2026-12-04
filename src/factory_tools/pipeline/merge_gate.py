@@ -38,6 +38,7 @@ D_HEADING = re.compile(r"^## D(\d+)\b")
 DECISIONS = "docs/factory/DECISIONS.md"
 PROFILE = ".factory/factory.yaml"
 WORKFLOWS_DIR = ".github/workflows/"
+CI_DEFAULT = profile_mod.Ship().ci
 CLOSES = re.compile(r"^\s*closes\s+#(\d+)\s*$", re.IGNORECASE | re.MULTILINE)
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
@@ -145,13 +146,17 @@ def _newest_runs(
     (a missing, unreadable, null or tied time) are all kept, each judged; the check is held
     when their results differ, never guessed from the order of the list.
     """
-    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for c in checks:
-        key = (str(c.get("workflowName") or ""), str(c.get("name") or c.get("context") or "?"))
+        key = (
+            str(c.get("workflowName") or ""),
+            str(c.get("name") or c.get("context") or "?"),
+            str(c.get("_runpath") or ""),
+        )
         groups.setdefault(key, []).append(c)
     kept: list[dict[str, Any]] = []
     reasons: list[str] = []
-    for (_, name), runs in groups.items():
+    for (_, name, _path), runs in groups.items():
         if len(runs) == 1:
             kept += runs
             continue
@@ -195,18 +200,76 @@ def _check_state(c: dict[str, Any]) -> str:
     return (c.get("conclusion") or c.get("state") or "").upper()
 
 
+def _clean(text: Any) -> str:
+    """An author-controlled name for a HOLD line: printable characters only, at most 60."""
+    return "".join(ch for ch in str(text) if ch.isprintable())[:60]
+
+
+def _is_heavy_leg(c: dict[str, Any], heavy: str) -> bool:
+    n = c.get("name") or c.get("context") or ""
+    return n == heavy or n.startswith(heavy + " (")
+
+
+def _may_count(c: dict[str, Any], ci: str) -> bool:
+    """A leg that can be a leg of `ci`: a check run (never a commit status) that has a run behind
+    its details URL, or carries the workflow name `ci`, or (an older `gh`) no workflow name."""
+    if c.get("__typename") == "StatusContext":
+        return False
+    return bool(c.get("detailsUrl")) or "workflowName" not in c or c["workflowName"] == ci
+
+
 def _heavy_reasons(
-    checks: list[dict[str, Any]], names: list[str], heavy: str, changes: str | None
+    checks: list[dict[str, Any]],
+    names: list[str],
+    heavy: str,
+    changes: str | None,
+    ci: str = CI_DEFAULT,
+    base_workflow: Callable[[], tuple[set[str], str | None]] | None = None,
+    run_of: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
+    head: str = "",
 ) -> list[str]:
     """The heavy check must have run on a workflow change (every leg SUCCESS); a SKIPPED one is
-    believed without a workflow change only when the path-filter check concluded SUCCESS."""
-    legs = [
-        c for c in checks
-        if (n := c.get("name") or c.get("context") or "") == heavy or n.startswith(heavy + " (")
-    ]
-    if any(n.startswith(WORKFLOWS_DIR) for n in names):
+    believed without a workflow change only when the path-filter check concluded SUCCESS.
+
+    A leg counts only when it comes from the `ci` workflow (#223). A leg with a details URL is
+    bound as D29 binds a check: its run (`run_of`) is of a file of the base branch named `ci`
+    (`base_workflow()` gives those paths, or why there are none) and of the PR head `head`; a
+    run that cannot be read holds. A commit status never counts; a check run with neither a
+    details URL nor a workflow name counts as before (an older `gh`).
+    """
+    every = [c for c in checks if _is_heavy_leg(c, heavy)]
+    legs = [c for c in every if _may_count(c, ci)]
+    foreign = {
+        "a commit status" if c.get("__typename") == "StatusContext"
+        else _clean(c.get("workflowName") or "no workflow")
+        for c in every if c not in legs
+    }
+    workflow_change = any(n.startswith(WORKFLOWS_DIR) for n in names)
+    if base_workflow is not None and (
+        workflow_change or any(_check_state(c) == "SKIPPED" for c in legs)
+    ) and any("workflowName" in c or c.get("detailsUrl") for c in legs):
+        paths, why = base_workflow()
+        if why is not None:
+            return [f"the {heavy} check cannot count: {why}"]
+        bound = []
+        for c in legs:
+            if not c.get("detailsUrl"):
+                bound.append(c)
+                continue
+            run = run_of(c) if run_of else None
+            if run is None:
+                return [f"the {heavy} check cannot count: the workflow run of a leg cannot be read"]
+            if run.get("path") in paths and str(run.get("head_sha") or "").lower() == head:
+                bound.append(c)
+            else:
+                foreign.add(_clean(run.get("path")))
+        legs = bound
+    if workflow_change:
         if not legs or any(_check_state(c) != "SUCCESS" for c in legs):
-            return [f"a workflow changed and the {heavy} check did not conclude success"]
+            came = (
+                f" (a same-named check came from {', '.join(sorted(foreign))})" if foreign else ""
+            )
+            return [f"a workflow changed and the {heavy} check did not conclude success{came}"]
         return []
     if any(_check_state(c) == "SKIPPED" for c in legs) and not any(
         (c.get("name") or c.get("context")) == changes and _check_state(c) == "SUCCESS"
@@ -216,10 +279,59 @@ def _heavy_reasons(
     return []
 
 
-def _profile_keys(
+def _leg_run(c: dict[str, Any], reads: _Reads) -> dict[str, Any] | None:
+    """The workflow run behind a check's details URL, or None when it cannot be read."""
+    m = JOB_URL.match(c.get("detailsUrl") or "")
+    if not m or (reads.repo and m.group(1).lower() != reads.repo.lower()):
+        return None
+    return reads.run_of(m.group(1), m.group(2))
+
+
+def _with_run_path(c: dict[str, Any], heavy: str, reads: _Reads) -> dict[str, Any]:
+    """A heavy leg with a details URL, marked with the file of its run: the same name from two
+    workflow files are two checks, so a newer run of one cannot hide an older one of the other."""
+    if not _is_heavy_leg(c, heavy) or c.get("__typename") == "StatusContext":
+        return c
+    if not c.get("detailsUrl"):
+        return c
+    run = _leg_run(c, reads)
+    return {**c, "_runpath": str(run.get("path")) if run else "?"}
+
+
+def _base_workflow(gh: claims.Run, base: str, ci: str) -> tuple[set[str], str | None]:
+    """The paths of the base branch's workflow files named `ci`, and why not when there is none
+    (fails closed)."""
+    ref = urllib.parse.quote(base, safe="")
+    found: set[str] = set()
+    try:
+        where = WORKFLOWS_DIR.rstrip("/")
+        listing = json.loads(gh(["api", f"repos/{{owner}}/{{repo}}/contents/{where}?ref={ref}"]))
+        if not isinstance(listing, list):
+            raise ValueError("not a directory listing")
+        for entry in listing:
+            path = str(entry["path"])
+            if entry.get("type") != "file" or not path.endswith((".yml", ".yaml")):
+                continue
+            q = urllib.parse.quote(path, safe="/")
+            data = json.loads(gh(["api", f"repos/{{owner}}/{{repo}}/contents/{q}?ref={ref}"]))
+            text = base64.b64decode(data["content"]).decode("utf-8")
+            doc = yaml.safe_load(text)
+            name = doc.get("name") if isinstance(doc, dict) else None
+            if (name if isinstance(name, str) else path) == ci:
+                found.add(path)
+    except (RuntimeError, OSError) as exc:
+        if "404" in str(exc) or "not found" in str(exc).lower():
+            return set(), f"the base branch has no workflow named {ci}"
+        return set(), f"the workflows of the base branch cannot be read: {_read_error(exc)}"
+    except (ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as exc:
+        return set(), f"the workflows of the base branch cannot be read: {_read_error(exc)}"
+    return (found, None) if found else (set(), f"the base branch has no workflow named {ci}")
+
+
+def _profile_rules(
     path: str | None, gh: claims.Run, base: str
-) -> tuple[str | None, str | None, list[str]]:
-    """The heavy_check and changes_check keys, and a HOLD reason when the profile is unusable.
+) -> tuple[str | None, str | None, str, list[str]]:
+    """The heavy_check, changes_check and ship.ci keys, and a HOLD reason for an unusable profile.
 
     `--profile PATH` wins: that file only. Without it the profile is the one of the gate's
     repository at the PR's base branch (D83); not found means no rule, any other failure holds.
@@ -230,14 +342,14 @@ def _profile_keys(
     else:
         remote = _remote_profile(gh, base)
         if remote is None:
-            return None, None, []
+            return None, None, CI_DEFAULT, []
         if isinstance(remote, str):
-            return None, None, [remote]
+            return None, None, CI_DEFAULT, [remote]
         prof, problems = remote
     if prof is None:
         why = problems[0].message if problems else "invalid"
-        return None, None, [f"the profile cannot be used: {why}"]
-    return prof.heavy_check, prof.changes_check, []
+        return None, None, CI_DEFAULT, [f"the profile cannot be used: {why}"]
+    return prof.heavy_check, prof.changes_check, prof.ship.ci, []
 
 
 def _remote_profile(gh: claims.Run, base: str) -> Any:
@@ -934,7 +1046,13 @@ def decide(
     head = pr["headRefOid"].lower()
     author = author or pr["author"]["login"]
     reads = _Reads(gh, repo, workflows_repo, head)
-    checks, reasons = _newest_runs(pr.get("statusCheckRollup") or [], reads.leg_counts)
+    base = str(pr.get("baseRefName") or "main")
+    heavy, changes, ci, broken = _profile_rules(profile, gh, base)
+    rollup = pr.get("statusCheckRollup") or []
+    if heavy:
+        rollup = [_with_run_path(c, heavy, reads) for c in rollup]
+    checks, reasons = _newest_runs(rollup, reads.leg_counts)
+    reasons += broken
     reasons += _check_reasons(checks, exam_gate)
     reasons += _binding_reasons(checks, exam_gate, reads)
     if pr.get("isCrossRepository") is True:
@@ -995,10 +1113,11 @@ def decide(
     names: list[str] = []
     reasons += _count_reasons(pr, run, repo)
     reasons += _commit_reasons(pr, run, repo, exam_paths, ci_paths, decisions=decisions, seen=names)
-    heavy, changes, broken = _profile_keys(profile, gh, str(pr.get("baseRefName") or "main"))
-    reasons += broken
     if heavy:
-        reasons += _heavy_reasons(checks, names, heavy, changes)
+        reasons += _heavy_reasons(
+            checks, names, heavy, changes, ci, lambda: _base_workflow(gh, base, ci),
+            lambda c: _leg_run(c, reads), head,
+        )
     return reasons + _claim_reasons(pr, session, gh)
 
 
