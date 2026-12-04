@@ -340,6 +340,30 @@ def test_a_valid_host_label_file_is_not_rewritten(
     assert capsys.readouterr().err == ""
 
 
+def test_a_valid_label_saved_with_a_bom_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(claims, "_config_dir", lambda: tmp_path)
+    (tmp_path / "host-label").write_bytes(b"\xef\xbb\xbfhost-0a1b2c3d\r\n")
+    assert claims.default_host() == "host-0a1b2c3d"
+    assert capsys.readouterr().err == ""
+
+
+def test_a_repair_returns_the_label_that_is_in_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that loses the race to replace the file returns the winner's label."""
+    monkeypatch.setattr(claims, "_config_dir", lambda: tmp_path)
+    (tmp_path / "host-label").write_bytes(b"")
+
+    def other_wins(src: object, dst: object) -> None:
+        Path(str(src)).unlink()
+        Path(str(dst)).write_text("host-aaaaaaaa\n", encoding="utf-8")
+
+    monkeypatch.setattr(claims.os, "replace", other_wins)
+    assert claims.default_host() == "host-aaaaaaaa"
+
+
 class Issue:
     """Fake gh with one issue #5 whose comments can be posted and edited."""
 

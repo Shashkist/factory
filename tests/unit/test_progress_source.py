@@ -14,12 +14,6 @@ def _clean_env(monkeypatch):
     monkeypatch.delenv("FACTORY_RUNNER_REPO", raising=False)
 
 
-@pytest.fixture(autouse=True)
-def _host_label_folder(tmp_path, monkeypatch):
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-
-
 def test_defaults_are_the_claims_identity():
     assert progress.render_source() == {"agent": "claude", "host": claims.default_host()}
 

@@ -266,7 +266,7 @@ def default_host() -> str:
 
     def stored_label() -> str | None:
         try:
-            stored = path.read_text(encoding="utf-8").strip()
+            stored = path.read_text(encoding="utf-8-sig").strip()
         except (OSError, UnicodeDecodeError):
             return None
         return stored if HOST_LABEL.fullmatch(stored) else None
@@ -302,6 +302,8 @@ def default_host() -> str:
         else:
             print("note: the host label file " + str(path) + " was invalid and was replaced",
                   file=sys.stderr)
+            # Two runs repairing the same file agree on the label that won the rename.
+            return stored_label() or label
     except OSError:
         unusable()
     return label
