@@ -1732,8 +1732,11 @@ in force · 2026-12-04 · revertible
 Decides: #231
 
 **Decision.**
-1. A 404 means "no profile" (and "no workflow named `ship.ci`") only from gh's answer, the text after ` failed: ` (`(HTTP 404)` or `Not Found`). "404" in the command line (repository `acme/web404`, base `hotfix/404-page`, base `a@4` sent as `a%404`) no longer counts: such a failed read holds the PR. One helper serves the profile read and the base workflow listing.
+1. A 404 means "no profile" (and "no workflow named `ship.ci`") only from gh's answer, the text after ` failed: ` (`(HTTP 404)` or `HTTP 404:`; the status alone, never free text: `Branch not found (HTTP 422)` and `Not Found (HTTP 403)` are not a 404). "404" in the command line (repository `acme/web404`, base `hotfix/404-page`, base `a@4` sent as `a%404`) no longer counts: such a failed read holds the PR. One helper serves the profile read and the base workflow listing.
 2. On a workflow change, `changes_check` SUCCESS never excuses a skipped heavy check: every leg of `heavy_check` must succeed. This is stricter than #190 AC2's wording, on purpose. A repository whose path filter does not count workflow files (so `changes` can be SUCCESS while the heavy jobs are skipped) therefore holds its workflow PRs until the heavy check really runs; it must add the workflow files to the path filter, or its workflow PRs are held.
 3. With no `changes_check` in the profile, a skipped heavy check holds with `<check> was skipped and the profile names no path-filter check`; a named `changes_check` that did not succeed keeps `<changes> did not succeed`.
-4. A newer factory-tools is installed before a new profile key is added to the base branch: a profile the gate cannot read holds every PR (`docs/profile.md`).
-**Revert.** Revert the #231 code commit (the substring match returns); the wording in 2 and 4 is text only.
+4. One gate run uses one profile source: the CI-round count reads `ship.ci` from the base branch's profile (or `--profile`), the same as the heavy-check binding, not from the working directory.
+5. A per-file read error after the workflow listing holds with "cannot be read", not "no workflow named <ci>".
+6. With no `changes_check`, a rollup entry with an empty name and no context never excuses a skip.
+7. A newer factory-tools is installed before a new profile key is added to the base branch: a profile the gate cannot read holds every PR (`docs/profile.md`).
+**Revert.** Revert the #231 code commits (the substring match, the working-directory `ship.ci` read for the round count and the nameless-entry excuse return); the wording in 2 and 7 is text only.
