@@ -138,11 +138,12 @@ def _read_repo_list(path: str) -> _RepoList:
 
 
 def _repo_list() -> _RepoList:
-    """The listed repositories and the default one, from the YAML list in $LF_REPOS_FILE
-    (`- repo: owner/name`, `default: true`), loaded once per process for one file state; the
-    built-in pair when the file is absent or unusable."""
-    path = os.environ.get("LF_REPOS_FILE")
-    if not path:
+    """The listed repositories and the default one, from the YAML list in $LF_REPOS_FILE, else
+    docs/factory/repos.yaml of the working directory, as claims reads it (`- repo: owner/name`,
+    `default: true`), loaded once per process for one file state; the built-in pair when neither
+    exists, or the file is unusable."""
+    path = str(_repos_path())
+    if not os.environ.get("LF_REPOS_FILE") and not os.path.isfile(path):
         return DEFAULT_REPOS, DEFAULT_REPO
     try:
         st = os.stat(path)
