@@ -38,16 +38,6 @@ def _closed(
     }
 
 
-def test_since_last_debt_counts_newest_first_until_a_debt_closure() -> None:
-    rows = [
-        _closed("COMPLETED", "2026-11-01T00:00:00Z"),
-        _closed("COMPLETED", "2026-11-03T00:00:00Z"),
-        _closed("NOT_PLANNED", "2026-11-04T00:00:00Z", labels=("type:debt",)),
-        _closed("COMPLETED", "2026-11-02T00:00:00Z", labels=("type:debt",)),
-    ]
-    assert debt.since_last_debt(rows, "type:debt") == 1
-
-
 def _runner(closed: Any, views: dict[str, Any]) -> Any:
     def run(args: list[str]) -> str:
         if args[:2] == ["issue", "list"]:
@@ -90,6 +80,51 @@ def test_a_claim_without_a_usable_time_is_not_counted() -> None:
     bare = {"repo": "o/r", "number": 1}
     rows = [_row(1, None), _row(1, "soon"), bare, _row(1, "2026-12-01T00:00:00Z")]
     assert debt.claims_since_debt(["o/r"], rows, "type:debt", run) == 1
+
+
+def test_closures_count_after_the_newest_completed_debt_closure() -> None:
+    closed = [
+        _closed("COMPLETED", "2026-11-01T00:00:00Z"),
+        _closed("COMPLETED", "2026-11-03T00:00:00Z"),
+        _closed("NOT_PLANNED", "2026-11-04T00:00:00Z", labels=("type:debt",)),
+        _closed("COMPLETED", "2026-11-02T00:00:00Z", labels=("type:debt",)),
+    ]
+    assert debt.claims_since_debt(["o/r"], [], "type:debt", _runner(closed, {})) == 1
+
+
+def test_a_parked_debt_claim_is_only_the_anchor_not_a_reset() -> None:
+    closed = [_closed("COMPLETED", f"2026-12-0{2 + n % 2}T0{n}:00:00Z") for n in range(10)]
+    run = _runner(closed, {"1": PLAIN, "9": DEBT})
+    rows = [
+        _row(9, "2026-11-20T00:00:00+00:00"),
+        _row(1, "2026-12-04T00:00:00+00:00"),
+        _row(1, "2026-12-04T01:00:00+00:00"),
+    ]
+    assert debt.claims_since_debt(["o/r"], rows, "type:debt", run) == 12
+
+
+def test_a_newer_debt_closure_moves_the_anchor_past_a_parked_debt_claim() -> None:
+    closed = [_closed("COMPLETED", "2026-12-01T00:00:00Z", labels=("type:debt",))]
+    closed += [_closed("COMPLETED", f"2026-12-02T0{n}:00:00Z") for n in range(6)]
+    closed += [_closed("COMPLETED", "2026-11-25T00:00:00Z")]
+    run = _runner(closed, {"9": DEBT})
+    rows = [_row(9, "2026-11-20T00:00:00+00:00")]
+    assert debt.claims_since_debt(["o/r"], rows, "type:debt", run) == 6
+
+
+def test_a_claim_on_an_issue_the_closed_list_holds_counts_once() -> None:
+    closed = [{**_closed("COMPLETED", "2026-12-02T00:00:00Z"), "number": 4}]
+    run = _runner(closed, {"4": PLAIN})
+    rows = [_row(4, "2026-12-01T00:00:00+00:00")]
+    assert debt.claims_since_debt(["o/r"], rows, "type:debt", run) == 1
+
+
+def test_a_debt_event_without_a_time_counts_nothing_after_it() -> None:
+    closed = [
+        _closed("COMPLETED", "", labels=("type:debt",)),
+        _closed("COMPLETED", "2026-12-02T00:00:00Z"),
+    ]
+    assert debt.claims_since_debt(["o/r"], [], "type:debt", _runner(closed, {})) == 0
 
 
 @pytest.mark.parametrize(
