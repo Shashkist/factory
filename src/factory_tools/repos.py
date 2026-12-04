@@ -445,7 +445,7 @@ class _Request:
                     if profile_pr
                     else "The repository already has a profile.",
                     f"Clone folder: {name}. The {name} tab appears on the dashboard once the "
-                    "repositories list PR is merged; the manager's next pass merges it (it has "
+                    "repositories list PR is merged; the owner reviews and merges it (it has "
                     "no `Closes` line, D51).",
                     f"The labels were created directly on {slug}, not through a pull request.",
                 ]
@@ -460,16 +460,29 @@ class _Request:
             return False
 
 
-def _members(path: Path) -> list[Any]:
-    """The `members` list; anything but a list is ignored (only the owner is then allowed)."""
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    value = data.get("members") if isinstance(data, dict) else None
+def _members(path: Path) -> list[str]:
+    """The `members` logins; a broken file or a non-list is ignored (only the owner is allowed)."""
+
+    def warn(what: str) -> list[str]:
+        print(f"factory-tools repos: {what} in {path}; ignored", file=sys.stderr)
+        return []
+
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError:
+        return warn("members.yaml cannot be parsed")
+    if data is None:
+        return []
+    if not isinstance(data, dict):
+        return warn("members.yaml is not a mapping")
+    value = data.get("members")
     if value is None:
         return []
     if not isinstance(value, list):
-        print(f"factory-tools repos: `members` in {path} is not a list; ignored", file=sys.stderr)
-        return []
-    return value
+        return warn("`members` is not a list")
+    if not all(isinstance(m, str) for m in value):
+        warn("`members` has an item that is not a string")
+    return [m for m in value if isinstance(m, str)]
 
 
 def run(a: argparse.Namespace) -> int:
@@ -482,10 +495,10 @@ def run(a: argparse.Namespace) -> int:
         titled = str(it.get("title", "")).lower().startswith(f"{a.verb} repository ")
         if str(it["state"]).upper() != "OPEN" or not (f"{a.verb}-repo" in labels or titled):
             return 0
-        members: list[Any] = []
+        members: list[str] = []
         if (here / MEMBERS).exists():
             members = _members(here / MEMBERS)
-        allowed = {a.owner.lower(), *(str(m).lower() for m in members)}
+        allowed = {a.owner.lower(), *(m.lower() for m in members)}
         if str(it["author"]["login"]).lower() not in allowed:
             _say(
                 a.issue,
@@ -511,12 +524,12 @@ def run(a: argparse.Namespace) -> int:
             return 0
         try:
             req = _Request(a, here, slug, ship)
-        except _BadList as e:
+        except _BadList:  # the detail reaches stderr through the handler below
             _say(
                 a.issue,
                 a.repo,
-                "The repositories list cannot be read (each entry needs a `repo:` key); "
-                f"nothing was done. {e}",
+                "The repositories list could not be read; the owner has to fix it. "
+                "Nothing was done.",
                 False,
             )
             raise

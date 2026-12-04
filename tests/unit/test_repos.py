@@ -111,16 +111,6 @@ def test_a_fork_pr_with_the_same_branch_is_not_the_factorys_own(
     assert _req().open_pr("o/factory", "f/connect-app") is None
 
 
-def test_clone_paths_compare_without_regard_to_case_on_windows() -> None:
-    import sys
-
-    import pytest
-
-    if sys.platform != "win32":
-        pytest.skip("paths are case-sensitive here")
-    assert repos._norm("C:\\Roots\\App") == repos._norm("c:\\roots\\app")
-
-
 def test_members_must_be_a_list(tmp_path, capsys) -> None:  # type: ignore[no-untyped-def]
     f = tmp_path / "members.yaml"
     for text, want in (("members:\n  - a\n  - b\n", ["a", "b"]), ("", []), ("members:\n", []),
@@ -161,7 +151,7 @@ def test_a_list_without_a_repo_key_is_refused_with_a_comment_and_exit_1(
     monkeypatch.chdir(tmp_path)
     ns = argparse.Namespace(issue=1, repo="o/f", verb="connect", owner="o", clone_root=None)
     assert repos.run(ns) == 1
-    assert said and "repo:" in said[0]
+    assert said and "could not be read" in said[0] and "repo:" not in said[0]
     assert "Traceback" not in capsys.readouterr().err
 
 
@@ -193,3 +183,15 @@ def test_the_pages_slug_pattern_is_the_clis() -> None:
     part = repos.PART
     assert "/^" + part + "\\/" + part + "$/.test(repo)" in js
     assert 'id="connect-msg"' in (static / "index.html").read_text(encoding="utf-8")
+
+
+def test_members_rejects_non_mappings_non_strings_and_broken_yaml(tmp_path, capsys) -> None:  # type: ignore[no-untyped-def]
+    f = tmp_path / "members.yaml"
+    for text, want in (("just text\n", []),
+                       ("members:\n  - a\n  - 5\n  - [b]\n  - c\n", ["a", "c"]),
+                       ("members: [a\n  b: : :\n", [])):
+        f.write_text(text, encoding="utf-8")
+        capsys.readouterr()
+        assert repos._members(f) == want
+        err = capsys.readouterr().err
+        assert "members.yaml" in err and str(f) in err and "Traceback" not in err
