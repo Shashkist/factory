@@ -220,7 +220,11 @@ else:
 
     @pytest.mark.parametrize("out", [*WINDOWS_REFUSED, *UNC_REFUSED])
     def test_siblings_is_refused_for_a_drive_folder_of_homes(tmp_path: Path, out: str) -> None:
-        r = export("--siblings", "--out", out, cwd=checkout(tmp_path), home=fake_home(tmp_path))
+        # `Public` is a real, world-writable profile folder: code without the guard would write a
+        # real export there. `--check` reaches the same refusal and writes nothing (D4(g), #220).
+        extra = ("--check",) if out.endswith("\\Public\\repo") else ()
+        r = export("--siblings", *extra, "--out", out, cwd=checkout(tmp_path),
+                   home=fake_home(tmp_path))  # fmt: skip
         assert r.returncode == 2, said(r)
         assert "users" in said(r).lower(), said(r)
         assert "siblings" in said(r).lower(), said(r)
