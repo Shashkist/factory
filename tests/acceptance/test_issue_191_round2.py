@@ -52,7 +52,16 @@ from test_issue_191_claims_gate_parity import (
 
 @pytest.fixture
 def make(tmp_path: Path) -> Any:
-    return lambda **over: Gate(tmp_path, **over)
+    """A gate factory: every call gets its own fresh folder, so a test may judge twice."""
+    count = [0]
+
+    def build(**over: Any) -> Gate:
+        count[0] += 1
+        base = tmp_path / f"gate{count[0]}"
+        base.mkdir()
+        return Gate(base, **over)
+
+    return build
 
 
 @pytest.fixture
