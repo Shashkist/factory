@@ -1603,3 +1603,15 @@ in force · factory · 2026-12-04 · revertible
 **Revert.** Revert the #236 commits; the runner wakes on labels only again and the page and CLI patterns differ.
 
 **Amendment 1 (review round 1).** The repositories list PR is reviewed and merged by the owner (or a member with write access), not by a manager pass, and the closing comment says so. A repositories list that cannot be parsed is refused with a fixed comment ("the repositories list could not be read; the owner has to fix it") with no parser text, list line or local path; the detail goes to stderr only. `members` items must be strings; a non-string item, a `members.yaml` that is not a mapping, or one that cannot be parsed is ignored with one stderr line naming the file, so only the owner (and the valid items) are allowed. The mixed-case clone path unit test now drives `connect()` with `os.path.normcase` patched, so it runs on Linux CI.
+
+## D120 · #223: the heavy check counts only from the `ship.ci` workflow
+in force · factory · 2026-12-04 · revertible
+
+**Context.** D83 item 5: the heavy-check rule of #190 matched the check by name only, so a PR that added a workflow with a trivial job of the same name (`run: true`) satisfied it without the real job running. Numbered D120 because D118 (#176) and D119 (#236) are in review.
+**Decision.**
+1. A heavy-check leg (the profile's `heavy_check`, or that name plus ` (` and a leg) counts only when its check run's `workflowName` equals the profile's `ship.ci` (default `CI`, read from the base profile) exactly, and that workflow exists on the base branch: a file under `.github/workflows/` read at the base ref whose top-level `name:` equals `ship.ci` (a file without `name:` is named by its path, as GitHub does).
+2. A same-named leg of another workflow is ignored for the rule. When no leg from `ship.ci` is green the HOLD line names the heavy check and the workflow(s) the foreign leg(s) came from. No such workflow file on the base branch holds, with a line saying so. A read failure of the workflow files holds (fail closed, the gate's shared read-error tuple).
+3. A check run entry with no `workflowName` key at all (an older `gh`, and the #190 exam's fixtures) is counted as before; an entry that has the key with a different or empty value does not count. Every other gate rule is unchanged.
+**Why.** The #190 exam's fixtures carry no `workflowName`, so older exams stay exactly as strict as they were. Real `gh pr view --json statusCheckRollup` always gives `workflowName` for an Actions check run, so the hole of the issue is closed.
+**Alternatives.** Match by the job's run URL and the run's workflow path; treat a missing key as foreign, which needs the #190 exam's fixtures changed first (follow-up).
+**Revert.** Revert the #223 commits.
