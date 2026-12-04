@@ -221,6 +221,9 @@ permissions:
 jobs:
   exam-integrity:
     if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: read
     {uses("exam-integrity.yml")}
     with:
       exam-paths: {json.dumps(" ".join(exam))}

@@ -101,3 +101,16 @@ def test_labels_are_listed_and_created_in_the_named_repository(
     assert made == list(setup.LABELS)
     assert calls and all(c[:2] == ("gh", "label") for c in calls)
     assert all(c[c.index("-R") + 1] == "someone/thing" for c in calls)
+
+
+def test_exam_integrity_job_carries_the_permissions_its_workflow_declares() -> None:
+    wf = setup.workflows("main", ["tests/acceptance/**"], "x", "0" * 40, "v1")
+    text = wf[".github/workflows/factory.yml"]
+    doc = yaml.safe_load(text)
+    assert doc["permissions"] == {"contents": "read"}
+    assert doc["jobs"]["exam-integrity"]["permissions"] == {
+        "contents": "read",
+        "pull-requests": "read",
+    }
+    assert "permissions" not in doc["jobs"]["acceptance"]
+    assert "write" not in text
