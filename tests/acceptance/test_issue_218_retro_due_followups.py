@@ -22,6 +22,7 @@ import os
 import re
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -227,3 +228,62 @@ def test_item4_an_empty_list_is_still_a_verdict(tmp_path: Path) -> None:
     )  # fmt: skip
     assert r.returncode == 1, r.stdout + r.stderr
     assert "not due" in r.stdout.lower()
+
+
+# --- review round 1 of #337: a list whose entries are not issues ---
+
+
+def run_raw(
+    tmp_path: Path, reply: str, today: date
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    w, raw, calls = raw_world(tmp_path, reply)
+    e = env(
+        {
+            "FAKE_GH_RAW": str(raw),
+            "FAKE_GH_CALLS": str(calls),
+            "HOME": str(w.home),
+            "USERPROFILE": str(w.home),
+        }
+    )
+    e["PYTHONPATH"] = str(w.site) + os.pathsep + e["PYTHONPATH"]
+    r = subprocess.run(
+        [sys.executable, "-m", "factory_tools", "retro", "due", "--repo", "Shashkist/factory",
+         "--today", iso(today)],
+        cwd=w.cwd, env=e, capture_output=True, text=True, timeout=120,
+    )  # fmt: skip
+    return r, calls
+
+
+GOOD = '{"number": 1, "closedAt": "' + iso(ago(9)) + 'T10:00:00Z"}'
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "[1, 2, 3]",
+        '[{"number": 1}, {"number": 2}]',
+        '[{"number": 1, "closedAt": null}]',
+        '[{"number": 1, "closedAt": 5}]',
+        "[" + GOOD + ', {"number": 2}]',
+    ],
+    ids=["ints", "no-closedAt", "null-closedAt", "int-closedAt", "one-good-one-bad"],
+)
+def test_item4_a_list_of_entries_that_are_not_issues_is_no_verdict(
+    tmp_path: Path, reply: str
+) -> None:
+    r, calls = run_raw(tmp_path, reply, TODAY)
+    assert calls.is_file(), "gh was never asked"
+    assert r.returncode == 4, r.stdout + r.stderr
+    assert "Traceback" not in r.stderr, r.stderr
+    assert r.stderr.strip(), "the reason must be on stderr"
+    out = r.stdout.lower()
+    assert "due" not in out, r.stdout
+    assert not r.stdout.strip(), r.stdout
+
+
+def test_item4_a_list_of_valid_issues_still_gives_its_verdict(tmp_path: Path) -> None:
+    # retro 10 days ago, the only issue closed before it, today 8 days ago: not due
+    r, _ = run_raw(tmp_path, "[" + GOOD + "]", ago(8))
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "not due" in r.stdout.lower()
+    assert "Traceback" not in r.stderr
