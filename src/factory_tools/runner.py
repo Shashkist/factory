@@ -289,6 +289,8 @@ def say(log: Path, text: str, stamp: bool = True) -> None:
     except OSError:
         pass
     try:
+        # The state folder may not exist yet (refusals come before take_lock creates it).
+        log.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as f:
             if sys.platform != "win32":  # an older, wider log becomes private too

@@ -1558,3 +1558,8 @@ in force · factory · 2026-12-04 · revertible
 **Why.** Each item fixes a real defect found in review; item 4 follows the factory rule that a new issue's criteria yield to an older exam unless the spec requires otherwise.
 **Alternatives.** Item 4 with `/XML` (loosens #133); a second `powershell Set-ScheduledTask` command for the battery settings (calls a real system tool that the exams do not fake, from tests on a developer's machine); keeping `Umask` with a narrower value (still the whole job).
 **Revert.** Revert the #235 commits; the plist gets `Umask` 63 back and the Windows `/TR` runs `python.exe`.
+
+**Amendment 1 (review round 2 of #347, CHANGES at a1e581e).**
+Decides: #347 round 3
+
+Decided by the manager past the last review round. Rule: every result line of `runner once` (the scheduled path) lands in `runner.log`, whether or not the state folder exists yet. The two refusals before `take_lock` (missing repository folder, no repository) were lost when the state folder did not exist; `say()` now creates the log's folder before it opens the log (`say()` is only called from `once()`). Two unit tests run with no state folder and fail on a1e581e. `install`, `uninstall` and `status` are run by hand, so printing their refusals is enough. Round 1 and round 2 non-blocking notes go to a follow-up issue. A fresh reviewer verifies this fix as round 3.
