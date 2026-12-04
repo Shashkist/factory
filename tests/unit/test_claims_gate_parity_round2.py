@@ -45,6 +45,17 @@ def test_a_name_of_k_legs_keeps_its_k_newest_runs() -> None:
     assert merge_gate._newest_runs([a, b, c]) == ([c], [])
 
 
+def test_fewer_completed_runs_than_legs_keeps_every_run() -> None:
+    # A leg still running: one completed and one in-progress run of a two-leg name.
+    done, running = run("s a", "SUCCESS", T1), run("s a", "", T2, status="IN_PROGRESS")
+    assert merge_gate._newest_runs([done, running], lambda: {"s a": 2}) == ([done, running], [])
+    failed, queued = run("s a", "FAILURE", T1), run("s a", "", ZERO, status="QUEUED")
+    kept, _ = merge_gate._newest_runs([failed, queued], lambda: {"s a": 2})
+    assert kept == [failed, queued]
+    a, b = run("s", "SUCCESS", T1), run("s", "FAILURE", T2)
+    assert merge_gate._newest_runs([a, b], lambda: {"s": 3}) == ([a, b], [])
+
+
 def test_a_tie_at_the_edge_of_the_k_newest_is_held() -> None:
     a, b = run("s", "FAILURE", T1), run("s", "SUCCESS", T1)
     kept, reasons = merge_gate._newest_runs([a, b], lambda: {"s": 1})

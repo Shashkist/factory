@@ -138,7 +138,8 @@ def _newest_runs(
     """Only the newest runs of each check (by workflow and name, or status context) are kept.
 
     A name the head's workflow expands into k legs keeps its k newest completed runs (`legs`
-    gives the leg counts, read only when a name has several runs). A run that has not
+    gives the leg counts, read only when a name has several runs); with fewer than k dated
+    completed runs (a leg still running) every run is kept. A run that has not
     completed is always kept, and so are all runs of a check whose kept runs include a skipped
     or neutral one, so it cannot hide an older failure. Completed runs that cannot be ordered
     (a missing, unreadable, null or tied time) are all kept, each judged; the check is held
@@ -164,6 +165,9 @@ def _newest_runs(
             kept += runs
             if len({(_check_state(r), r.get("status")) for r in runs}) > 1:
                 reasons.append(f"{name} has runs that cannot be put in order")
+            continue
+        if len(newest) < k:  # fewer dated completed runs than legs: nothing to drop
+            kept += runs
             continue
         top = [r for r, s in zip(done, stamps, strict=True) if s is not None and s >= newest[k - 1]]
         if any(_check_state(r) in ("SKIPPED", "NEUTRAL") for r in top):
