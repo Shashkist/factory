@@ -61,8 +61,11 @@ def _closed_dates(repo: str, since: date) -> list[date]:
         r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if r.returncode != 0:
             raise NoVerdict((r.stderr or "gh failed").strip())
-        items: list[dict[str, Any]] = json.loads(r.stdout or "[]")
-        return [date.fromisoformat(str(i["closedAt"])[:10]) for i in items if i.get("closedAt")]
+        items: Any = json.loads(r.stdout or "[]")
+        if not isinstance(items, list):
+            raise NoVerdict(f"gh issue list gave {type(items).__name__}, not a list")
+        rows = [i for i in items if isinstance(i, dict) and i.get("closedAt")]
+        return [date.fromisoformat(str(i["closedAt"])[:10]) for i in rows]
     except (OSError, ValueError, TypeError) as exc:
         raise NoVerdict(f"gh issue list failed: {exc}") from exc
 
@@ -123,7 +126,8 @@ def load_context(
 ) -> tuple[profile_mod.ShippingProfile | None, Path, list[str]]:
     """The profile (None when the file is missing), the repository root, the profile problems."""
     path = Path(profile)
-    root = path.resolve().parent.parent if path.parent.name == ".factory" else Path.cwd()
+    resolved = path.resolve()
+    root = resolved.parent.parent if resolved.parent.name == ".factory" else Path.cwd()
     if not path.is_file():
         return None, root, []
     prof, problems = profile_mod.load_profile(path)

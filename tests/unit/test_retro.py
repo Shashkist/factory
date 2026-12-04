@@ -112,3 +112,26 @@ def test_the_default_today_is_the_utc_day(monkeypatch: pytest.MonkeyPatch) -> No
     args = argparse.Namespace(today=None, profile="nowhere/none.yaml", repo="o/r")
     assert retro.run_command(args) == 0
     assert seen == [datetime.now(UTC).date()]
+
+
+def test_profile_path_is_resolved_before_the_factory_parent_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / ".factory").mkdir()
+    monkeypatch.chdir(tmp_path / ".factory")
+    _, root, _ = retro.load_context("factory.yaml")
+    assert root == tmp_path.resolve()
+
+
+@pytest.mark.parametrize("reply", ["{}", '{"a": 1}', '"text"', "3"])
+def test_a_gh_reply_that_is_not_a_list_is_no_verdict(
+    reply: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class R:
+        returncode = 0
+        stdout = reply
+        stderr = ""
+
+    monkeypatch.setattr(retro.subprocess, "run", lambda *a, **k: R())
+    with pytest.raises(retro.NoVerdict):
+        retro._closed_dates("o/r", date(2026, 1, 1))
