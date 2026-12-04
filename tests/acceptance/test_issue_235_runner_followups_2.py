@@ -10,24 +10,22 @@ The issue leaves some choices open; the manager decided them and the exam pins t
      line is written exactly once. The exam fires a first signal in the pass loop and two late
      ones in the window before the signals are ignored (in a child that wraps `signal.signal`).
   3. Docs: `docs/tools.md` says only launchd's stderr goes to `launchd.log`.
-  4. Windows: `install --os windows` prints `# file: <path>` and a Task Scheduler XML, and the
-     command is `schtasks /Create /XML <path> /TN FactoryRunner /F`. The XML (parsed with
-     ElementTree, namespace `http://schemas.microsoft.com/windows/2004/02/mit/task`) runs
-     `pythonw.exe` beside the interpreter (the interpreter itself when there is no
-     pythonw.exe) with the `once` arguments (a repository folder with a space is quoted),
-     `DisallowStartIfOnBatteries` and `StopIfGoingOnBatteries` false, `MultipleInstancesPolicy`
-     `IgnoreNew`, and a trigger repeating every `--every` minutes (`PT<n>M`).
+  4. Windows: the entry stays one `schtasks /Create /TN FactoryRunner /SC MINUTE /MO <every>
+     /TR <command> /F` (the #133 form; no `/XML`, no `# file:` block). The /TR command, parsed
+     as Task Scheduler does, runs a quoted `pythonw.exe` beside the interpreter (`python.exe`
+     only when there is no pythonw.exe) with `-m factory_tools runner once` and the runner's
+     arguments; a repository folder with a space is one quoted argument. A real install calls
+     schtasks once with the same arguments. (Battery settings: a follow-up issue.)
   5. `runner once` and `runner install` (also `--dry-run`) refuse a repository folder that does
      not exist: non-zero exit, a line naming the folder, nothing installed or started.
   6. The launchd plist (`EnvironmentVariables`) and the systemd service (`Environment=`) carry
      `XDG_STATE_HOME` set to the installer's state base (the parent of the folder `state_dir()`
      returns), also when XDG_STATE_HOME is unset in the installer's environment.
 
-The older runner exams (#133, #140, #160, #311) are reused (World, helpers). Superseded by
-decision 4, for the manager to update (the exam writer does not edit them): the Windows case of
-`test_issue_133_runner.py::test_install_dry_run_windows_prints_a_schtasks_create` (it expects
-`/SC MINUTE /MO <n> /TR`), and the unit test `test_entries_name_the_repo_dir_interval_and_path`
-in `tests/unit/test_runner.py` (Windows `/TN` command form, `Umask == 63`).
+The older runner exams (#133, #140, #160, #311) are reused (World, helpers) and stay satisfiable
+together with this one. The unit test `test_entries_name_the_repo_dir_interval_and_path` in
+`tests/unit/test_runner.py` asserts `Umask == 63`, which item 1 removes (the implementer updates
+it; it is not exam).
 
 Platform parts sit under an `if` on the platform inside the test, never skip (the CI junit gate
 refuses any skip).
@@ -39,7 +37,6 @@ import plistlib
 import re
 import subprocess
 import sys
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -48,7 +45,6 @@ from helpers import ROOT
 from test_issue_133_runner import READY, REPO, SITECUSTOMIZE, files, issue, lines
 from test_issue_160_runner_followups import World160, argv_once, decode_systemd_quoted
 
-NS = "{http://schemas.microsoft.com/windows/2004/02/mit/task}"
 MISSING = "no-such-folder-235"
 
 FAKE_LAUNCHCTL_LOGGING = '''\
@@ -188,11 +184,11 @@ class World235(World160):
         return [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines() if x]
 
     def install(self, os_name: str, *more: str, repo: Path | None = None,
-                dry: bool = False) -> tuple[int, str]:
+                dry: bool = False, extra: dict[str, str] | None = None) -> tuple[int, str]:
         argv = ["runner", "install", "--os", os_name, "--repo-dir", str(repo or self.repo_dir)]
         if dry:
             argv.append("--dry-run")
-        return self.run(*argv, *more)
+        return self.run(*argv, *more, extra=extra)
 
     def run_script(self, script: str, *argv: str, mode: str = "ok",
                    extra: dict[str, str] | None = None) -> tuple[int, str]:
@@ -327,160 +323,149 @@ def test_the_docs_say_only_launchd_stderr_goes_to_launchd_log() -> None:
         assert "own output" not in s and not re.search(r"\bstdout\b[^.]*launchd\.log", s), s
 
 
-# --- criterion 4: the Windows task definition ---
+# --- criterion 4: the Windows task (pythonw.exe in the /TR command, the /SC form stays) ---
 
 
-def windows_dry_run(w: World235, *more: str, repo: Path | None = None) -> tuple[str, str, str]:
-    """(output, the path after `# file:`, the XML text)."""
-    rc, text = w.install("windows", *more, repo=repo, dry=True)
-    assert rc == 0, text
-    found = files(text)
-    assert len(found) == 1, ("one XML file is printed", text)
-    path, xml = next(iter(found.items()))
-    return text, path, xml
+def winsplit(text: str) -> list[str]:
+    """Split a Windows command line the way CommandLineToArgvW does."""
+    out: list[str] = []
+    cur, started, quoted, i = "", False, False, 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\":
+            n = 0
+            while i < len(text) and text[i] == "\\":
+                n += 1
+                i += 1
+            if i < len(text) and text[i] == '"':
+                cur += "\\" * (n // 2)
+                if n % 2:
+                    cur += '"'
+                    i += 1
+                started = True
+                continue
+            cur += "\\" * n
+            started = True
+            continue
+        if c == '"':
+            quoted, started = not quoted, True
+        elif c in " \t" and not quoted:
+            if started:
+                out.append(cur)
+            cur, started = "", False
+        else:
+            cur += c
+            started = True
+        i += 1
+    if started:
+        out.append(cur)
+    return out
 
 
-def task_of(xml: str | bytes) -> ET.Element:
-    root = ET.fromstring(xml)  # raises on a malformed document
-    assert root.tag == NS + "Task", root.tag
-    return root
-
-
-def split_arguments(raw: str) -> list[str]:
-    return [a or b for a, b in re.findall(r'"([^"]*)"|(\S+)', raw)]
-
-
-def exec_of(root: ET.Element) -> tuple[str, str]:
-    execs = root.findall(f".//{NS}Actions/{NS}Exec")
-    assert len(execs) == 1, "one action"
-    cmd, args = execs[0].find(NS + "Command"), execs[0].find(NS + "Arguments")
-    assert cmd is not None and cmd.text, "the action has a Command"
-    assert args is not None and args.text, "the action has Arguments"
-    return cmd.text.strip().strip('"'), args.text
-
-
-def test_a_windows_dry_run_prints_a_file_and_the_xml_create_command(tmp_path: Path) -> None:
-    w = World235(tmp_path)
-    text, path, _ = windows_dry_run(w)
+def windows_create(text: str) -> list[str]:
+    """The argument list of the one `# run: schtasks ...` line of a dry run."""
     runs = [ln for ln in text.splitlines() if ln.startswith("# run:")]
     assert len(runs) == 1, runs
-    m = re.match(r'# run: schtasks /Create /XML (.+) /TN FactoryRunner /F$', runs[0])
-    assert m, runs[0]
-    assert same_path(m.group(1), path), (m.group(1), path)
-    assert "/TR" not in runs[0] and "/SC" not in runs[0]
+    argv = winsplit(runs[0][len("# run:"):])
+    assert argv[0] == "schtasks", argv
+    return argv
 
 
-def test_a_windows_dry_run_writes_nothing_and_calls_nothing(tmp_path: Path) -> None:
+def check_create(argv: list[str], every: str | None = None) -> tuple[str, list[str]]:
+    """Check the form; (the /TR value, the program and arguments Task Scheduler runs)."""
+    if argv[0].lower() == "schtasks":
+        argv = argv[1:]
+    low = [a.lower() for a in argv]
+    assert low[0] == "/create" and "/f" in low and "/xml" not in low, argv
+    assert argv[low.index("/tn") + 1] == "FactoryRunner", argv
+    assert argv[low.index("/sc") + 1].lower() == "minute", argv
+    if every is not None:
+        assert argv[low.index("/mo") + 1] == every, argv
+    tr = argv[low.index("/tr") + 1]
+    return tr, winsplit(tr)
+
+
+def windows_dry_run(w: World235, *more: str, repo: Path | None = None) -> tuple[str, list[str]]:
+    rc, text = w.install("windows", *more, repo=repo, dry=True)
+    assert rc == 0, text
+    assert "# file:" not in text and "<Task" not in text, "no XML file for Windows"
+    tr, parts = check_create(windows_create(text))
+    return tr, parts
+
+
+def test_a_windows_dry_run_prints_one_schtasks_create_and_no_file(tmp_path: Path) -> None:
     w = World235(tmp_path)
-    _, path, _ = windows_dry_run(w)
-    assert not Path(path).exists()
-    assert list(w.home.iterdir()) == []
+    rc, text = w.install("windows", "--every", "45", dry=True)
+    assert rc == 0, text
+    assert "# file:" not in text and "<Task" not in text and "/XML" not in text, text
+    check_create(windows_create(text), "45")
+    assert list(w.home.iterdir()) == [], "a dry run writes nothing"
     assert w.calls("schtasks") == []
 
 
-def test_the_windows_xml_is_well_formed_task_scheduler_xml(tmp_path: Path) -> None:
+def test_the_windows_tr_command_runs_the_once_arguments(tmp_path: Path) -> None:
     w = World235(tmp_path)
-    _, _, xml = windows_dry_run(w)
-    root = task_of(xml)
-    assert root.find(f".//{NS}Triggers") is not None
-    assert root.find(f".//{NS}Settings") is not None
-
-
-def test_the_windows_settings_run_on_battery_and_never_start_a_second_pass(
-    tmp_path: Path,
-) -> None:
-    w = World235(tmp_path)
-    _, _, xml = windows_dry_run(w)
-    settings = task_of(xml).find(f".//{NS}Settings")
-    assert settings is not None
-
-    def value(tag: str) -> str:
-        el = settings.find(NS + tag)
-        assert el is not None and el.text, tag
-        return el.text.strip()
-
-    assert value("DisallowStartIfOnBatteries").lower() == "false"
-    assert value("StopIfGoingOnBatteries").lower() == "false"
-    assert value("MultipleInstancesPolicy") == "IgnoreNew"
-
-
-@pytest.mark.parametrize("every", ["5", "45"])
-def test_the_windows_trigger_repeats_every_n_minutes(tmp_path: Path, every: str) -> None:
-    w = World235(tmp_path)
-    _, _, xml = windows_dry_run(w, "--every", every)
-    intervals = [el.text for el in task_of(xml).findall(
-        f".//{NS}Triggers//{NS}Repetition/{NS}Interval")]
-    assert intervals == [f"PT{every}M"], intervals
-
-
-def test_the_windows_action_runs_the_once_arguments(tmp_path: Path) -> None:
-    w = World235(tmp_path)
-    _, _, xml = windows_dry_run(w, "--max-minutes", "7")
-    _, raw = exec_of(task_of(xml))
-    args = split_arguments(raw)
-    assert args[:4] == ["-m", "factory_tools", "runner", "once"], args
+    rc, text = w.install("windows", "--max-minutes", "7", dry=True)
+    assert rc == 0, text
+    _, parts = check_create(windows_create(text))
+    args = parts[1:]
+    assert args[:4] == ["-m", "factory_tools", "runner", "once"], parts
     assert "--repo-dir" in args and same_path(args[args.index("--repo-dir") + 1], w.repo_dir)
     assert "--max-minutes" in args and args[args.index("--max-minutes") + 1] == "7"
 
 
-def test_a_repository_folder_with_a_space_is_quoted_in_the_windows_arguments(
-    tmp_path: Path,
-) -> None:
+def test_a_repository_folder_with_a_space_is_one_quoted_argument_in_tr(tmp_path: Path) -> None:
     w = World235(tmp_path)
     repo = tmp_path / "my repo"
     repo.mkdir()
-    _, _, xml = windows_dry_run(w, repo=repo)
-    _, raw = exec_of(task_of(xml))
-    assert f'"{repo}"' in raw, raw
-    args = split_arguments(raw)
-    assert same_path(args[args.index("--repo-dir") + 1], repo), args
+    tr, parts = windows_dry_run(w, repo=repo)
+    assert f'"{repo}"' in tr, tr
+    assert same_path(parts[1:][parts[1:].index("--repo-dir") + 1], repo), parts
 
 
-def windows_command_for(w: World235, exe: Path) -> str:
+def tr_program_for(w: World235, exe: Path) -> tuple[str, str]:
     rc, text = w.run_script(
         EXE_SCRIPT, str(exe), "runner", "install", "--os", "windows", "--dry-run",
         "--repo-dir", str(w.repo_dir),
     )
     assert rc == 0, text
-    _, xml = next(iter(files(text).items()))
-    cmd, _ = exec_of(task_of(xml))
-    return cmd
+    tr, parts = check_create(windows_create(text))
+    return tr, parts[0]
 
 
-def test_the_windows_action_runs_pythonw_beside_the_interpreter(tmp_path: Path) -> None:
+def test_the_windows_tr_runs_a_quoted_pythonw_beside_the_interpreter(tmp_path: Path) -> None:
     w = World235(tmp_path)
     bindir = tmp_path / "pybin"
     bindir.mkdir()
     (bindir / "python.exe").write_bytes(b"")
     (bindir / "pythonw.exe").write_bytes(b"")
-    cmd = windows_command_for(w, bindir / "python.exe")
-    assert same_path(cmd, bindir / "pythonw.exe"), cmd
+    tr, program = tr_program_for(w, bindir / "python.exe")
+    assert tr.startswith('"'), "the program path is quoted: " + tr
+    assert same_path(program, bindir / "pythonw.exe"), program
 
 
-def test_the_windows_action_falls_back_to_python_without_pythonw(tmp_path: Path) -> None:
+def test_the_windows_tr_falls_back_to_python_without_pythonw(tmp_path: Path) -> None:
     w = World235(tmp_path)
     bindir = tmp_path / "pybin"
     bindir.mkdir()
     (bindir / "python.exe").write_bytes(b"")
-    cmd = windows_command_for(w, bindir / "python.exe")
-    assert same_path(cmd, bindir / "python.exe"), cmd
+    _, program = tr_program_for(w, bindir / "python.exe")
+    assert same_path(program, bindir / "python.exe"), program
 
 
-def test_a_windows_install_writes_the_xml_it_hands_to_schtasks(tmp_path: Path) -> None:
+def test_a_windows_install_calls_schtasks_once_with_the_same_arguments(tmp_path: Path) -> None:
     w = World235(tmp_path)
-    _, path, _ = windows_dry_run(w)
-    rc, text = w.install("windows")
+    rc, text = w.install("windows", "--every", "45", dry=True)
+    assert rc == 0, text
+    tr_dry, _ = check_create(windows_create(text), "45")
+    rc, text = w.install("windows", "--every", "45", extra={"FAKE_SCHTASKS_INSTALLED": "1"})
     assert rc == 0, text
     calls = w.calls("schtasks")
     assert len(calls) == 1, calls
-    row = calls[0]
-    low = [c.lower() for c in row]
-    assert low[0] == "/create" and "/xml" in low and "/tr" not in low, row
-    assert same_path(row[low.index("/xml") + 1], path), (row, path)
-    assert row[low.index("/tn") + 1] == "FactoryRunner" and "/f" in low
-    written = Path(path)
-    assert written.exists(), "the XML file is written before schtasks reads it"
-    task_of(written.read_bytes())  # well-formed in the form it is stored
+    tr, parts = check_create(calls[0], "45")
+    assert tr == tr_dry, (tr, tr_dry)
+    assert parts[1:5] == ["-m", "factory_tools", "runner", "once"]
+    assert list(files(text)) == [], "no file is written for Windows"
 
 
 # --- criterion 5: a repository folder that does not exist ---
