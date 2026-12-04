@@ -206,3 +206,16 @@ def test_a_foreign_repository_is_refused(
     cands = [_cand("Evil", repo="other/thing"), _cand("Fine")]
     _, _, calls = _run_actions(tmp_path, monkeypatch, cands)
     assert len(_creates(calls)) == 1 and "other/thing" in capsys.readouterr().err
+
+
+def test_item_one_decides_own_repository_from_the_report_repo() -> None:
+    from factory_tools import retro_report as rr
+
+    v = {"metric": "m", "op": ">", "value": 1}
+    acts = [
+        {"repo": "O/R", "issue": 3, "verify_by": v},
+        {"repo": "x/y", "issue": 4, "verify_by": v},
+    ]
+    facts = {"repo": "other/one", "previous_retro": {"actions": acts}}
+    lines = rr._previous_lines(facts, "o/r")
+    assert lines[0].startswith("- #3 ") and lines[1].startswith("- x/y#4 ")

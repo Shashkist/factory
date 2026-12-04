@@ -61,7 +61,7 @@ def _folder(profile: str) -> Path:
     return root / Path(owned.decisions).parent / "retros"
 
 
-def _previous_lines(facts: dict[str, Any]) -> list[str]:
+def _previous_lines(facts: dict[str, Any], repo_now: str = "") -> list[str]:
     acts = (facts.get("previous_retro") or {}).get("actions") or []
     if not acts:
         return ["No actions from the previous retro."]
@@ -70,7 +70,7 @@ def _previous_lines(facts: dict[str, Any]) -> list[str]:
         v = a.get("verify_by") or {}
         met = v.get("met")
         verdict = "unknown" if met is None else "working" if met else "not working"
-        own = str(facts.get("repo") or "").lower()
+        own = (repo_now or str(facts.get("repo") or "")).lower()
         repo = str(a.get("repo") or "")
         ref = f"{repo}#" if repo and repo.lower() != own else "#"
         lines.append(
@@ -115,7 +115,7 @@ def render(repo: str, day: date, facts: dict[str, Any]) -> str:
     ]  # fmt: skip
     for i, title in enumerate(TITLES, 1):
         body = (
-            _previous_lines(facts) if i == 1
+            _previous_lines(facts, repo) if i == 1
             else _flaky_lines(facts) if i == 4
             else _error_lines(facts) if i == 5
             else [_BODY.get(i, "Not yet automated.")]
