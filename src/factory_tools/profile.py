@@ -100,6 +100,12 @@ class OwnerFiles:
 
 
 @dataclass(frozen=True)
+class Debt:
+    every_nth_claim: int = 5
+    max_age_days: int = 21
+
+
+@dataclass(frozen=True)
 class Profile:
     methodology: str
     verify: dict[str, VerifyGroup] = field(default_factory=dict)
@@ -123,6 +129,7 @@ class ShippingProfile(Profile):
 
     ship: Ship = field(default_factory=Ship)
     retro: Retro = field(default_factory=Retro)
+    debt: Debt | None = None
     flaky: Flaky | None = None
     heavy_check: str | None = None
     changes_check: str | None = None
@@ -308,6 +315,17 @@ class _Validator:
             every_days=got.get("every_days") or d.every_days,
         )
 
+    def debt(self, value: Any, path: str) -> Debt | None:
+        m = self.mapping(value, path, {"every_nth_claim", "max_age_days"})
+        if m is None:
+            return None
+        got = {k: self.integer(v, _join(path, k)) for k, v in m.items()}
+        d = Debt()
+        return Debt(
+            every_nth_claim=got.get("every_nth_claim") or d.every_nth_claim,
+            max_age_days=got.get("max_age_days") or d.max_age_days,
+        )
+
     def flaky(self, value: Any, path: str) -> Flaky | None:
         m = self.mapping(value, path, {"quarantine"})
         if m is None:
@@ -324,7 +342,7 @@ class _Validator:
         return None
 
     def profile(self, data: Any) -> ShippingProfile | None:
-        extra = {"ship", "retro", "flaky", "heavy_check", "changes_check", "docs_check"}
+        extra = {"ship", "retro", "debt", "flaky", "heavy_check", "changes_check", "docs_check"}
         names = {f.name for f in fields(Profile)} | extra
         m = self.mapping(data, "", names)
         if m is None:
@@ -355,6 +373,8 @@ class _Validator:
             kw["ship"] = self.ship(m["ship"], "ship")
         if "retro" in m:
             kw["retro"] = self.retro(m["retro"], "retro")
+        if "debt" in m:
+            kw["debt"] = self.debt(m["debt"], "debt")
         if "flaky" in m:
             kw["flaky"] = self.flaky(m["flaky"], "flaky")
         if "docs_check" in m:
@@ -366,6 +386,13 @@ class _Validator:
             return None
         optional = ("smoke", "planning")
         return ShippingProfile(**{k: v for k, v in kw.items() if v is not None or k in optional})
+
+
+def parse_debt(value: Any) -> tuple[Debt | None, list[Problem]]:
+    """Validate one `debt` value alone (pick reads the block without the rest of the profile)."""
+    v = _Validator()
+    got = v.debt(value, "debt")
+    return (None if v.problems else got), v.problems
 
 
 def _glob_problem(glob: str) -> str | None:

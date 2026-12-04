@@ -68,7 +68,7 @@ Only when the project's planning is on (see "Planning" under "This project"; it 
 
 ## 3 - Pick and claim
 
-New claims come from the pick order only: the first line of `factory-tools pick` (the highest priority ready issue whose dependencies are closed, in any repository of the list; an incident p0 first, then other p0, p1, p2, p3, oldest first within a priority; claimed issues and those with an open dependency left out). The state file's resume list holds in-flight work only, and "next" items there are information, never an override: claim something else only when the first issue of the pick order cannot be built, and record why.
+New claims come from the pick order only: the first line of `factory-tools pick` (the highest priority ready issue whose dependencies are closed, in any repository of the list; an incident p0 first, then other p0, p1, p2, p3, oldest first within a priority; claimed issues and those with an open dependency left out; when the profile has a `debt` key, the oldest ready debt issue comes right behind the p0 issues once `every_nth_claim` - 1 claims came since the last debt claim, and stderr says so). The state file's resume list holds in-flight work only, and "next" items there are information, never an override: claim something else only when the first issue of the pick order cannot be built, and record why.
 
 ```bash
 factory-tools claim <n> --repo <repo> --session <you> --branch f/<n>-<slug> --step 'reading the issue'
