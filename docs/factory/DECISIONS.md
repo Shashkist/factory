@@ -1518,3 +1518,8 @@ in force · factory · 2026-12-03 · revertible
 Decides: #333 round 3
 
 Decided by the manager past the last review round, fixed in one code commit (`fix(gate): keep every run while a matrix leg is still running`) with a unit test that fails on 65c3186 (`IndexError`): when a name has fewer dated completed runs than its leg count k (a leg still running, or fewer runs than legs), every run is kept and judged, so a running leg holds as pending and a failed leg holds as failed, instead of the gate crashing. Commit ids cited in amendment 2 are pre-rebase: the branch was rebased onto 4aacfbd and then dbb3505, so read the exam and fix commits by their subjects (the exam commits keep their patch ids). Not taken (non-blocking, added to #340): the k-newest rule cannot tell two legs of one display name apart (grouping by the workflow run id would); k comes only from the head's `ci.yml`, not other workflows or called reusable workflows; unpark after a release written by the older tool names no branch (fails safe); the unpark rules sit inside the merge-gate paragraph of `docs/tools.md`. A fresh reviewer verifies this fix and re-runs the round 1 and round 2 inputs; its verdict is posted as `Review round 3`.
+
+**Amendment 4 (rebase of the round 3 APPROVE).**
+Decides: #333 round 4
+
+Round 3 approved aad8c78. The branch was then rebased onto main 2cb637b: the code and exam commits are unchanged, only the decisions-file commits moved because D113 (#220) now precedes D109. A fresh reviewer verifies the rebase and re-runs the round 1-3 inputs on the new head; its verdict is posted as `Review round 4: APPROVE at <new head> (rebase of aad8c78)`, the rebase marker form of D95. Round 4 is a re-approval of an unchanged change, not a new review round of findings.
