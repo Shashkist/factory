@@ -10,12 +10,13 @@ import json
 import re
 import subprocess
 import sys
+import unicodedata
 from datetime import date
 from pathlib import Path
 from typing import Any
 
+from factory_tools import lessons, retro
 from factory_tools import profile as profile_mod
-from factory_tools import retro
 
 TITLES = (
     "Previous retro actions",
@@ -34,6 +35,7 @@ LABEL = "from:retro"
 LABEL_COLOR = "5319e7"
 LABEL_DESCRIPTION = "Action opened by a retro"
 RANK = {"p0": 0, "p1": 1, "p2": 2}
+KINDS = ("methodology", "code")
 _HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*$")
 _AGENDA = re.compile(r"^(\d)\.\s+(.*)$")
 _WATCHED = re.compile(r"^#{1,6}\s+Watched\s*$", re.M)
@@ -228,9 +230,92 @@ def parse_candidates(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
             bad.append(f"{name}: priority is not p0, p1 or p2")
         elif not isinstance(c.get("verify_by"), str) or not _VERIFY.fullmatch(c["verify_by"]):
             bad.append(f"{name}: verify_by is not '<metric> <op> <value>'")
+        elif c.get("kind") is not None and c["kind"] not in KINDS:
+            bad.append(f"{name}: kind is not methodology or code")
         else:
             good.append(c)
     return sorted(good, key=lambda c: RANK[c["priority"]]), bad
+
+
+def _target(c: dict[str, Any], client: str) -> str:
+    """The repository a candidate is filed in: its kind wins over its repo."""
+    if c.get("kind") == "methodology":
+        return FACTORY_REPO
+    return client if c.get("kind") == "code" else c.get("repo") or client
+
+
+# Letters whose Unicode name does not give their ASCII spelling (the name rule below covers
+# the rest): NFKD leaves them whole and the ASCII filter would delete them.
+_LATIN = {
+    "ß": "ss", "ẞ": "ss", "þ": "th", "Þ": "th", "ð": "d", "Ð": "d", "ı": "i",
+    "ŋ": "n", "Ŋ": "n",
+}  # fmt: skip
+_LATIN_NAME = re.compile(
+    r"LATIN (?:(?:SMALL|CAPITAL) (?:LETTER|LIGATURE)|LETTER SMALL CAPITAL)"
+    r"(?: SMALL CAPITAL)? ([A-Z]{1,2})(?: WITH .*)?"
+)
+
+
+def _fold_char(ch: str) -> str:
+    """One character as lowercase ASCII letters and digits ('' when it has none)."""
+    if ch.isascii():
+        return ch.lower() if ch.isalnum() else ""
+    if ch in _LATIN:
+        return _LATIN[ch]
+    m = _LATIN_NAME.fullmatch(unicodedata.name(ch, ""))
+    return m.group(1).lower() if m else ""
+
+
+def _fold(text: str) -> str:
+    """NFKD-fold, then spell each letter in ASCII by its name; keep ASCII letters and digits.
+
+    NFKD (not NFKC) comes first so canonically equivalent texts fold the same and an accented
+    letter becomes its base letter plus a mark, which is dropped.
+    """
+    return "".join(map(_fold_char, unicodedata.normalize("NFKD", text)))
+
+
+def _unfoldable(text: str) -> bool:
+    """True when a non-ASCII letter or decimal digit of the text folds to nothing."""
+    return any(
+        unicodedata.category(ch)[0] == "L" or unicodedata.category(ch) == "Nd"
+        for ch in unicodedata.normalize("NFKD", text)
+        if not ch.isascii() and not _fold_char(ch)
+    )
+
+
+def _public_text(c: dict[str, Any], client: str) -> tuple[str, str] | str:
+    """The public title and body of a methodology candidate, or the problem with them."""
+    title, body = (str(c.get(k) or "").strip() for k in ("public_title", "public_body"))
+    name = c["title"].strip()
+    if not title or not body:
+        return f"{name}: no public_title and public_body"
+    owner, _, repo = client.partition("/")
+    copied = (title, body, str(c.get("verify_by") or ""), str(c.get("priority") or ""))
+    joined = "\n".join(copied)
+    flat = _fold(joined)
+    if any(t and t in flat for t in map(_fold, (client, owner, repo))):
+        return f"{name}: the public text names the client"
+    if _unfoldable(joined):
+        return f"{name}: the public text has letters that cannot be checked against the client name"
+    return title, body
+
+
+def _root(profile: str) -> Path:
+    """The client repository root: the git top level, else the profile root, else the cwd."""
+    try:
+        r = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+            encoding="utf-8", errors="replace",
+        )  # fmt: skip
+        if r.returncode == 0 and r.stdout.strip():
+            return Path(r.stdout.strip()).resolve()
+    except OSError:
+        pass
+    try:
+        return retro.load_context(profile)[1].resolve()
+    except Exception:  # noqa: BLE001 - any trouble reading a profile falls back to the cwd
+        return Path.cwd().resolve()
 
 
 def _with_actions(text: str, opened: list[str], watched: list[str]) -> str:
@@ -281,13 +366,35 @@ def run_actions(args: Any) -> int:
     ranked, bad = parse_candidates(raw)
     if bad:
         return _usage("retro actions: nothing posted. " + "; ".join(bad))
+    texts: dict[int, tuple[str, str]] = {}  # id(candidate) -> the title and body that are sent
+    for c in ranked:
+        own = c.get("body") or ""
+        target = _target(c, args.repo).lower()
+        if target != FACTORY_REPO.lower() or args.repo.lower() == target:
+            texts[id(c)] = (c["title"], own)
+        elif getattr(args, "visibility", "private") == "public":
+            if c.get("kind") != "methodology":
+                texts[id(c)] = (c["title"], own)
+                continue
+            try:
+                root = _root(getattr(args, "profile", profile_mod.DEFAULT_PATH))
+                rel = report.resolve().relative_to(root).as_posix()
+            except ValueError:
+                return _usage("retro actions: nothing posted. the report is outside the repository")
+            link = f"https://github.com/{args.repo}/blob/HEAD/{rel}"
+            texts[id(c)] = (c["title"], f"{own}\n\nRetro: {link}".lstrip("\n"))
+        else:
+            pub = _public_text(c, args.repo)
+            if isinstance(pub, str):
+                return _usage(f"retro actions: nothing posted. {pub}")
+            texts[id(c)] = pub
     known: dict[str, set[str]] = {}
     todo = []
     already = _listed_actions(text)
     watched_before = _watched_titles(text)
     try:
         for c in ranked:
-            repo = c.get("repo") or args.repo
+            repo = _target(c, args.repo)
             if repo.lower() not in (args.repo.lower(), FACTORY_REPO.lower()):
                 print(f"retro actions: refused {repo}: not the reviewed repo", file=sys.stderr)
                 continue
@@ -299,23 +406,24 @@ def run_actions(args: Any) -> int:
                     "--json", "number,title",
                 )  # fmt: skip
                 known[repo] = {str(i.get("title")) for i in json.loads(out or "[]")}
-            if c["title"] not in known[repo]:
-                known[repo].add(c["title"])
-                todo.append((repo, c))
+            title, text_sent = texts[id(c)]
+            if title not in known[repo]:
+                known[repo].add(title)
+                todo.append((repo, c, title, text_sent))
     except (RuntimeError, ValueError) as exc:
         return _usage(f"retro actions: {exc}")
     opened, watched = [], []
     room = max(MAX_ACTIONS - already, 0)
-    for repo, c in todo[room:]:
+    for repo, c, _, _ in todo[room:]:
         watched.append(f"- {c['title']} ({c['priority']}, {repo}; {c['verify_by'].strip()})")
     code = 0
     labelled: set[str] = set()
-    for repo, c in todo[:room]:
+    for repo, c, title, text_sent in todo[:room]:
         if args.dry_run:
-            print(f"would open {repo} {c['title']}")
+            print(f"would open {repo} {title}")
             continue
         verify = " ".join(c["verify_by"].split())
-        body = f"{c.get('body') or ''}\n\nVerify by: {verify}\n".lstrip("\n")
+        body = f"{text_sent}\n\nVerify by: {verify}\n".lstrip("\n")
         if repo not in labelled:
             labelled.add(repo)
             try:
@@ -328,7 +436,7 @@ def run_actions(args: Any) -> int:
                     print(f"retro actions: warning: {exc}", file=sys.stderr)
         try:
             url = _gh(
-                "issue", "create", "-R", repo, "--title", c["title"], "--label", LABEL,
+                "issue", "create", "-R", repo, "--title", title, "--label", LABEL,
                 "--label", f"priority:{c['priority']}", "--body-file", "-", stdin=body,
             )  # fmt: skip
         except RuntimeError as exc:
@@ -338,12 +446,47 @@ def run_actions(args: Any) -> int:
             continue
         m = _ISSUE_URL.search(url)
         ref = f"{repo}#{m.group(1)}" if m else repo
-        print(f"opened {ref} {c['title']}")
+        print(f"opened {ref} {title}")
         mine = "" if repo.lower() == args.repo.lower() else repo
         opened.append(f"- {mine}#{m.group(1) if m else '?'} ({c['priority']}) Verify by: {verify}")
     if not args.dry_run and (opened or watched):
         report.write_text(_with_actions(text, opened, watched), encoding="utf-8", newline="\n")
     return code
+
+
+def promotions(ledgers: list[list[lessons.Entry]]) -> list[tuple[str, int, int]]:
+    """(cause, seen, ledgers) for each cause seen at least twice, most seen first."""
+    seen: dict[str, list[int]] = {}
+    for entries in ledgers:
+        here: dict[str, int] = {}
+        for e in entries:
+            cause = e.get("cause")
+            if cause and e.status != "retired":
+                here[cause] = here.get(cause, 0) + e.count
+        for cause, n in here.items():
+            seen.setdefault(cause, []).append(n)
+    found = [(c, sum(n), len(n)) for c, n in seen.items() if sum(n) >= 2]
+    return sorted(found, key=lambda t: (-t[1], t[0]))
+
+
+def run_promote(args: Any) -> int:
+    ledgers = []
+    seen_paths: set[Path] = set()
+    for path in args.ledger:
+        try:
+            key = Path(path).resolve()
+            if key in seen_paths:
+                continue
+            seen_paths.add(key)
+            ledgers.append(lessons.entries_of(lessons.parse(Path(path).read_text("utf-8-sig"))))
+        except (OSError, UnicodeDecodeError) as exc:
+            return _usage(f"retro promote: cannot read {path}: {exc}")
+    found = promotions(ledgers)
+    for cause, n, k in found:
+        print(f"promote {cause} seen {n}x in {k} ledger{'' if k == 1 else 's'}")
+    if not found:
+        print("no promotion candidates")
+    return 0
 
 
 def add_parsers(cmds: Any) -> None:
@@ -365,4 +508,11 @@ def add_parsers(cmds: Any) -> None:
     a.add_argument("--candidates", required=True, help="JSON list of candidate actions")
     a.add_argument("--report", required=True, help="the report the actions are recorded in")
     a.add_argument("--dry-run", action="store_true", help="post and write nothing")
+    a.add_argument(
+        "--visibility", choices=("public", "private"), default="private",
+        help="visibility of the --repo repository (default private)",
+    )  # fmt: skip
     a.set_defaults(func=run_actions)
+    p = cmds.add_parser("promote", help="the causes seen at least twice over lessons ledgers")
+    p.add_argument("--ledger", action="append", required=True, help="a lessons ledger, repeatable")
+    p.set_defaults(func=run_promote)

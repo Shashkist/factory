@@ -469,7 +469,7 @@ def test_a_methodology_fix_goes_to_the_factory_repository(w: World) -> None:
     cands = candidates(2)
     cands[1]["repo"] = FACTORY
     c, rep = prepared(w, cands)
-    r = actions(w, c, rep)
+    r = actions(w, c, rep, "--visibility", "public")
     assert r.returncode == 0, r.stderr
     assert [i["title"] for i in w.created(REPO)] == ["Fix c1"]
     made = w.created(FACTORY)

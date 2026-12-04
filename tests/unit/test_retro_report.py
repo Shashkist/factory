@@ -108,7 +108,7 @@ def _run_actions(
     monkeypatch.setattr(rr, "_gh", fake)
     args = argparse.Namespace(
         repo="o/r", candidates=str(tmp_path / "c.json"), report=str(tmp_path / "r.md"),
-        dry_run=False,
+        dry_run=False, visibility="public",
     )  # fmt: skip
     code = rr.run_actions(args)
     return code, (tmp_path / "r.md").read_text(encoding="utf-8"), calls
