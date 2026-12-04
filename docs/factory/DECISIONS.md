@@ -1568,3 +1568,15 @@ Decided by the manager past the last review round. Rule: every result line of `r
 Decides: #347 round 4
 
 Round 3 approved 34bdc20. The branch was then rebased onto main 757c939 (#351, D117): the code and exam commits are unchanged (range-diff `=`), only the D115 append moved after D117. Round 4 re-approves the rebased head.
+
+## D116 · #222: the gate reads every commit and every page of its files, or holds naming the commit
+in force · factory · 2026-12-04 · revertible
+
+**Context.** D83 item 4 left two port cases to #222 and said a PR with 100 or more commits is checked by hand until then. Review round 1 of #346 (CHANGES at fd289f5) found that GitHub's "Get a commit" lists at most 3000 files and `gh api --paginate` then stops without an error, and that malformed or empty answers still crashed or read as "no files". Numbered D116 because D114 (#225) and D115 (#235) are in review.
+**Decision.**
+1. Commits past the 100 that `gh pr view` lists are not paged: the D109 count hold (`the PR has <n> commits and only <k> could be read`) holds such a PR. D83 item 4's manual check is no longer needed.
+2. Each commit's files are read with `gh api --paginate`. The gate prints `HOLD: commit <sha> files cannot be read: <cause>` when a page fails, when the answer is empty, when a page, a file entry (a string `filename`, a string `previous_filename` when present) or the parents are malformed, and when 3000 or more files are listed (a full list cannot be told apart from a cut one). Such a commit also ends decisions-only coverage.
+3. One tuple of read errors is used by every read in the gate.
+**Why.** Criterion 2 of #222: every page read, or the PR holds naming that commit; a gate fails closed (D36).
+**Alternatives.** Page the commit listing with the GraphQL API (more code for PRs that are rare and better split); list a large commit's files through the compare API (also capped, at 300 files per page and a total limit).
+**Revert.** Revert the #222 commits; D83 item 4's manual check applies again.
