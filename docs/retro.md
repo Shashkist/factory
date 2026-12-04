@@ -33,6 +33,7 @@ Always the same nine items, in this order:
 5. Error triage.
 6. Security review: `factory-tools retro security --since <ref|date>` lists secrets added in the period (by file and rule, never the value), widened workflow permissions, unpinned actions, `pull_request_target`, new secret references, audited vulnerable dependencies and guard denials, and says where each goes (`route advisory-draft|issue`). In a public repository a secret or dependency vulnerability goes only to a private security advisory draft; a fresh-context reviewer also reads the cumulative diff of the period before the retro agent is dispatched, and its findings take the same routing (in a public repository only hygiene findings become issues).
 7. Tech debt.
+   The facts key `debt` (see `retro collect` in `docs/tools.md`) is the inventory: the open debt issues and those older than `max_age_days`, oldest first. List each one with a decision: do it (it goes into the pick budget), drop it, or keep it with a reason.
 8. Docs and design drift.
 9. Improvements to the factory itself.
 

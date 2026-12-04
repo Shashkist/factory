@@ -57,7 +57,7 @@ required_checks: [manager, web]
 
 ## `labels`
 
-Mapping of the Factory's label name to the project's label name. Default: `{}` (the Factory's own names). The keys are open for now (the Factory's label set is fixed later), so a typo in a key is not caught yet. Read so far: `ready`, `p0` to `p3` and `incident` (`pick`), and `in-progress`, `in-review`, `needs-owner`, `blocked` (`status`, `stale`, `unpark`); defaults are the `status:*`, `priority:*` and `type:incident` names.
+Mapping of the Factory's label name to the project's label name. Default: `{}` (the Factory's own names). The keys are open for now (the Factory's label set is fixed later), so a typo in a key is not caught yet. Read so far: `ready`, `p0` to `p3` and `incident` (`pick`), `debt` (`pick`, `retro collect`), and `in-progress`, `in-review`, `needs-owner`, `blocked` (`status`, `stale`, `unpark`); defaults are the `status:*`, `priority:*` and `type:incident` names.
 
 ```yaml
 labels:
@@ -135,6 +135,21 @@ retro:
   every_issues: 15
   every_days: 3
 ```
+
+### `debt`
+
+Optional. The tech-debt budget (D118): a mapping; any other key is an error. Without the key `pick` keeps its priority order and `retro collect` uses the defaults below.
+
+- `every_nth_claim`: every Nth claim is a debt issue, a positive integer. Default 5.
+- `max_age_days`: an open debt issue older than this many days is listed by `retro collect`, a positive integer. Default 21.
+
+```yaml
+debt:
+  every_nth_claim: 5
+  max_age_days: 21
+```
+
+A debt issue carries the label `labels.debt` (default `type:debt`) or has `(review of #<n>)` or `(from #<n>)` in its title.
 
 ### `flaky`
 
