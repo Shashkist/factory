@@ -25,6 +25,31 @@ def test_amendment_forms_are_recognised_at_the_line_start_only() -> None:
     assert not rc._AMENDMENT.match("see **D5 amendment** above")
 
 
+def test_every_amendment_form_of_the_real_files_is_recognised() -> None:
+    forms = (
+        "> **Amendment (owner, 2026-11-20):**",
+        "**Amended during the build.**",
+        "**Amended 2026-11-22 (#56).**",
+        "**Amended (review of #83).**",
+        "- **Amended by #99 (x):**",
+        "**Amendment (same day).**",
+        "**Amendment 1.**",
+    )
+    for ok in forms:
+        assert rc._AMENDMENT.match(ok), ok
+    assert not rc._AMENDMENT.match("Amendment 1 is described below")
+    assert not rc._AMENDMENT.match("**Amendments are listed**")
+
+
+def test_a_decides_inside_a_widened_amendment_line_counts() -> None:
+    assert rc._decides_lines(["- **Amended by #99 (x):** Decides: #99 "], 99) == 1
+    assert rc._decides_lines(["see Decides: #99 here"], 99) == 0
+
+
+def test_scrub_hides_a_token_after_an_email_shape() -> None:
+    assert "abcdef" not in rc.scrub("x@y.ghs_" + "abcdef123456")
+
+
 def test_window_is_whole_days_in_utc() -> None:
     w = rc.Window(date(2026, 11, 20), date(2026, 11, 21))
     assert w.has("2026-11-20T00:00:00Z") and w.has("2026-11-21T23:59:59+00:00")

@@ -34,8 +34,8 @@ JOB_RUNS = 50
 _SCRUB = re.compile(
     r"(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{6,}|github_pat_[A-Za-z0-9_]{6,}"
     r"|sk-[A-Za-z0-9_-]{6,}|AKIA[0-9A-Z]{8,}|xox[a-z]-[A-Za-z0-9-]{6,}"
-    r"|[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"
 )
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 _OPS: dict[str, Callable[[float, float], bool]] = {
     "<": operator.lt, "<=": operator.le, ">": operator.gt,
     ">=": operator.ge, "==": operator.eq, "!=": operator.ne,
@@ -44,7 +44,8 @@ _ACTION = re.compile(r"Verify by:\s*(\S+)\s*(<=|>=|==|!=|<|>)\s*(-?\d+(?:\.\d+)?
 
 
 def scrub(text: str) -> str:
-    return _SCRUB.sub("[redacted]", text)
+    """Token shapes first, then emails, so ``x@y.<token>`` does not leak the token body."""
+    return _EMAIL.sub("[redacted]", _SCRUB.sub("[redacted]", text))
 
 
 _COUNT = re.compile(r"^Count: (\d{1,18})\s*$", re.M)
@@ -184,6 +185,14 @@ def _issues(win: Window, issues: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _decides_lines(lines: list[str], number: int) -> int:
+    """Lines that start with, or (amendment lines) contain, ``Decides: #<number>``."""
+    decides = re.compile(rf"Decides: #{number}(?:\s|$)")
+    return sum(
+        1 for ln in lines if decides.match(ln) or (_AMENDMENT.match(ln) and decides.search(ln))
+    )
+
+
 def _prs(repo: str, win: Window, decisions: str, limit: int) -> dict[str, Any]:
     lines = decisions.splitlines()
     listed = _search("pr", "list", "-R", repo, "--state", "merged",
@@ -206,15 +215,11 @@ def _prs(repo: str, win: Window, decisions: str, limit: int) -> dict[str, Any]:
             for c in p.get("comments") or []
             if re.search(r"^Review round \d+:", c.get("body") or "", re.M)
         )
-        decides = re.compile(rf"Decides: #{p['number']}(?:\s|$)")
         items.append({
             "number": p["number"],
             "review_rounds": rounds,
             "red_ci_rounds": red[branch],
-            "decides_lines": sum(
-                1 for ln in lines
-                if decides.match(ln) or (_AMENDMENT.match(ln) and decides.search(ln))
-            ),
+            "decides_lines": _decides_lines(lines, p["number"]),
             "past_limit": rounds > limit,
         })  # fmt: skip
     return {
@@ -244,6 +249,7 @@ def _default_branch(repo: str) -> str:
     try:
         got = _gh("api", f"repos/{repo}")
     except retro.NoVerdict:
+        print("default branch unread, counting main", file=sys.stderr)
         return "main"
     name = got.get("default_branch") if isinstance(got, dict) else None
     return str(name) if name else "main"
@@ -412,7 +418,7 @@ def _new_lines(now: str, then: str, prefix: re.Pattern[str]) -> int:
 
 
 _AMENDMENT = re.compile(
-    r"^>?\s*\*\*(?:D\d+ amendment|Amendment \d+ \(|Amended after)"
+    r"^(?:>\s*|-\s+)?\*\*(?:D\d+ amendment|Amendment\b|Amended\b)"
 )  # the forms the decisions files use, a quote marker optional
 
 
