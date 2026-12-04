@@ -38,6 +38,7 @@ D_HEADING = re.compile(r"^## D(\d+)\b")
 DECISIONS = "docs/factory/DECISIONS.md"
 PROFILE = ".factory/factory.yaml"
 WORKFLOWS_DIR = ".github/workflows/"
+CI_DEFAULT = profile_mod.Ship().ci
 CLOSES = re.compile(r"^\s*closes\s+#(\d+)\s*$", re.IGNORECASE | re.MULTILINE)
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
@@ -196,17 +197,39 @@ def _check_state(c: dict[str, Any]) -> str:
 
 
 def _heavy_reasons(
-    checks: list[dict[str, Any]], names: list[str], heavy: str, changes: str | None
+    checks: list[dict[str, Any]],
+    names: list[str],
+    heavy: str,
+    changes: str | None,
+    ci: str = "CI",
+    base_workflow: Callable[[], str | None] | None = None,
 ) -> list[str]:
     """The heavy check must have run on a workflow change (every leg SUCCESS); a SKIPPED one is
-    believed without a workflow change only when the path-filter check concluded SUCCESS."""
-    legs = [
+    believed without a workflow change only when the path-filter check concluded SUCCESS.
+
+    A leg counts only when its check run comes from the `ci` workflow (#223) and that workflow
+    exists on the base branch (`base_workflow()` gives None, or why not). A leg with no
+    `workflowName` key at all is counted as before (an older `gh`).
+    """
+    every = [
         c for c in checks
         if (n := c.get("name") or c.get("context") or "") == heavy or n.startswith(heavy + " (")
     ]
-    if any(n.startswith(WORKFLOWS_DIR) for n in names):
+    legs = [c for c in every if "workflowName" not in c or c["workflowName"] == ci]
+    foreign = sorted({str(c["workflowName"]) for c in every if c not in legs})
+    workflow_change = any(n.startswith(WORKFLOWS_DIR) for n in names)
+    if base_workflow is not None and any("workflowName" in c for c in legs) and (
+        workflow_change or any(_check_state(c) == "SKIPPED" for c in legs)
+    ):
+        if (why := base_workflow()) is not None:
+            return [f"the {heavy} check cannot count: {why}"]
+    if workflow_change:
         if not legs or any(_check_state(c) != "SUCCESS" for c in legs):
-            return [f"a workflow changed and the {heavy} check did not conclude success"]
+            came = (
+                f" (a same-named check came from the workflow {', '.join(foreign)})"
+                if foreign else ""
+            )
+            return [f"a workflow changed and the {heavy} check did not conclude success{came}"]
         return []
     if any(_check_state(c) == "SKIPPED" for c in legs) and not any(
         (c.get("name") or c.get("context")) == changes and _check_state(c) == "SUCCESS"
@@ -216,10 +239,63 @@ def _heavy_reasons(
     return []
 
 
+def _is_heavy_leg(c: dict[str, Any], heavy: str) -> bool:
+    n = c.get("name") or c.get("context") or ""
+    return n == heavy or n.startswith(heavy + " (")
+
+
+def _without_foreign_legs(
+    checks: list[dict[str, Any]], heavy: str | None, ci: str
+) -> list[dict[str, Any]]:
+    """The checks without the heavy-check legs of another workflow: those are ignored (#223)."""
+    if not heavy:
+        return checks
+    return [
+        c for c in checks
+        if not (_is_heavy_leg(c, heavy) and "workflowName" in c and c["workflowName"] != ci)
+    ]
+
+
+def _base_workflow(gh: claims.Run, base: str, ci: str) -> str | None:
+    """None when the base branch has a workflow file named `ci`, else why not (fails closed)."""
+    ref = urllib.parse.quote(base, safe="")
+    try:
+        where = WORKFLOWS_DIR.rstrip("/")
+        listing = json.loads(gh(["api", f"repos/{{owner}}/{{repo}}/contents/{where}?ref={ref}"]))
+        if not isinstance(listing, list):
+            raise ValueError("not a directory listing")
+        for entry in listing:
+            path = str(entry["path"])
+            if entry.get("type") != "file" or not path.endswith((".yml", ".yaml")):
+                continue
+            q = urllib.parse.quote(path, safe="/")
+            data = json.loads(gh(["api", f"repos/{{owner}}/{{repo}}/contents/{q}?ref={ref}"]))
+            text = base64.b64decode(data["content"]).decode("utf-8")
+            doc = yaml.safe_load(text)
+            name = doc.get("name") if isinstance(doc, dict) else None
+            if (name if isinstance(name, str) else path) == ci:
+                return None
+    except (RuntimeError, OSError) as exc:
+        if "404" in str(exc) or "not found" in str(exc).lower():
+            return f"the base branch has no workflow named {ci}"
+        return f"the workflows of the base branch cannot be read: {_read_error(exc)}"
+    except (ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as exc:
+        return f"the workflows of the base branch cannot be read: {_read_error(exc)}"
+    return f"the base branch has no workflow named {ci}"
+
+
 def _profile_keys(
     path: str | None, gh: claims.Run, base: str
 ) -> tuple[str | None, str | None, list[str]]:
-    """The heavy_check and changes_check keys, and a HOLD reason when the profile is unusable.
+    """The heavy_check and changes_check keys, and a HOLD reason when the profile is unusable."""
+    heavy, changes, _, broken = _profile_rules(path, gh, base)
+    return heavy, changes, broken
+
+
+def _profile_rules(
+    path: str | None, gh: claims.Run, base: str
+) -> tuple[str | None, str | None, str, list[str]]:
+    """The heavy_check, changes_check and ship.ci keys, and a HOLD reason for an unusable profile.
 
     `--profile PATH` wins: that file only. Without it the profile is the one of the gate's
     repository at the PR's base branch (D83); not found means no rule, any other failure holds.
@@ -230,14 +306,14 @@ def _profile_keys(
     else:
         remote = _remote_profile(gh, base)
         if remote is None:
-            return None, None, []
+            return None, None, CI_DEFAULT, []
         if isinstance(remote, str):
-            return None, None, [remote]
+            return None, None, CI_DEFAULT, [remote]
         prof, problems = remote
     if prof is None:
         why = problems[0].message if problems else "invalid"
-        return None, None, [f"the profile cannot be used: {why}"]
-    return prof.heavy_check, prof.changes_check, []
+        return None, None, CI_DEFAULT, [f"the profile cannot be used: {why}"]
+    return prof.heavy_check, prof.changes_check, prof.ship.ci, []
 
 
 def _remote_profile(gh: claims.Run, base: str) -> Any:
@@ -935,7 +1011,10 @@ def decide(
     author = author or pr["author"]["login"]
     reads = _Reads(gh, repo, workflows_repo, head)
     checks, reasons = _newest_runs(pr.get("statusCheckRollup") or [], reads.leg_counts)
-    reasons += _check_reasons(checks, exam_gate)
+    base = str(pr.get("baseRefName") or "main")
+    heavy, changes, ci, broken = _profile_rules(profile, gh, base)
+    reasons += broken
+    reasons += _check_reasons(_without_foreign_legs(checks, heavy, ci), exam_gate)
     reasons += _binding_reasons(checks, exam_gate, reads)
     if pr.get("isCrossRepository") is True:
         reasons.append("cross-repository pull request")
@@ -995,10 +1074,10 @@ def decide(
     names: list[str] = []
     reasons += _count_reasons(pr, run, repo)
     reasons += _commit_reasons(pr, run, repo, exam_paths, ci_paths, decisions=decisions, seen=names)
-    heavy, changes, broken = _profile_keys(profile, gh, str(pr.get("baseRefName") or "main"))
-    reasons += broken
     if heavy:
-        reasons += _heavy_reasons(checks, names, heavy, changes)
+        reasons += _heavy_reasons(
+            checks, names, heavy, changes, ci, lambda: _base_workflow(gh, base, ci)
+        )
     return reasons + _claim_reasons(pr, session, gh)
 
 

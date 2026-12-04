@@ -92,3 +92,80 @@ def test_the_profile_loads_both_keys(tmp_path):
     prof, problems = profile.load_profile(f)
     assert not problems and prof is not None
     assert (prof.heavy_check, prof.changes_check) == ("d", "c")
+
+
+# ---- #223: the heavy check counts only from the ship.ci workflow ----
+
+
+def run_of(name, conclusion, workflow):
+    return {**chk(name, conclusion), "workflowName": workflow}
+
+
+def listing(*files):
+    return json.dumps([{"type": "file", "path": ".github/workflows/" + f} for f in files])
+
+
+def base_gh(files):
+    """A gh that serves the base branch's workflow directory; `files` maps file name to text."""
+    calls = []
+
+    def gh(args):
+        calls.append(args)
+        path = args[1].split("/contents/", 1)[1].split("?", 1)[0]
+        if path == ".github/workflows":
+            return listing(*files)
+        return b64(files[path.rsplit("/", 1)[1]])
+
+    return gh, calls
+
+
+def test_a_leg_of_another_workflow_does_not_count_and_is_named():
+    reasons = merge_gate._heavy_reasons([run_of("docker", "SUCCESS", "Probe")], WF, "docker", None)
+    assert reasons and "Probe" in reasons[0] and "docker" in reasons[0]
+
+
+def test_a_leg_of_the_ship_ci_workflow_counts_when_the_base_has_it():
+    ok = [run_of("docker (a)", "SUCCESS", "CI"), run_of("docker", "SUCCESS", "Probe")]
+    assert merge_gate._heavy_reasons(ok, WF, "docker", None, "CI", lambda: None) == []
+
+
+def test_an_empty_or_different_workflow_name_does_not_count():
+    for wf in ("", "ci", "CI 2"):
+        assert merge_gate._heavy_reasons([run_of("docker", "SUCCESS", wf)], WF, "docker", None)
+
+
+def test_a_leg_without_the_workflow_key_counts_as_before():
+    assert merge_gate._heavy_reasons([chk("docker", "SUCCESS")], WF, "docker", None, "CI") == []
+
+
+def test_a_missing_base_workflow_holds():
+    reasons = merge_gate._heavy_reasons(
+        [run_of("docker", "SUCCESS", "CI")], WF, "docker", None, "CI", lambda: "no such workflow"
+    )
+    assert reasons and "no such workflow" in reasons[0]
+
+
+def test_the_base_workflow_is_found_by_its_name_at_the_base_ref():
+    gh, calls = base_gh({"build.yml": "name: CI\non: push\n"})
+    assert merge_gate._base_workflow(gh, "rel/1", "CI") is None
+    assert calls[0] == ["api", "repos/{owner}/{repo}/contents/.github/workflows?ref=rel%2F1"]
+    assert all(c[1].endswith("?ref=rel%2F1") for c in calls)
+
+
+def test_a_workflow_without_a_name_is_named_by_its_path():
+    gh, _ = base_gh({"ci.yml": "on: push\n"})
+    assert merge_gate._base_workflow(gh, "main", ".github/workflows/ci.yml") is None
+    assert merge_gate._base_workflow(gh, "main", "CI")
+
+
+def test_no_workflow_of_that_name_on_the_base_gives_a_reason():
+    gh, _ = base_gh({"a.yml": "name: Other\n"})
+    assert "CI" in merge_gate._base_workflow(gh, "main", "CI")
+
+
+def test_a_read_failure_of_the_workflows_fails_closed():
+    for answer in (RuntimeError("HTTP 500"), "nope", '{"a": 1}'):
+        gh, _ = serving(answer)
+        assert "cannot be read" in merge_gate._base_workflow(gh, "main", "CI"), answer
+    gh, _ = serving(RuntimeError("gh: Not Found (HTTP 404)"))
+    assert "no workflow" in merge_gate._base_workflow(gh, "main", "CI")
