@@ -241,14 +241,6 @@ class World:
     def live_sessions(self) -> list[str]:
         return [x["claim"]["session"] for x in self.status_rows()]
 
-    def mutating_calls_after(self, index: int) -> list[list[str]]:
-        calls: list[list[str]] = self.state()["calls"][index:]
-        return [
-            c
-            for c in calls
-            if c[:2] in (["issue", "comment"], ["issue", "edit"]) or c[:1] == ["api"]
-        ]
-
 
 @pytest.fixture
 def world(tmp_path: Path) -> World:
@@ -399,17 +391,6 @@ def test_an_older_stale_claim_is_still_taken_over(world: World) -> None:
 
 
 # --- D72 item 3: the overwritten racer stands down; the ordinary race has one winner ----------
-
-
-def released_comment(world: World) -> int:
-    """A released claim comment, made the ordinary way (claim, then release)."""
-    assert world.claim("old-sess").returncode == 0
-    rel = world.run("release", "5", "--session", "old-sess", "--repo", REPO)
-    assert rel.returncode == 0, rel.stderr
-    (comment,) = world.comments()
-    assert world.live_sessions() == []
-    cid: int = comment["id"]
-    return cid
 
 
 RIVAL = {"agent": "opencode", "host": "vps-1"}
