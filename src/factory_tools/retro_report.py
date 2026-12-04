@@ -70,8 +70,11 @@ def _previous_lines(facts: dict[str, Any]) -> list[str]:
         v = a.get("verify_by") or {}
         met = v.get("met")
         verdict = "unknown" if met is None else "working" if met else "not working"
+        own = str(facts.get("repo") or "").lower()
+        repo = str(a.get("repo") or "")
+        ref = f"{repo}#" if repo and repo.lower() != own else "#"
         lines.append(
-            f"- #{a.get('issue')} {v.get('metric')} now {v.get('current')} "
+            f"- {ref}{a.get('issue')} {v.get('metric')} now {v.get('current')} "
             f"(target: {v.get('metric')} {v.get('op')} {v.get('value')}), "
             f"{a.get('state')}: {verdict}"
         )

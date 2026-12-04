@@ -127,7 +127,7 @@ def test_two_same_title_candidates_open_one_issue(
     assert "--limit" in listing and "1000" in listing
 
 
-def test_cross_repository_action_line_is_under_actions_and_not_reread(
+def test_cross_repository_action_line_is_under_actions_and_read_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _, text, _ = _run_actions(tmp_path, monkeypatch, [_cand("X", repo="Shashkist/factory")])
@@ -135,7 +135,8 @@ def test_cross_repository_action_line_is_under_actions_and_not_reread(
     folder = tmp_path / "retros"
     folder.mkdir()
     (folder / "2026-11-01.md").write_text("status: complete\n" + text, encoding="utf-8")
-    assert rc._previous(folder, date(2026, 12, 1), {})[1] == []
+    got = rc._previous(folder, date(2026, 12, 1), {}, lambda r, n: "open", "o/r")[1]
+    assert [(a["repo"], a["state"]) for a in got] == [("Shashkist/factory", "open")]
 
 
 def test_own_repository_in_another_case_is_written_as_a_bare_number(

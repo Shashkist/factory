@@ -152,3 +152,32 @@ def test_render_is_stable_and_scrubbed() -> None:
     assert text == rc.render(facts)[0] and text.endswith("}\n")
     assert json.loads(text)["x"]["name"] == "[redacted]"
     assert "| n | 2 |" in md and "| x.v | 1.5 |" in md
+
+
+def test_previous_resolves_a_cross_repository_action_in_its_own_repository(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "retros"
+    folder.mkdir()
+    (folder / "2026-11-20.md").write_text(
+        "status: complete\n\n## Actions\n"
+        "- Acme/App#12 (p1) Verify by: ci.runs >= 0\n"
+        "- #12 (p2) Verify by: ci.runs >= 0\n"
+        "- me/repo#13 (p2) Verify by: ci.runs >= 0\n"
+        "- owner#5 (p2) Verify by: ci.runs >= 0\n"
+        "- a/b/c#6 (p2) Verify by: ci.runs >= 0\n",
+        encoding="utf-8",
+    )
+    seen: list[tuple[str, int]] = []
+
+    def read(r: str, n: int) -> str:
+        seen.append((r, n))
+        return "closed"
+
+    _, acts = rc._previous(folder, date(2026, 12, 1), {12: "open"}, read, "Me/Repo")
+    assert [(a["repo"], a["issue"], a["state"]) for a in acts] == [
+        ("Acme/App", 12, "closed"),
+        ("Me/Repo", 12, "open"),
+        ("Me/Repo", 13, "closed"),
+    ]
+    assert {r for r, _ in seen} == {"Acme/App", "Me/Repo"}

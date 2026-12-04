@@ -78,7 +78,7 @@ def test_action_state_is_read_when_the_listings_miss_the_issue(
         return {"state": "CLOSED"}
 
     monkeypatch.setattr(rc, "_gh", fake)
-    _, actions = rc._previous(folder, date(2026, 12, 1), {}, lambda n: rc._state("o/r", n))
+    _, actions = rc._previous(folder, date(2026, 12, 1), {}, lambda r, n: rc._state(r, n), "o/r")
     assert actions[0]["state"] == "closed"
     assert seen == [("issue", "view", "1", "-R", "o/r", "--json", "state")]
 
@@ -87,7 +87,7 @@ def test_listed_action_state_needs_no_view(tmp_path: Any, monkeypatch: pytest.Mo
     folder = _report(tmp_path)
     monkeypatch.setattr(rc.retro, "_status", lambda p: "complete")
 
-    def boom(n: int) -> str:
+    def boom(r: str, n: int) -> str:
         raise AssertionError("viewed")
 
     _, actions = rc._previous(folder, date(2026, 12, 1), {1: "open"}, boom)
