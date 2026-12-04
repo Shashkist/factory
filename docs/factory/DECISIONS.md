@@ -1543,3 +1543,18 @@ in force · factory · 2026-12-04 · revertible
 **Why.** It is the smallest change that makes main green again and stops PR runs being cancelled near the limit. A local trial of `-n 8` on Windows lost a worker ("node down: Not properly terminated") at 27%: some exams start and kill process trees, so parallel runs need their own check first.
 **Alternatives.** pytest-xdist now (faster, but unproven isolation; an incident fix should not add that risk); split the exam into several jobs by file (more required checks to rename in every profile).
 **Revert.** Set `timeout-minutes` back to 25.
+
+## D115 · #235: runner follow-ups 2 (launchd log mode, one stop, the pythonw task, missing folder, state folder)
+in force · factory · 2026-12-04 · revertible
+
+**Context.** #235 collects the runner items #232 (#160) left open. Item 4 asks for `pythonw.exe` and an `/XML` task definition, but the older #133 exam (`test_install_dry_run_windows_prints_a_schtasks_create` and the default-OS `/mo 30` case) pins the `schtasks /Create /TN FactoryRunner /SC MINUTE /MO <n> /TR ...` form, and the spec does not require XML. Numbered D115 because D114 (#225) is in review.
+**Decision.**
+1. The macOS plist has no `Umask` (it applied to the whole launchd job and everything the pass starts). `runner install` creates `launchd.log` in the state folder with mode 0600 before loading the job, and tightens an existing file to 0600; `--dry-run` creates nothing. D87 item 3 is amended accordingly.
+2. The signal handler acts fully on its first call only (it sets a flag); a later call, with the same or another signal, only kills the process tree and returns, so the "interrupted" line is written once and nothing raises again.
+3. The runner comment and `docs/tools.md` say only launchd's stderr goes to `launchd.log`; stdout goes to `/dev/null`.
+4. The Windows task keeps the `/SC MINUTE /MO <n> /TR <command> /F` form, so the #133 exam stays as strict as it is. The `/TR` command runs the quoted `pythonw.exe` beside the interpreter (no console window each tick), `python.exe` only when no `pythonw.exe` exists there. The `/XML` definition (run on battery, `IgnoreNew`) is not done: it would loosen the #133 exam without a spec reason; it goes to a follow-up issue together with a spec change, after a Windows install trial.
+5. `runner once` and `runner install` (also `--dry-run`) refuse a repository folder that does not exist: non-zero exit, a line naming the folder, nothing installed or started.
+6. The launchd plist (`EnvironmentVariables`) and the systemd service (`Environment=`) carry `XDG_STATE_HOME` set to the installer's state base, so the scheduled pass and `runner status` use the same state folder.
+**Why.** Each item fixes a real defect found in review; item 4 follows the factory rule that a new issue's criteria yield to an older exam unless the spec requires otherwise.
+**Alternatives.** Item 4 with `/XML` (loosens #133); a second `powershell Set-ScheduledTask` command for the battery settings (calls a real system tool that the exams do not fake, from tests on a developer's machine); keeping `Umask` with a narrower value (still the whole job).
+**Revert.** Revert the #235 commits; the plist gets `Umask` 63 back and the Windows `/TR` runs `python.exe`.
