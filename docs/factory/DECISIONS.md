@@ -1448,3 +1448,5 @@ in force · factory · 2026-12-04 · revertible
 **Why.** A check that writes files surprises a caller and breaks dry runs; the reason on the live page is enough for the manager to repair the README in the same pass.
 **Alternatives.** `retro due` writes today's date into a dateless README (silently restarts the clock, a write in a read command).
 **Revert.** Revert the #218 code commit and this entry; the exam's item 2 skill cases go with it.
+
+**Amendment 1 (review round 1 of #337, CHANGES at 86b0454).** Item 4's general rule: a `gh issue list` reply that is a list but holds an entry that is not an issue object with a string `closedAt` (`[1,2,3]`, an entry without `closedAt`, `closedAt: null`, a mix of good and bad entries) is no verdict, exit 4 with a reason, instead of dropping the bad entries and deciding from the rest. Pinned by the round 1 exam cases (exam-only, moved before the code), fixed in one code commit with unit tests. Not taken (non-blocking): symlinked `.factory` roots (same as main), an empty stdout on exit 0, deeply nested JSON, and the multi-repository wording of the README commit rule.
