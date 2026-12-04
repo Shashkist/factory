@@ -20,6 +20,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from factory_tools import debt as debt_mod
 from factory_tools import profile as profile_mod
 from factory_tools import retro
 
@@ -314,6 +315,28 @@ def _errors(today: date, issues: list[dict[str, Any]]) -> dict[str, Any]:
     return {"open": rows}
 
 
+def _debt(
+    today: date, issues: list[dict[str, Any]], label: str, max_age: int
+) -> dict[str, Any]:
+    """The open debt issues, and the ones older than `max_age` days (by calendar date)."""
+    rows = []
+    mine = [
+        i for i in issues
+        if str(i.get("state")).lower() == "open"
+        and debt_mod.is_debt(str(i.get("title", "")), _names(i), label)
+    ]  # fmt: skip
+    for i in mine:
+        made = _ts(i.get("createdAt"))
+        if made and (today - made.date()).days > max_age:
+            rows.append({
+                "issue": i["number"],
+                "title": scrub(str(i.get("title", ""))),
+                "age_days": (today - made.date()).days,
+            })  # fmt: skip
+    rows.sort(key=lambda r: (-r["age_days"], r["issue"]))
+    return {"max_age_days": max_age, "open": len(mine), "over_age": rows}
+
+
 def _incidents(win: Window, issues: list[dict[str, Any]]) -> dict[str, Any]:
     inc = [i for i in issues if "type:incident" in _names(i)]
     shut = [i for i in inc if win.has(i.get("closedAt"))]
@@ -482,6 +505,11 @@ def collect(
         "owner": _owner(_read(root / owned.owner), _baseline(root, win, owned.owner)),
         "needs_owner": {"issue_days": _needs_owner(repo, win, listed)},
         "errors": _errors(until, listed),
+        "debt": _debt(
+            until, listed,
+            prof.labels.get("debt", debt_mod.DEFAULT_LABEL) if prof else debt_mod.DEFAULT_LABEL,
+            prof.debt.max_age_days if prof and prof.debt else profile_mod.Debt().max_age_days,
+        ),
     }
     folder = root / Path(owned.decisions).parent / "retros"
     states = {i["number"]: str(i.get("state", "")).lower() for i in listed}

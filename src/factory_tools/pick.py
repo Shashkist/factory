@@ -15,7 +15,7 @@ from typing import Any
 
 import yaml
 
-from factory_tools import claims, profile
+from factory_tools import claims, debt, profile
 
 READY = "status:ready"
 NO_PRIORITY = 5
@@ -59,6 +59,7 @@ DEFAULT_LABELS = {
     "p2": "priority:p2",
     "p3": "priority:p3",
     "incident": "type:incident",
+    "debt": debt.DEFAULT_LABEL,
 }
 LIMIT = 200
 
@@ -88,6 +89,21 @@ def _label_names(profile_path: str) -> dict[str, str]:
     return names
 
 
+def _debt_config(profile_path: str) -> profile.Debt | None:
+    """The `debt` block of the profile, read leniently: None (budget off) when there is none,
+    the file cannot be read, or the block is invalid (one warning line)."""
+    try:
+        data = yaml.safe_load(Path(profile_path).read_text(encoding="utf-8"))
+        block = data["debt"]
+    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError):
+        return None
+    got, problems = profile.parse_debt(block)
+    if got is None:
+        why = "; ".join(f"{p.path}: {p.message}" for p in problems)
+        print(f"warning: invalid debt block ({why}); the debt budget is off", file=sys.stderr)
+    return got
+
+
 def _dep_open(
     ref: tuple[str, int], known: list[str], states: dict[tuple[str, int], bool], run: claims.Run
 ) -> bool:
@@ -106,16 +122,18 @@ def _dep_open(
 def pick(
     repos: list[str], names: dict[str, str], run: claims.Run = claims._run,
     claim_rows: list[claims.Row] | None = None, failed: list[str] | None = None,
+    budget: profile.Debt | None = None,
 ) -> tuple[list[str], list[str]]:
     """(output lines best first, repositories that could not be read). A caller that already
-    read the claims passes `claim_rows` and the `failed` list of that read."""
+    read the claims passes `claim_rows` and the `failed` list of that read. With a `budget`,
+    the oldest ready debt issue goes first once enough claims came since the last debt one."""
     label = names["ready"]
     failed = [] if failed is None else failed
     if claim_rows is None:
         claim_rows = claims.claimed(repos, run, failed)
     busy = {(r["repo"], r["number"]) for r in claim_rows}
     states: dict[tuple[str, int], bool] = {}
-    rows: list[tuple[int, str, str]] = []
+    rows: list[tuple[int, str, str, str | None]] = []
     for repo in repos:
         if repo in failed:  # unknown claims are not "none claimed"
             continue
@@ -141,8 +159,36 @@ def pick(
             rank = _rank(labels, names)
             prio = "-" if rank == NO_PRIORITY else "p0" if rank <= 1 else f"p{rank - 1}"
             line = f"{repo}#{i['number']}\t{prio}\t{i.get('title', '')}"
-            rows.append((rank, i["createdAt"], line))
-    return [r[2] for r in sorted(rows, key=lambda r: (r[0], r[1]))], failed
+            title = i.get("title", "")
+            is_debt = budget is not None and debt.is_debt(title, labels, names["debt"])
+            rows.append((rank, i["createdAt"], line, f"{repo}#{i['number']}" if is_debt else None))
+    ordered = sorted(rows, key=lambda r: (r[0], r[1]))
+    if budget is not None:
+        ordered = _with_budget(
+            ordered, budget, [r for r in repos if r not in failed], claim_rows, names, run
+        )
+    return [r[2] for r in ordered], failed
+
+
+def _with_budget(
+    ordered: list[tuple[int, str, str, str | None]], budget: profile.Debt, repos: list[str],
+    claim_rows: list[claims.Row], names: dict[str, str], run: claims.Run,
+) -> list[tuple[int, str, str, str | None]]:
+    first = min((r for r in ordered if r[3]), key=lambda r: r[1], default=None)
+    if first is None or first[0] <= 1:  # nothing to take, or a p0 already leads
+        return ordered
+    try:
+        k = debt.claims_since_debt(repos, claim_rows, names["debt"], run)
+    except RuntimeError as exc:
+        print(f"warning: {exc}; the debt budget is off", file=sys.stderr)
+        return ordered
+    if k < budget.every_nth_claim - 1:
+        return ordered
+    print(f"debt budget: {first[3]} goes first ({k} claims since the last debt claim)",
+          file=sys.stderr)
+    rest = [r for r in ordered if r is not first]
+    lead = sum(1 for r in rest if r[0] <= 1)
+    return rest[:lead] + [first] + rest[lead:]
 
 
 def _positive(text: str) -> int:
@@ -160,7 +206,8 @@ def run_command(args: argparse.Namespace) -> int:
     if not repos:
         print("no repository: pass --repo owner/name", file=sys.stderr)
         return 1
-    lines, failed = pick(repos, _label_names(args.profile))
+    names, budget = _label_names(args.profile), _debt_config(args.profile)
+    lines, failed = pick(repos, names, budget=budget) if budget else pick(repos, names)
     for line in lines[: args.limit]:
         print(line)
     for repo in failed:
