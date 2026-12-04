@@ -659,7 +659,10 @@ def _covering(pr: dict[str, Any], run: claims.Run, repo: str | None, decisions: 
     for oid in reversed(oids):
         if oid != covered[-1]:
             continue
-        info = _commit_files(run, repo, oid)
+        try:
+            info = _commit_files(run, repo, oid)
+        except _READ_ERRORS:
+            break  # unread files are not decisions-only; _commit_reasons holds on it
         files = info.get("files", [])
         names = [n for f in files for n in (f["filename"], f.get("previous_filename")) if n]
         if not names or any(n != decisions for n in names):
@@ -792,6 +795,9 @@ def _count_rounds(commits: list[tuple[str, bool, bool]], shas: set[str]) -> int:
     return rounds
 
 
+_READ_ERRORS = (RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError)
+
+
 def _read_error(e: Exception) -> str:
     return str(e).split(" failed: ", 1)[-1].strip()[:200]
 
@@ -816,7 +822,12 @@ def _commit_reasons(
     all_names: list[str] = []
     for commit in pr.get("commits") or []:
         oid = commit["oid"]
-        files = _commit_files(run, repo, oid)
+        try:
+            files = _commit_files(run, repo, oid)
+        except _READ_ERRORS as e:
+            reasons.append(f"commit {oid[:7]} files cannot be read: {_read_error(e)}")
+            kinds.append((oid, False, False))
+            continue
         pairs = [(f["filename"], f.get("previous_filename")) for f in files.get("files", [])]
         names = [n for pair in pairs for n in pair if n]
         all_names += names

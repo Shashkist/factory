@@ -764,3 +764,30 @@ def test_a_linear_decisions_only_commit_is_covered():
     assert _covered(commits, ["b", "m"]) == ["m", "b"]
     commits = {"b": (["x.py"], None), "m": (d, None)}
     assert _covered(commits, ["b", "m"]) == ["m", "b"]
+
+
+def _unreadable_run(bad: str, text: str | None = None):
+    def run(args: list[str]) -> str:
+        if "actions/runs" in args[-1]:
+            return '{"workflow_runs": []}'
+        if args[-1].endswith(bad):
+            if text is not None:
+                return text
+            raise RuntimeError("gh api failed: HTTP 502")
+        return json.dumps({"files": [{"filename": "src/a.py"}]})
+
+    return run
+
+
+@pytest.mark.parametrize("text", [None, '{"files": [', "[1]"])
+def test_unreadable_commit_files_hold_naming_the_commit(text):
+    pr = {"headRefName": "b", "commits": [{"oid": "a1b2c3d4e5"}, {"oid": "f6a7b8c9d0"}]}
+    reasons = merge_gate._commit_reasons(pr, _unreadable_run("f6a7b8c9d0", text), "o/r")
+    assert len(reasons) == 1
+    assert reasons[0].startswith("commit f6a7b8c files cannot be read: ")
+
+
+def test_unreadable_commit_files_stop_decisions_only_coverage():
+    pr = {"commits": [{"oid": "a1"}, {"oid": "b2"}], "headRefOid": "b2"}
+    run = _unreadable_run("b2")
+    assert merge_gate._covering(pr, run, "o/r", "docs/factory/DECISIONS.md") == ["b2"]
