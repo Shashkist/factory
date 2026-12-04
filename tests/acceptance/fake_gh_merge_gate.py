@@ -52,7 +52,16 @@ Run as: python fake_gh_merge_gate.py <gh args>, with FAKE_GH_STATE pointing at a
   105}}`; without it, the number of commits `pr view` lists). Unlike `pr view --json commits`,
   which the real gh caps at 100, the count is not capped. The whole object is printed whatever
   --jq says. A repository entry `pulls_error` (text) makes the call fail with that text.
-* `api` accepts `--paginate` and returns the whole list in one object (the gate may use it).
+* `api` accepts `--paginate`. A commit's files are served in pages of `file_page` files (the
+  repository entry key, default 300, GitHub's own page for a commit): with `--paginate` one JSON
+  object per page, concatenated with no separator ({"files": [...page...]}),
+  as the real gh prints them; without it only the first page. A repository entry `page_errors`
+  (`{"<oid>": 2}`) makes reading that page of that commit fail (exit 1, `HTTP 502`) after the
+  earlier pages were printed (#222). Short lists are one page, as before.
+* `pr view --json commits` lists at most `pr_view_cap` commits (repository entry, default: no cap
+  so older exams keep their meaning; the real gh caps at 100). `pulls/<n>`'s count (without a
+  `pulls` entry) is the uncapped number. `api [--paginate] repos/<o>/<r>/pulls/<n>/commits`
+  lists all of them (`[{"sha": oid}, ...]`, one array per page of 100 with --paginate).
 * `issue view <n> --json comments` returns {"comments": [...]} (empty for an unknown issue).
 * Anything that writes (pr merge, comment, review, edit, close, api -X ...) is recorded in
   `writes` and refused: the gate is read-only.
@@ -128,6 +137,9 @@ if args[:2] == ["pr", "view"]:
         fail("no pull request " + args[2])
     s["resolved"] = repo
     save()
+    cap = state.get("pr_view_cap")
+    if cap is not None and "commits" in pr:
+        pr = {**pr, "commits": pr["commits"][:cap]}
     print(json.dumps({"number": int(key), **pr}))
 elif args[:2] == ["run", "list"]:
     state = lookup(repo)
@@ -162,10 +174,20 @@ elif group == "api":
     if kind == "pulls":
         if "pulls_error" in state:
             fail(state["pulls_error"])
-        number = parts[4] if len(parts) == 5 else ""
+        number = parts[4] if len(parts) >= 5 else ""
         listed = state["prs"].get(number)
         if listed is None:
             fail("404 no pull request " + number)
+        if len(parts) == 6 and parts[5] == "commits":
+            save()
+            allc = [{"sha": c["oid"]} for c in listed["commits"]]
+            pages = [allc[i : i + 100] for i in range(0, len(allc), 100)] or [[]]
+            if "--paginate" not in args:
+                pages = pages[:1]
+            sys.stdout.write("".join(json.dumps(p) for p in pages))
+            sys.exit(0)
+        if len(parts) != 5:
+            fail("unsupported api call: " + " ".join(args))
         count = state.get("pulls", {}).get(number, {}).get("commits", len(listed["commits"]))
         save()
         print(json.dumps({"number": int(number), "commits": count}))
@@ -173,9 +195,19 @@ elif group == "api":
         oid = path.rsplit("/commits/", 1)[1].split("?")[0]
         if oid not in state["commits"]:
             fail("no commit " + oid)
-        save()
         entries = [{"filename": f} if isinstance(f, str) else f for f in state["commits"][oid]]
-        print(json.dumps({"files": entries}))
+        size = state.get("file_page", 300)
+        pages = [entries[i : i + size] for i in range(0, len(entries), size)] or [[]]
+        if "--paginate" not in args:
+            pages = pages[:1]
+        bad = state.get("page_errors", {}).get(oid)
+        for n, chunk in enumerate(pages, 1):
+            if bad == n:
+                save()
+                sys.stdout.flush()
+                fail("gh: HTTP 502 reading page " + str(n) + " of commit " + oid)
+            sys.stdout.write(json.dumps({"files": chunk}))
+        save()
     elif kind == "compare":
         base, _, sha = "/".join(parts[4:]).partition("...")
         status = s.get("compare", {}).get(target.lower(), {}).get(sha)
