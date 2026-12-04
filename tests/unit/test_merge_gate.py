@@ -787,6 +787,63 @@ def test_unreadable_commit_files_hold_naming_the_commit(text):
     assert reasons[0].startswith("commit f6a7b8c files cannot be read: ")
 
 
+def _pages(n_files: int, last: str = "src/x.py") -> str:
+    """`gh api --paginate` output: pages of 300 files, the last file named `last`."""
+    names = [f"src/f{i}.py" for i in range(n_files - 1)] + [last]
+    return "".join(
+        json.dumps({"files": [{"filename": n} for n in names[i : i + 300]], "parents": []})
+        for i in range(0, len(names), 300)
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "  \n",
+        '{"files": [{"status": "added"}]}',
+        '{"files": "ab"}',
+        '{"files": [1]}',
+        '{"files": [{"filename": 3}]}',
+        '{"files": [{"filename": "a.py", "previous_filename": 4}]}',
+        '{"files": [{"filename": "a.py"}], "parents": ["abc"]}',
+        '{"files": [{"filename": "a.py"}], "parents": "abc"}',
+    ],
+)
+def test_malformed_or_empty_commit_files_hold_naming_the_commit(text):
+    pr = {"headRefName": "b", "commits": [{"oid": "a1b2c3d4e5"}, {"oid": "f6a7b8c9d0"}]}
+    reasons = merge_gate._commit_reasons(pr, _unreadable_run("f6a7b8c9d0", text), "o/r")
+    assert len(reasons) == 1, reasons
+    assert reasons[0].startswith("commit f6a7b8c files cannot be read: ")
+
+
+@pytest.mark.parametrize("n", [3000, 3300])
+def test_a_commit_at_githubs_3000_file_limit_holds(n):
+    """GitHub lists at most 3000 files; the 3001st (a workflow here) is never seen."""
+    pr = {"headRefName": "b", "commits": [{"oid": "f6a7b8c9d0"}]}
+    text = _pages(n, ".github/workflows/ci.yml")
+    reasons = merge_gate._commit_reasons(pr, _unreadable_run("f6a7b8c9d0", text), "o/r")
+    assert len(reasons) == 1, reasons
+    assert reasons[0].startswith("commit f6a7b8c files cannot be read: ")
+    assert "3000" in reasons[0]
+
+
+def test_a_commit_below_the_file_limit_is_read_in_full():
+    pr = {"headRefName": "b", "commits": [{"oid": "f6a7b8c9d0"}]}
+    text = _pages(2999)
+    assert merge_gate._commit_reasons(pr, _unreadable_run("f6a7b8c9d0", text), "o/r") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['{"files": [{"filename": "docs/factory/DECISIONS.md"}], "parents": ["a1"]}', ""],
+)
+def test_malformed_commit_files_stop_decisions_only_coverage(text):
+    pr = {"commits": [{"oid": "a1"}, {"oid": "b2"}], "headRefOid": "b2"}
+    run = _unreadable_run("b2", text)
+    assert merge_gate._covering(pr, run, "o/r", "docs/factory/DECISIONS.md") == ["b2"]
+
+
 def test_unreadable_commit_files_stop_decisions_only_coverage():
     pr = {"commits": [{"oid": "a1"}, {"oid": "b2"}], "headRefOid": "b2"}
     run = _unreadable_run("b2")

@@ -184,7 +184,7 @@ def _count_reasons(pr: dict[str, Any], run: claims.Run, repo: str | None) -> lis
     listed = len(pr.get("commits") or [])
     try:
         count = int(json.loads(run(["api", path]))["commits"])
-    except (RuntimeError, OSError, ValueError, KeyError, TypeError) as e:
+    except _READ_ERRORS as e:
         return [f"the number of commits cannot be read: {_read_error(e)}"]
     if count > listed:
         return [f"the PR has {count} commits and only {listed} could be read"]
@@ -726,6 +726,8 @@ def _commit_files(run: claims.Run, repo: str | None, oid: str) -> dict[str, Any]
     path = f"repos/{repo}/commits/{oid}" if repo else f"repos/{{owner}}/{{repo}}/commits/{oid}"
     # --paginate prints one JSON object per page, concatenated with no separator.
     text = run(["api", "--paginate", path])
+    if not text.strip():
+        raise ValueError("empty answer")
     decoder = json.JSONDecoder()
     merged: list[Any] = []
     parents: list[Any] | None = None
@@ -735,10 +737,33 @@ def _commit_files(run: claims.Run, repo: str | None, oid: str) -> dict[str, Any]
             pos += 1
             continue
         page, pos = decoder.raw_decode(text, pos)
-        merged.extend(page.get("files") or [])
+        if not isinstance(page, dict):
+            raise ValueError("a page is not an object")
+        files = page.get("files") or []
+        if not isinstance(files, list) or not all(_is_file_entry(f) for f in files):
+            raise ValueError("a file entry has no file name")
+        merged.extend(files)
         if parents is None and "parents" in page:
             parents = page["parents"] or []
+            if not isinstance(parents, list) or not all(isinstance(p, dict) for p in parents):
+                raise ValueError("the parents are not objects")
+    if len(merged) >= MAX_COMMIT_FILES:
+        # GitHub lists at most 3000 files of a commit and --paginate then stops without an
+        # error, so a full list cannot be told apart from a cut one.
+        raise ValueError(f"{len(merged)} files listed, GitHub lists at most {MAX_COMMIT_FILES}")
     return {"files": merged} if parents is None else {"files": merged, "parents": parents}
+
+
+MAX_COMMIT_FILES = 3000
+
+
+def _is_file_entry(f: Any) -> bool:
+    """A file of a commit: a name, and a previous name that is a name when present."""
+    return (
+        isinstance(f, dict)
+        and isinstance(f.get("filename"), str)
+        and isinstance(f.get("previous_filename") or "", str)
+    )
 
 
 def _ci_workflow() -> str:
@@ -846,7 +871,7 @@ def _commit_reasons(
         shas = _ci_run_shas(
             run, repo, pr.get("headRefName") or "", ci_workflow or _ci_workflow()
         )
-    except (RuntimeError, OSError, ValueError, KeyError, TypeError) as e:
+    except _READ_ERRORS as e:
         reasons.append(f"ci rounds cannot be read: {_read_error(e)}")
     else:
         ci_rounds = _count_rounds(kinds, shas)
