@@ -306,7 +306,8 @@ def render(claim: Claim) -> str:
 
 
 def retraction(
-    session: str, reason: str, runner: Any = None, stolen_from: Any = None
+    session: str, reason: str, runner: Any = None, stolen_from: Any = None,
+    reserved_branch: str | None = None, branch: str | None = None,
 ) -> str:
     """A claim withdrawn. Same marker, so the next reader finds one comment.
 
@@ -317,6 +318,10 @@ def retraction(
         data["runner"] = runner
     if stolen_from:
         data["stolen_from"] = stolen_from
+    if branch:
+        data["branch"] = branch
+    if reserved_branch:
+        data["reserved_branch"] = reserved_branch
     payload = json.dumps(data)
     return (
         MARKER + NL + payload + NL + END + NL
@@ -449,9 +454,28 @@ def _retract_older(
         )
 
 
+def _reserved(claims: list[tuple[Claim, int | None]]) -> list[str]:
+    """The branches an unpark left for the next claim: those of the newest comments, as long as
+    no claim or ordinary release came after them."""
+    out: list[str] = []
+    for c, _ in sorted(claims, key=lambda x: -_id(x[1])):
+        if "released" not in c or not c.get("reserved_branch"):
+            break
+        out.append(str(c["reserved_branch"]))
+    return out
+
+
 def cmd_claim(args: Any, run: Run = _run) -> int:
     run = scoped(run, getattr(args, "repo", None))
     claims = find_all_claims(args.number, run)
+    reserved = _reserved(claims)
+    if reserved and args.branch not in reserved and not (args.steal and args.reason):
+        print(
+            "#" + str(args.number) + " was un-parked: continue branch " + " or ".join(reserved)
+            + ". --steal with --reason to claim another branch.",
+            file=sys.stderr,
+        )
+        return 1
     live = _live(claims, args.stale_after)
     own = _own(claims, args.session)
     own_id = own[1] if own else None
@@ -695,7 +719,8 @@ def cmd_release(args: Any, run: Run = _run) -> int:
     write_comment(
         args.number,
         retraction(
-            args.session, args.reason or "", existing.get("runner"), existing.get("stolen_from")
+            args.session, args.reason or "", existing.get("runner"), existing.get("stolen_from"),
+            branch=existing.get("branch") or None,
         ),
         comment_id,
         run,
@@ -713,7 +738,21 @@ def cmd_release(args: Any, run: Run = _run) -> int:
 RECENT_MINUTES = 15
 
 
-def _candidates(run: Run = _run) -> list[Row]:
+#: The labels whose issues are read for claims: a parked or reviewed issue keeps its claim
+#: after its session goes quiet (profile keys, names from the profile).
+CLAIM_KEYS = ("in-progress", "in-review", "needs-owner", "blocked")
+DEFAULT_PROFILE = ".factory/factory.yaml"
+
+
+def _label_names(args: Any) -> dict[str, str]:
+    """The label names of the profile `--profile` names (default: that of the working
+    directory), over the defaults. One reader, shared with `pick`."""
+    from factory_tools import pick  # pick imports this module
+
+    return pick._label_names(getattr(args, "profile", None) or DEFAULT_PROFILE)
+
+
+def _candidates(run: Run = _run, labels: Sequence[str] = (CLAIM_LABEL,)) -> list[Row]:
     """Issues that might carry a claim, from TWO queries unioned.
 
     NEITHER QUERY IS TRUSTWORTHY ALONE, and finding that out cost a peer a
@@ -732,10 +771,14 @@ def _candidates(run: Run = _run) -> list[Row]:
     `updatedAt` immediately. One extra call, and the comment reads stay
     bounded to what the two sets return rather than every open issue.
     """
-    labelled = json.loads(
-        run(["issue", "list", "--label", CLAIM_LABEL, "--state", "open",
-             "--json", "number,title", "-L", "100"])
-    )
+    labelled = [
+        i
+        for label in dict.fromkeys(labels)
+        for i in json.loads(
+            run(["issue", "list", "--label", label, "--state", "open",
+                 "--json", "number,title", "-L", "100"])
+        )
+    ]
     recent_raw = json.loads(
         run(["issue", "list", "--state", "open", "--json", "number,title,updatedAt",
              "-L", "100"])
@@ -755,12 +798,14 @@ def _claimed_issues(
     out: list[Row] = []
     default = getattr(args, "default_repo", HERE_REPO)
     only = _named(args)
+    names = _label_names(args)
+    labels = [names[k] for k in CLAIM_KEYS]
     for repo in only or getattr(args, "repos", None) or [default]:
         # The default repository is reached with bare calls, as always.
         scope = scoped(run, None if repo == default else repo)
         rows: list[Row] = []
         try:
-            for issue in _candidates(scope):
+            for issue in _candidates(scope, labels):
                 claim, _ = find_claim(issue["number"], scope)
                 if claim and "released" not in claim:
                     rows.append(
@@ -885,6 +930,72 @@ class RepoAction(argparse.Action):
             setattr(namespace, self.dest, [current, values])
         else:
             current.append(values)
+
+
+def cmd_unpark(args: Any, run: Run = _run) -> int:
+    """Hand a parked (needs-owner or blocked) issue back: release every claim on it, name the
+    branch to continue, relabel to ready. The branch stays reserved for the next claim."""
+    run = scoped(run, getattr(args, "repo", None))
+    n = str(args.number)
+    names = _label_names(args)
+    info = json.loads(run(["issue", "view", n, "--json", "labels"]))
+    have = {lb.get("name", "") for lb in info.get("labels", [])}
+    parked = [names[k] for k in ("needs-owner", "blocked") if names[k] in have]
+    if not parked:
+        print("#" + n + " is not parked.", file=sys.stderr)
+        return 1
+    read = find_all_claims(args.number, run)
+    held = [c for c, _ in _live(read, DEFAULT_STALE_AFTER.total_seconds() / 60)]
+    other = next((c for c in held if c.get("session") != args.session), None)
+    if other and not args.force:
+        print(
+            "#" + n + " is claimed by " + str(other.get("session")) + " (fresh). --force to"
+            " un-park anyway.",
+            file=sys.stderr,
+        )
+        return 1
+    shown = [(c, cid) for c, cid in read if not _hidden(c, cid, read)]
+    mine = [(c, cid) for c, cid in shown if "released" not in c]
+    if not mine and shown:
+        # The newest claim was released in the ordinary way (a take-over parked by its holder):
+        # its branch is the one to continue.
+        c, cid = max(shown, key=lambda x: _id(x[1]))
+        if c.get("branch") and not c.get("reserved_branch"):
+            mine = [(c, cid)]
+    for c, cid in read:
+        if "released" not in c and _hidden(c, cid, read) and cid is not None:
+            # A claim a later one replaced: released too, but never named or reserved.
+            write_comment(
+                args.number,
+                retraction(
+                    args.session, "un-parked; replaced by a later claim",
+                    c.get("runner"), c.get("stolen_from"),
+                ),
+                cid,
+                run,
+            )
+    for c, cid in mine:
+        branch = c.get("branch")
+        write_comment(
+            args.number,
+            retraction(
+                args.session,
+                "un-parked; " + ("continue branch " + str(branch) if branch
+                                 else "(no branch recorded)"),
+                c.get("runner"), c.get("stolen_from"), branch or None,
+            ),
+            cid,
+            run,
+        )
+        print("#" + n + " un-parked; " + ("continue branch " + str(branch) if branch
+                                         else "(no branch recorded)"))
+    if not mine:
+        print("#" + n + " un-parked (no claim to release)")
+    edit = ["issue", "edit", n, "--add-label", names["ready"]]
+    for label in parked:
+        edit += ["--remove-label", label]
+    run(edit)
+    return 0
 
 
 def cmd_status(args: Any, run: Run = _run) -> int:
@@ -1024,6 +1135,11 @@ def add_commands(sub: Any) -> None:
         )
         sp.add_argument("--repo", help="owner/name, when not this repository")
 
+    def profile_arg(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument(
+            "--profile", help="label names from this profile (default: " + DEFAULT_PROFILE + ")"
+        )
+
     c = sub.add_parser("claim", help="take an issue, or fail if someone live holds it")
     common(c)
     c.add_argument("--branch", required=True)
@@ -1063,6 +1179,7 @@ def add_commands(sub: Any) -> None:
     s.add_argument("--json", action="store_true")
     s.add_argument("--repo", action=RepoAction, help="owner/name, repeatable: only these")
     s.add_argument("--repos-file", help="repositories list (- repo: owner/name)")
+    profile_arg(s)
     s.set_defaults(func=_scoped_command(cmd_status))
 
     t = sub.add_parser(
@@ -1073,7 +1190,14 @@ def add_commands(sub: Any) -> None:
     )
     t.add_argument("--repo", action=RepoAction, help="owner/name, repeatable: only these")
     t.add_argument("--repos-file", help="repositories list (- repo: owner/name)")
+    profile_arg(t)
     t.set_defaults(func=_scoped_command(cmd_stale))
+
+    u = sub.add_parser("unpark", help="release a parked issue's claim and make it ready again")
+    common(u)
+    profile_arg(u)
+    u.add_argument("--force", action="store_true", help="also release a fresh claim of another")
+    u.set_defaults(func=cmd_unpark)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

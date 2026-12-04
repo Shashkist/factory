@@ -57,7 +57,7 @@ required_checks: [manager, web]
 
 ## `labels`
 
-Mapping of the Factory's label name to the project's label name. Default: `{}` (the Factory's own names). The keys are open for now (the Factory's label set is fixed later), so a typo in a key is not caught yet.
+Mapping of the Factory's label name to the project's label name. Default: `{}` (the Factory's own names). The keys are open for now (the Factory's label set is fixed later), so a typo in a key is not caught yet. Read so far: `ready`, `p0` to `p3` and `incident` (`pick`), and `in-progress`, `in-review`, `needs-owner`, `blocked` (`status`, `stale`, `unpark`); defaults are the `status:*`, `priority:*` and `type:incident` names.
 
 ```yaml
 labels:

@@ -50,6 +50,10 @@ def parse_depends(body: str, repo: str) -> list[tuple[str, int]]:
 
 DEFAULT_LABELS = {
     "ready": READY,
+    "in-progress": "status:in-progress",
+    "in-review": "status:in-review",
+    "needs-owner": "status:needs-owner",
+    "blocked": "status:blocked",
     "p0": "priority:p0",
     "p1": "priority:p1",
     "p2": "priority:p2",
