@@ -245,8 +245,15 @@ def _target(c: dict[str, Any], client: str) -> str:
 
 
 def _fold(text: str) -> str:
-    """NFKC-fold, lowercase and keep only ASCII letters and digits."""
-    return re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKC", text).lower())
+    """NFKD-fold, drop combining marks, lowercase and keep only ASCII letters and digits.
+
+    NFKD (not NFKC) keeps an accented letter as its base letter plus a mark, so an
+    accented or mark-combined spelling of a name folds to the plain name instead of
+    losing a letter.
+    """
+    decomposed = unicodedata.normalize("NFKD", text)
+    plain = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return re.sub(r"[^a-z0-9]", "", plain.lower())
 
 
 def _public_text(c: dict[str, Any], client: str) -> tuple[str, str] | str:

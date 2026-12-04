@@ -1,3 +1,5 @@
+import pytest
+
 from factory_tools import lessons
 from factory_tools import retro_report as rr
 
@@ -62,6 +64,29 @@ def test_leak_check_folds_nfkc_lookalikes() -> None:
     assert isinstance(got, str) and "names the client" in got
     zw = rr._public_text(cand(public_title="T", public_body="Client​App"), CLIENT)
     assert isinstance(zw, str) and "names the client" in zw
+
+
+@pytest.mark.parametrize(
+    "field,text",
+    [
+        ("public_body", "Seen at Acmé last week"),
+        ("public_body", "Seen at Acmé"),
+        ("public_title", "Àcme guard"),
+        ("public_body", "see client-āpp"),
+        ("public_body", "see Ａｃｍｅ́"),
+        ("verify_by", "acmé_client.crashes <= 0"),
+    ],
+)
+def test_leak_check_folds_accents_and_combining_marks(field: str, text: str) -> None:
+    c = cand(public_title="T", public_body="A guard misses one input.", verify_by="x.y <= 0")
+    c[field] = text
+    got = rr._public_text(c, CLIENT)
+    assert isinstance(got, str) and "names the client" in got
+
+
+def test_fold_keeps_an_accent_free_unrelated_text_clean() -> None:
+    c = cand(public_title="Café guard", public_body="Naïve résumé check", verify_by="x.y <= 0")
+    assert rr._public_text(c, CLIENT) == ("Café guard", "Naïve résumé check")
 
 
 def test_root_is_an_existing_directory(tmp_path, monkeypatch) -> None:
