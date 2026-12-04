@@ -20,6 +20,12 @@ def no_repos_file(monkeypatch: pytest.MonkeyPatch) -> None:
     progress._repo_cache.clear()
 
 
+@pytest.fixture(autouse=True)
+def _host_label_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+
+
 def listing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str) -> Path:
     f = tmp_path / "repos.yaml"
     f.write_text(text, encoding="utf-8")

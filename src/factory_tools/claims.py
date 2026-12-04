@@ -263,12 +263,17 @@ def default_host() -> str:
     a fresh label for this run only, and says so on stderr.
     """
     path = _config_dir() / "host-label"
+
     def stored_label() -> str | None:
         try:
             stored = path.read_text(encoding="utf-8").strip()
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             return None
         return stored if HOST_LABEL.fullmatch(stored) else None
+
+    def unusable() -> None:
+        print("note: the host label could not be kept in " + str(path.parent)
+              + "; using a fresh one for this run", file=sys.stderr)
 
     found = stored_label()
     if found:
@@ -280,13 +285,25 @@ def default_host() -> str:
         with open(path, "x", encoding="utf-8") as f:
             f.write(label + NL)
     except FileExistsError:
-        if path.is_file():
-            return stored_label() or label
-        print("note: the host label could not be kept in " + str(path.parent)
-              + "; using a fresh one for this run", file=sys.stderr)
+        if not path.is_file():
+            unusable()
+            return label
+        found = stored_label()
+        if found:
+            return found
+        # Empty or invalid (for example a crash before the write): replace it atomically.
+        tmp = path.with_name("host-label." + os.urandom(4).hex() + ".tmp")
+        try:
+            tmp.write_text(label + NL, encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+            unusable()
+        else:
+            print("note: the host label file " + str(path) + " was invalid and was replaced",
+                  file=sys.stderr)
     except OSError:
-        print("note: the host label could not be kept in " + str(path.parent)
-              + "; using a fresh one for this run", file=sys.stderr)
+        unusable()
     return label
 
 

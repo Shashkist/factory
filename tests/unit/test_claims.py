@@ -309,6 +309,37 @@ def test_the_host_label_is_created_once_and_reread(
     assert (tmp_path / "host-label").read_text(encoding="utf-8").strip() == first
 
 
+@pytest.mark.parametrize(
+    "content", [b"", b"  \n", b"\xff\xfe\x00bad", b"not-a-label", b"host-zz"]
+)
+def test_an_invalid_host_label_file_is_replaced_once_with_one_note(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    content: bytes,
+) -> None:
+    monkeypatch.setattr(claims, "_config_dir", lambda: tmp_path)
+    (tmp_path / "host-label").write_bytes(content)
+    first = claims.default_host()
+    err = capsys.readouterr().err
+    assert claims.HOST_LABEL.fullmatch(first)
+    assert len(err.splitlines()) == 1 and "invalid" in err and "replaced" in err
+    assert (tmp_path / "host-label").read_text(encoding="utf-8").strip() == first
+    assert [p.name for p in tmp_path.iterdir()] == ["host-label"]
+    assert claims.default_host() == first
+    assert capsys.readouterr().err == ""
+
+
+def test_a_valid_host_label_file_is_not_rewritten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(claims, "_config_dir", lambda: tmp_path)
+    (tmp_path / "host-label").write_bytes(b" host-0a1b2c3d ")
+    assert claims.default_host() == "host-0a1b2c3d"
+    assert (tmp_path / "host-label").read_bytes() == b" host-0a1b2c3d "
+    assert capsys.readouterr().err == ""
+
+
 class Issue:
     """Fake gh with one issue #5 whose comments can be posted and edited."""
 
