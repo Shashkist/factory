@@ -1563,3 +1563,8 @@ in force · factory · 2026-12-04 · revertible
 Decides: #347 round 3
 
 Decided by the manager past the last review round. Rule: every result line of `runner once` (the scheduled path) lands in `runner.log`, whether or not the state folder exists yet. The two refusals before `take_lock` (missing repository folder, no repository) were lost when the state folder did not exist; `say()` now creates the log's folder before it opens the log (`say()` is only called from `once()`). Two unit tests run with no state folder and fail on a1e581e. `install`, `uninstall` and `status` are run by hand, so printing their refusals is enough. Round 1 and round 2 non-blocking notes go to a follow-up issue. A fresh reviewer verifies this fix as round 3.
+
+**Amendment 2 (rebase of the round 3 APPROVE).**
+Decides: #347 round 4
+
+Round 3 approved 34bdc20. The branch was then rebased onto main 757c939 (#351, D117): the code and exam commits are unchanged (range-diff `=`), only the D115 append moved after D117. Round 4 re-approves the rebased head.
