@@ -1690,3 +1690,10 @@ in force · factory · 2026-12-04 · revertible
 **Why.** A wrong baseline or a wrong limit is worse than no number: the retro would act on it. `gh api` rather than `gh repo view` because the #169 exam allows only `issue`, `pr`, `run` and `api` calls.
 **Alternatives.** Narrow the #169 `TOKEN_RX` (weakens the privacy check); keep an empty baseline on git failure (silent wrong facts).
 **Revert.** Revert the #226 commits.
+
+**D122 amendment 1 (review round 1).**
+Decides: #226 round 2
+
+1. Amendment lines are counted in every form the real decisions files use: a line that starts with an optional `>` plus spaces or `- `, then `**D<n> amendment`, `**Amendment` or `**Amended` (word boundary). This replaces the narrower list in decision 1; the count over Learning Factory's own file is 98 lines. The lower-case status line `**amended <date> by the owner` is not counted. `Decides:` inside such a line still counts once.
+2. When the default branch cannot be read, `retro collect` prints one stderr line (`default branch unread, counting main`) and counts `main`; no exam asserts an empty stderr.
+3. The scrubber runs token shapes first and emails second, so `x@y.ghs_<body>` no longer leaks the token body.
