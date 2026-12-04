@@ -2,9 +2,9 @@
 
 CI was ubuntu-only, so the drive and UNC cases of the #210 exam (defined on Windows only) never
 ran there. The decision: a job of `.github/workflows/ci.yml` on `windows-latest` runs
-`tests/acceptance/test_issue_210_export_home_guards.py` and this exam with the same pytest
-invocation style as the `acceptance` job, with a timeout, on pull requests, and without
-`continue-on-error`.
+`tests/acceptance/test_issue_210_export_home_guards.py` with the same pytest invocation style
+as the `acceptance` job, with a timeout, on pull requests, and without `continue-on-error`. This
+exam reads `ci.yml`, so it runs in the ordinary acceptance job; the Windows job need not run it.
 
 The workflow is read with a YAML parser; the cases assert on the job's own fields and on the
 pytest command lines of its steps.
@@ -65,10 +65,6 @@ def test_a_job_runs_on_windows_latest() -> None:
 
 def test_the_windows_job_runs_pytest_on_the_export_home_guards_exam() -> None:
     the_job()
-
-
-def test_the_windows_job_runs_this_exam_too() -> None:
-    assert "tests/acceptance/test_issue_220_export_windows_ci.py" in export_command()
 
 
 def test_the_windows_job_has_a_timeout() -> None:
