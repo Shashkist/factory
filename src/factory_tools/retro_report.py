@@ -244,16 +244,24 @@ def _target(c: dict[str, Any], client: str) -> str:
     return client if c.get("kind") == "code" else c.get("repo") or client
 
 
-def _fold(text: str) -> str:
-    """NFKD-fold, drop combining marks, lowercase and keep only ASCII letters and digits.
+# Latin letters with no Unicode decomposition: NFKD leaves them whole and the ASCII filter
+# would delete them, so a natural spelling of a brand (Bjørn, Straße) lost a letter.
+_LATIN = str.maketrans({
+    "ß": "ss", "ẞ": "ss", "æ": "ae", "Æ": "ae", "œ": "oe", "Œ": "oe",
+    "ø": "o", "Ø": "o", "ł": "l", "Ł": "l", "đ": "d", "Đ": "d",
+    "ð": "d", "Ð": "d", "ħ": "h", "Ħ": "h", "ı": "i", "þ": "th",
+    "Þ": "th",
+})  # fmt: skip
 
-    NFKD (not NFKC) keeps an accented letter as its base letter plus a mark, so an
-    accented or mark-combined spelling of a name folds to the plain name instead of
-    losing a letter.
+
+def _fold(text: str) -> str:
+    """Transliterate, NFKD-fold, lowercase and keep only ASCII letters and digits.
+
+    NFKD (not NFKC) keeps an accented letter as its base letter plus a mark, which the
+    ASCII filter then drops, so an accented spelling of a name folds to the plain name.
     """
-    decomposed = unicodedata.normalize("NFKD", text)
-    plain = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
-    return re.sub(r"[^a-z0-9]", "", plain.lower())
+    decomposed = unicodedata.normalize("NFKD", text.translate(_LATIN))
+    return re.sub(r"[^a-z0-9]", "", decomposed.lower())
 
 
 def _public_text(c: dict[str, Any], client: str) -> tuple[str, str] | str:

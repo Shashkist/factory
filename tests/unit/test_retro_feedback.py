@@ -84,6 +84,26 @@ def test_leak_check_folds_accents_and_combining_marks(field: str, text: str) -> 
     assert isinstance(got, str) and "names the client" in got
 
 
+@pytest.mark.parametrize(
+    "client,text",
+    [
+        ("Strasse/shop", "at Straße"),
+        ("Strasse/shop", "STRAẞE"),
+        ("Caesar/shop", "Cæsar"),
+        ("Phoenix/shop", "Phœnix"),
+        ("Bjorn/bakery", "Bjørn"),
+        ("Lodz/shop", "Łódź"),
+        ("Acme/client-app", "clıent-app"),
+    ],
+)
+def test_leak_check_transliterates_latin_letters_without_decomposition(
+    client: str, text: str
+) -> None:
+    c = cand(public_title="T", public_body=f"seen at {text}", verify_by="x.y <= 0")
+    got = rr._public_text(c, client)
+    assert isinstance(got, str) and "names the client" in got
+
+
 def test_fold_keeps_an_accent_free_unrelated_text_clean() -> None:
     c = cand(public_title="Café guard", public_body="Naïve résumé check", verify_by="x.y <= 0")
     assert rr._public_text(c, CLIENT) == ("Café guard", "Naïve résumé check")
