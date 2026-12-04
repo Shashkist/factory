@@ -272,7 +272,8 @@ def _heavy_reasons(
             return [f"a workflow changed and the {heavy} check did not conclude success{came}"]
         return []
     if any(_check_state(c) == "SKIPPED" for c in legs) and not any(
-        (c.get("name") or c.get("context")) == changes and _check_state(c) == "SUCCESS"
+        changes is not None
+        and (c.get("name") or c.get("context")) == changes and _check_state(c) == "SUCCESS"
         for c in checks
     ):
         if not changes:
@@ -301,9 +302,10 @@ def _with_run_path(c: dict[str, Any], heavy: str, reads: _Reads) -> dict[str, An
 
 
 def _is_not_found(exc: Exception) -> bool:
-    """True when gh's answer (the text after ` failed: `) is a 404, never the command line."""
+    """True when gh's answer (the text after ` failed: `) carries the status 404, never the
+    command line and never free text."""
     answer = str(exc).split(" failed: ", 1)[-1]
-    return "(HTTP 404)" in answer or "not found" in answer.lower()
+    return "(HTTP 404)" in answer or "HTTP 404:" in answer
 
 
 def _base_workflow(gh: claims.Run, base: str, ci: str) -> tuple[set[str], str | None]:
@@ -321,7 +323,10 @@ def _base_workflow(gh: claims.Run, base: str, ci: str) -> tuple[set[str], str | 
             if entry.get("type") != "file" or not path.endswith((".yml", ".yaml")):
                 continue
             q = urllib.parse.quote(path, safe="/")
-            data = json.loads(gh(["api", f"repos/{{owner}}/{{repo}}/contents/{q}?ref={ref}"]))
+            try:
+                data = json.loads(gh(["api", f"repos/{{owner}}/{{repo}}/contents/{q}?ref={ref}"]))
+            except (RuntimeError, OSError) as exc:
+                return set(), f"the workflows of the base branch cannot be read: {_read_error(exc)}"
             text = base64.b64decode(data["content"]).decode("utf-8")
             doc = yaml.safe_load(text)
             name = doc.get("name") if isinstance(doc, dict) else None
@@ -329,7 +334,7 @@ def _base_workflow(gh: claims.Run, base: str, ci: str) -> tuple[set[str], str | 
                 found.add(path)
     except (RuntimeError, OSError) as exc:
         if _is_not_found(exc):
-            return set(),f"the base branch has no workflow named {ci}"
+            return set(), f"the base branch has no workflow named {ci}"
         return set(), f"the workflows of the base branch cannot be read: {_read_error(exc)}"
     except (ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as exc:
         return set(), f"the workflows of the base branch cannot be read: {_read_error(exc)}"
@@ -1120,7 +1125,9 @@ def decide(
 
     names: list[str] = []
     reasons += _count_reasons(pr, run, repo)
-    reasons += _commit_reasons(pr, run, repo, exam_paths, ci_paths, decisions=decisions, seen=names)
+    reasons += _commit_reasons(
+        pr, run, repo, exam_paths, ci_paths, decisions=decisions, seen=names, ci_workflow=ci
+    )
     if heavy:
         reasons += _heavy_reasons(
             checks, names, heavy, changes, ci, lambda: _base_workflow(gh, base, ci),
