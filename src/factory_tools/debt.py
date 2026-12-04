@@ -39,8 +39,11 @@ def _read_closed(repos: list[str], run: claims.Run) -> list[dict[str, Any]]:
     closed: list[dict[str, Any]] = []
     for repo in repos:
         try:
+            # `gh issue list` alone sorts by creation, so an old issue closed today falls out of
+            # the window; closing an issue bumps `updatedAt`, so this order keeps recent closes.
             got = json.loads(run([
                 "issue", "list", "-R", repo, "--state", "closed", "--limit", str(CLOSED_LIMIT),
+                "--search", "sort:updated-desc",
                 "--json", "number,title,labels,closedAt,stateReason",
             ]))
             if not isinstance(got, list) or not all(isinstance(i, dict) for i in got):
@@ -54,13 +57,45 @@ def _read_closed(repos: list[str], run: claims.Run) -> list[dict[str, Any]]:
     return closed
 
 
+def _first_claimed(claim: Any, comments: Any) -> Any:
+    """When the issue was first claimed: a takeover resets `claimed` to its own time, so
+    follow `stolen_from` back through the issue's older claim comments (GitHub order, oldest
+    first) and keep the earliest readable `claimed` of that chain."""
+    if not isinstance(claim, dict):
+        return None
+    if not isinstance(comments, list):
+        raise TypeError("comments")
+    parsed = [
+        claims.parse_claim(str(c.get("body", ""))) if isinstance(c, dict) else None
+        for c in comments
+    ]
+    chain = [(i, p) for i, p in enumerate(parsed) if p is not None]
+    start = max((i for i, p in chain if p.get("session") == claim.get("session")),
+                default=len(parsed))
+    first, best = claim.get("claimed"), _when(claim.get("claimed"))
+    who, seen = claim.get("stolen_from"), set()
+    while who and who not in seen:
+        seen.add(who)
+        older = [(i, p) for i, p in chain
+                 if i < start and p.get("session") == who and _when(p.get("claimed"))]
+        if not older:
+            break
+        start, p = older[-1]
+        then = _when(p.get("claimed"))
+        if then is not None and (best is None or then < best):
+            first, best = p.get("claimed"), then
+        who = p.get("stolen_from")
+    return first
+
+
 def claims_since_debt(
     repos: list[str], claim_rows: list[claims.Row], label: str, run: claims.Run
 ) -> int:
     """K: claims since the last debt claim across `repos`, with one anchor for both sources.
     The anchor is the newest debt event: the newest completed debt closure (`closedAt`) or the
-    newest live debt claim (`claimed`). K counts every non-debt event after it: completed
-    closures by `closedAt` and live claims by `claimed`; with no debt event, all of them.
+    newest live debt claim (when it was first claimed, through takeovers). K counts every
+    non-debt event after it: completed closures by `closedAt` (the closed list read newest
+    update first) and live claims by when they were first claimed; with no debt event, all.
     A time that cannot be parsed is not counted after an anchor, and a live claim on an issue
     the closed list already holds is counted once. Raises RuntimeError when a list cannot be
     read or is malformed (the caller then runs without the budget)."""
@@ -76,11 +111,11 @@ def claims_since_debt(
             continue
         try:
             view = json.loads(run([
-                "issue", "view", str(row["number"]), "-R", row["repo"], "--json", "title,labels",
+                "issue", "view", str(row["number"]), "-R", row["repo"],
+                "--json", "title,labels,comments",
             ]))
             flagged = is_debt(str(view.get("title", "")), _names(view), label)
-            claim = row.get("claim")
-            taken = _when(claim.get("claimed")) if isinstance(claim, dict) else None
+            taken = _when(_first_claimed(row.get("claim"), view.get("comments") or []))
         except (RuntimeError, ValueError, TypeError, AttributeError) as exc:
             raise RuntimeError(f"cannot read claimed {row['repo']}#{row['number']}") from exc
         if taken is None and not flagged:

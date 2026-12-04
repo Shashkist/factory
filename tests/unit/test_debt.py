@@ -3,7 +3,7 @@ from typing import Any
 
 import pytest
 
-from factory_tools import debt, profile
+from factory_tools import claims, debt, profile
 
 
 @pytest.mark.parametrize(
@@ -158,3 +158,76 @@ def test_parse_debt() -> None:
     assert got is None and "mapping" in problems[0].message
     got, problems = profile.parse_debt({"max_age_days": True})
     assert got is None and problems[0].path == "debt.max_age_days"
+
+
+def test_the_closed_list_is_read_newest_update_first() -> None:
+    seen: list[list[str]] = []
+
+    def run(args: list[str]) -> str:
+        seen.append(args)
+        return "[]"
+
+    debt.claims_since_debt(["o/r"], [], "type:debt", run)
+    (call,) = seen
+    assert call[call.index("--search") + 1] == "sort:updated-desc"
+
+
+def _comment(session: str, claimed: str, stolen_from: str | None = None) -> dict[str, Any]:
+    data: dict[str, Any] = {"session": session, "claimed": claimed}
+    if stolen_from:
+        data["stolen_from"] = stolen_from
+    return {"body": claims.MARKER + "\n" + json.dumps(data) + "\n" + claims.END}
+
+
+FIRST = "2026-11-20T09:00:00Z"
+TAKEN_OVER = "2026-12-04T12:59:14Z"
+
+
+def _taken_over(number: int) -> dict[str, Any]:
+    return {"repo": "o/r", "number": number,
+            "claim": {"session": "lf-b", "claimed": TAKEN_OVER, "stolen_from": "lf-a"}}
+
+
+def test_a_takeover_does_not_make_an_old_claim_new() -> None:
+    closed = [_closed("COMPLETED", "2026-12-03T10:00:00Z", labels=("type:debt",))]
+    comments = [_comment("lf-a", FIRST), _comment("lf-b", TAKEN_OVER, "lf-a")]
+    view = {**PLAIN, "comments": comments}
+    run = _runner(closed, {str(n): view for n in range(1, 5)})
+    rows = [_taken_over(n) for n in range(1, 5)]
+    assert debt.claims_since_debt(["o/r"], rows, "type:debt", run) == 0
+
+
+def test_a_taken_over_debt_claim_keeps_its_first_time_as_the_anchor() -> None:
+    closed = [_closed("COMPLETED", "2026-12-01T00:00:00Z"),
+              _closed("COMPLETED", "2026-12-02T00:00:00Z")]
+    comments = [_comment("lf-a", FIRST), _comment("lf-b", TAKEN_OVER, "lf-a")]
+    run = _runner(closed, {"7": {**DEBT, "comments": comments}})
+    assert debt.claims_since_debt(["o/r"], [_taken_over(7)], "type:debt", run) == 2
+
+
+def test_a_chain_of_takeovers_goes_back_to_the_first_claim() -> None:
+    closed = [_closed("COMPLETED", "2026-12-01T00:00:00Z", labels=("type:debt",))]
+    comments = [
+        _comment("lf-a", FIRST),
+        _comment("lf-x", "2026-11-25T00:00:00Z", "lf-a"),
+        _comment("lf-b", TAKEN_OVER, "lf-x"),
+    ]
+    row = {"repo": "o/r", "number": 3,
+           "claim": {"session": "lf-b", "claimed": TAKEN_OVER, "stolen_from": "lf-x"}}
+    run = _runner(closed, {"3": {**PLAIN, "comments": comments}})
+    assert debt.claims_since_debt(["o/r"], [row], "type:debt", run) == 0
+
+
+def test_a_stolen_from_loop_ends() -> None:
+    comments = [
+        _comment("lf-a", "2026-11-25T00:00:00Z", "lf-b"),
+        _comment("lf-b", TAKEN_OVER, "lf-a"),
+    ]
+    claim = {"session": "lf-b", "claimed": TAKEN_OVER, "stolen_from": "lf-a"}
+    assert debt._first_claimed(claim, comments) == "2026-11-25T00:00:00Z"
+
+
+def test_a_claim_without_stolen_from_keeps_its_own_time() -> None:
+    comments = [_comment("lf-a", FIRST), _comment("lf-b", TAKEN_OVER)]
+    claim = {"session": "lf-b", "claimed": TAKEN_OVER}
+    assert debt._first_claimed(claim, comments) == TAKEN_OVER
