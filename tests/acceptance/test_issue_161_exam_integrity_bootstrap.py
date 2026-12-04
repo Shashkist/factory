@@ -245,7 +245,7 @@ BASE_NO_PROFILE = {"README.md": "widget\n", "src/widget.py": "VALUE = 1\n"}
 BASE_PROFILE = {**BASE_NO_PROFILE, PROFILE: "methodology: '0.2'\n"}
 STARTER = {"tests/acceptance/test_factory_ready.py": "def test_ready():\n    assert True\n"}
 WORKFLOWS = {
-    ".github/workflows/factory.yml": "name: Factory\non: pull_request\njobs: {}\n",
+    ".github/workflows/ci.yml": "name: CI\non: pull_request\njobs: {}\n",
     ".github/workflows/factory-incident.yml": "name: Incident\non: push\njobs: {}\n",
 }
 SETUP_INPUTS = {"exam_paths": "tests/acceptance/**", "ci_paths": ".github/workflows/**"}
@@ -389,7 +389,7 @@ def setup_pr(request: pytest.FixtureRequest, tmp_path: Path) -> tuple[World, Pat
 
 
 def generated_inputs(w: World) -> dict[str, str]:
-    text = world_git(w.remote, "show", f"{SETUP_HEAD}:.github/workflows/factory.yml")
+    text = world_git(w.remote, "show", f"{SETUP_HEAD}:.github/workflows/ci.yml")
     job = yaml.safe_load(text)["jobs"]["exam-integrity"]["with"]
     return {"exam_paths": job["exam-paths"], "ci_paths": job["ci-paths"]}
 
