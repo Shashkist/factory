@@ -1439,3 +1439,12 @@ in force · factory · 2026-12-04 · revertible
 **Why.** The judge is what CI enforces; an export that grants an edit the judge refuses only produces red PRs.
 **Alternatives.** Exempt nested `tests/unit/` configuration in the judge (weakens the exam boundary for every repository without a profile); leave it and document it (keeps the red-PR trap).
 **Revert.** Revert the #204 code commit and this entry; the exam commits can stay (items 3 and 4 hold either way) except `test_issue_204_export_nested_unit_config.py`.
+
+## D112 · #218: `retro due` stays read-only for a README without a date
+in force · factory · 2026-12-04 · revertible
+
+**Context.** #218 item 2 offers two fixes for a retros `README.md` that holds no date: write the date into it, or carry the exit 4 reason into the orient progress detail. Numbered D112 because D109 (#191) and D110 (#178) are in review.
+**Decision.** `retro due` stays read-only (docs/tools.md): on a dateless README it exits 4 with a reason naming `README.md` and the missing date and writes nothing; the orient retro rule of the skill (and its OpenCode copy) puts that exit 4 reason into the orient progress detail, so a stopped retro clock is visible on the live page. Item 1: the retros `README.md` is committed and pushed with the pass's state update. Items 3 and 4 as the issue says (resolve the profile path first; a non-list `gh` reply is no verdict). Pinned by `tests/acceptance/test_issue_218_retro_due_followups.py`.
+**Why.** A check that writes files surprises a caller and breaks dry runs; the reason on the live page is enough for the manager to repair the README in the same pass.
+**Alternatives.** `retro due` writes today's date into a dateless README (silently restarts the clock, a write in a read command).
+**Revert.** Revert the #218 code commit and this entry; the exam's item 2 skill cases go with it.
