@@ -127,7 +127,7 @@ def test_two_same_title_candidates_open_one_issue(
     assert "--limit" in listing and "1000" in listing
 
 
-def test_cross_repository_action_line_is_under_actions_and_not_reread(
+def test_cross_repository_action_line_is_under_actions_and_read_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _, text, _ = _run_actions(tmp_path, monkeypatch, [_cand("X", repo="Shashkist/factory")])
@@ -135,7 +135,8 @@ def test_cross_repository_action_line_is_under_actions_and_not_reread(
     folder = tmp_path / "retros"
     folder.mkdir()
     (folder / "2026-11-01.md").write_text("status: complete\n" + text, encoding="utf-8")
-    assert rc._previous(folder, date(2026, 12, 1), {})[1] == []
+    got = rc._previous(folder, date(2026, 12, 1), {}, lambda r, n: "open", "o/r")[1]
+    assert [(a["repo"], a["state"]) for a in got] == [("Shashkist/factory", "open")]
 
 
 def test_own_repository_in_another_case_is_written_as_a_bare_number(
@@ -205,3 +206,16 @@ def test_a_foreign_repository_is_refused(
     cands = [_cand("Evil", repo="other/thing"), _cand("Fine")]
     _, _, calls = _run_actions(tmp_path, monkeypatch, cands)
     assert len(_creates(calls)) == 1 and "other/thing" in capsys.readouterr().err
+
+
+def test_item_one_decides_own_repository_from_the_report_repo() -> None:
+    from factory_tools import retro_report as rr
+
+    v = {"metric": "m", "op": ">", "value": 1}
+    acts = [
+        {"repo": "O/R", "issue": 3, "verify_by": v},
+        {"repo": "x/y", "issue": 4, "verify_by": v},
+    ]
+    facts = {"repo": "other/one", "previous_retro": {"actions": acts}}
+    lines = rr._previous_lines(facts, "o/r")
+    assert lines[0].startswith("- #3 ") and lines[1].startswith("- x/y#4 ")

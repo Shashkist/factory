@@ -152,3 +152,76 @@ def test_render_is_stable_and_scrubbed() -> None:
     assert text == rc.render(facts)[0] and text.endswith("}\n")
     assert json.loads(text)["x"]["name"] == "[redacted]"
     assert "| n | 2 |" in md and "| x.v | 1.5 |" in md
+
+
+def test_previous_resolves_a_cross_repository_action_in_its_own_repository(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "retros"
+    folder.mkdir()
+    (folder / "2026-11-20.md").write_text(
+        "status: complete\n\n## Actions\n"
+        "- Acme/App#12 (p1) Verify by: ci.runs >= 0\n"
+        "- #12 (p2) Verify by: ci.runs >= 0\n"
+        "- me/repo#13 (p2) Verify by: ci.runs >= 0\n"
+        "- owner#5 (p2) Verify by: ci.runs >= 0\n"
+        "- a/b/c#6 (p2) Verify by: ci.runs >= 0\n",
+        encoding="utf-8",
+    )
+    seen: list[tuple[str, int]] = []
+
+    def read(r: str, n: int) -> str:
+        seen.append((r, n))
+        return "closed"
+
+    _, acts = rc._previous(folder, date(2026, 12, 1), {12: "open"}, read, "Me/Repo")
+    assert [(a["repo"], a["issue"], a["state"]) for a in acts] == [
+        ("Acme/App", 12, "closed"),
+        ("Me/Repo", 12, "open"),
+        ("Me/Repo", 13, "closed"),
+    ]
+    assert {r for r, _ in seen} == {"Acme/App", "Me/Repo"}
+
+
+def _prev(tmp_path: Path, body: str) -> tuple[list[dict[str, Any]], list[tuple[str, int]]]:
+    folder = tmp_path / "retros"
+    folder.mkdir()
+    (folder / "2026-11-20.md").write_text("status: complete\n\n" + body, encoding="utf-8")
+    seen: list[tuple[str, int]] = []
+
+    def read(r: str, n: int) -> str:
+        seen.append((r, n))
+        return "open"
+
+    return rc._previous(folder, date(2026, 12, 1), {}, read, "me/repo")[1], seen
+
+
+V = " (p1) Verify by: ci.runs >= 0\n"
+
+
+def test_previous_reads_no_reference_that_is_not_a_clean_repository(tmp_path: Path) -> None:
+    refs = ("--help/x#6", "../..#5", "x@Acme/client-app#12", "a:b/c#5", "Acme/app#7")
+    acts, seen = _prev(tmp_path, "## Actions\n" + "".join(f"- {r}{V}" for r in refs))
+    assert [(a["repo"], a["issue"]) for a in acts] == [("Acme/app", 7)]
+    assert seen == [("Acme/app", 7)]
+
+
+def test_previous_reads_another_repository_only_under_actions(tmp_path: Path) -> None:
+    body = (
+        f"## 1. Previous\n- Acme/app#3{V}\n## Actions\n- Acme/app#4{V}\n"
+        f"## Watched\n- Acme/app#5{V}"
+    )
+    acts, _ = _prev(tmp_path, body)
+    assert [a["issue"] for a in acts] == [4]
+
+
+def test_previous_keeps_a_bare_number_outside_actions(tmp_path: Path) -> None:
+    acts, _ = _prev(tmp_path, f"## 1. Previous\n- #3{V}")
+    assert [(a["repo"], a["issue"]) for a in acts] == [("me/repo", 3)]
+
+
+def test_previous_merges_duplicate_actions(tmp_path: Path) -> None:
+    body = f"## Actions\n- Acme/app#4{V}- acme/APP#4{V}- #8{V}- me/repo#8{V}- ME/Repo#8{V}"
+    acts, seen = _prev(tmp_path, body)
+    assert [(a["repo"], a["issue"]) for a in acts] == [("Acme/app", 4), ("me/repo", 8)]
+    assert len(seen) == 2

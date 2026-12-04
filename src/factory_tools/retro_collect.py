@@ -43,6 +43,13 @@ _OPS: dict[str, Callable[[float, float], bool]] = {
 _ACTION = re.compile(r"Verify by:\s*(\S+)\s*(<=|>=|==|!=|<|>)\s*(-?\d+(?:\.\d+)?)")
 
 
+# ``owner/name#n`` at the start of a token: a malformed owner or name (``owner#5``, ``a/b/c#5``,
+# ``--help/x#6``, ``x@o/n#5``, ``a:b/c#5``) is no repository
+_REF = re.compile(r"(?<![^\s(\[])([A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*)#(\d+)")
+_BARE = re.compile(r"(?<![\w/.-])#(\d+)")
+_HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*$")
+
+
 def scrub(text: str) -> str:
     """Replace token and email spans, found on the original text, once per merged span.
 
@@ -499,27 +506,42 @@ def _previous(
     folder: Path,
     since: date,
     states: dict[int, str],
-    read_state: Callable[[int], str] = lambda n: "unknown",
+    read_state: Callable[[str, int], str] = lambda r, n: "unknown",
+    repo: str = "",
 ) -> tuple[str | None, list[dict[str, Any]]]:
     done = [r for r in retro._reports(folder) if retro._status(r[2]) == "complete"]
     done = [r for r in done if r[0] <= since]
     if not done:
         return None, []
-    actions = []
+    actions: dict[tuple[str, int], dict[str, Any]] = {}
+    under_actions = False
     for line in _read(done[-1][2]).splitlines():
-        ref, verify = re.search(r"(?<![\w/.-])#(\d+)", line), _ACTION.search(line)
-        if ref and verify:
-            n, text = int(ref.group(1)), verify.group(3)
-            actions.append({
-                "issue": n,
-                "state": states[n] if n in states else read_state(n),
-                "verify_by": {
-                    "metric": verify.group(1),
-                    "op": verify.group(2),
-                    "value": float(text) if "." in text else int(text),
-                },
-            })  # fmt: skip
-    return done[-1][2].name, sorted(actions, key=lambda a: a["issue"])
+        head = _HEADING.match(line)
+        if head:
+            under_actions = head.group(1).lower() == "actions"
+        verify = _ACTION.search(line)
+        cross = _REF.search(line) if under_actions else None
+        bare = None if cross else _BARE.search(line)
+        if not (verify and (cross or bare)):
+            continue
+        name, n = (cross.group(1), int(cross.group(2))) if cross else ("", int(bare.group(1)))  # type: ignore[union-attr]
+        other = name if name and name.lower() != repo.lower() else None
+        key = ((other or repo).lower(), n)
+        if key in actions:
+            continue
+        text = verify.group(3)
+        actions[key] = {
+            "issue": n,
+            "repo": other or repo,
+            "state": read_state(other, n) if other
+            else states[n] if n in states else read_state(repo, n),
+            "verify_by": {
+                "metric": verify.group(1),
+                "op": verify.group(2),
+                "value": float(text) if "." in text else int(text),
+            },
+        }  # fmt: skip
+    return done[-1][2].name, sorted(actions.values(), key=lambda a: (a["issue"], a["repo"].lower()))
 
 
 def _lookup(facts: dict[str, Any], path: str) -> float | None:
@@ -574,7 +596,7 @@ def collect(
     }
     folder = root / Path(owned.decisions).parent / "retros"
     states = {i["number"]: str(i.get("state", "")).lower() for i in listed}
-    report, actions = _previous(folder, since, states, lambda n: _state(repo, n))
+    report, actions = _previous(folder, since, states, lambda r, n: _state(r, n), repo)
     for a in actions:
         v = a["verify_by"]
         v["current"] = _lookup(facts, v["metric"])
