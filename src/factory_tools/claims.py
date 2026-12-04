@@ -307,7 +307,7 @@ def render(claim: Claim) -> str:
 
 def retraction(
     session: str, reason: str, runner: Any = None, stolen_from: Any = None,
-    reserved_branch: str | None = None,
+    reserved_branch: str | None = None, branch: str | None = None,
 ) -> str:
     """A claim withdrawn. Same marker, so the next reader finds one comment.
 
@@ -318,6 +318,8 @@ def retraction(
         data["runner"] = runner
     if stolen_from:
         data["stolen_from"] = stolen_from
+    if branch:
+        data["branch"] = branch
     if reserved_branch:
         data["reserved_branch"] = reserved_branch
     payload = json.dumps(data)
@@ -717,7 +719,8 @@ def cmd_release(args: Any, run: Run = _run) -> int:
     write_comment(
         args.number,
         retraction(
-            args.session, args.reason or "", existing.get("runner"), existing.get("stolen_from")
+            args.session, args.reason or "", existing.get("runner"), existing.get("stolen_from"),
+            branch=existing.get("branch") or None,
         ),
         comment_id,
         run,
@@ -951,7 +954,26 @@ def cmd_unpark(args: Any, run: Run = _run) -> int:
             file=sys.stderr,
         )
         return 1
-    mine = [(c, cid) for c, cid in read if "released" not in c]
+    shown = [(c, cid) for c, cid in read if not _hidden(c, cid, read)]
+    mine = [(c, cid) for c, cid in shown if "released" not in c]
+    if not mine and shown:
+        # The newest claim was released in the ordinary way (a take-over parked by its holder):
+        # its branch is the one to continue.
+        c, cid = max(shown, key=lambda x: _id(x[1]))
+        if c.get("branch") and not c.get("reserved_branch"):
+            mine = [(c, cid)]
+    for c, cid in read:
+        if "released" not in c and _hidden(c, cid, read) and cid is not None:
+            # A claim a later one replaced: released too, but never named or reserved.
+            write_comment(
+                args.number,
+                retraction(
+                    args.session, "un-parked; replaced by a later claim",
+                    c.get("runner"), c.get("stolen_from"),
+                ),
+                cid,
+                run,
+            )
     for c, cid in mine:
         branch = c.get("branch")
         write_comment(
