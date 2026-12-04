@@ -275,7 +275,9 @@ def _heavy_reasons(
         (c.get("name") or c.get("context")) == changes and _check_state(c) == "SUCCESS"
         for c in checks
     ):
-        return [f"{heavy} was skipped and {changes or 'no path-filter check'} did not succeed"]
+        if not changes:
+            return [f"{heavy} was skipped and the profile names no path-filter check"]
+        return [f"{heavy} was skipped and {changes} did not succeed"]
     return []
 
 
@@ -296,6 +298,12 @@ def _with_run_path(c: dict[str, Any], heavy: str, reads: _Reads) -> dict[str, An
         return c
     run = _leg_run(c, reads)
     return {**c, "_runpath": str(run.get("path")) if run else "?"}
+
+
+def _is_not_found(exc: Exception) -> bool:
+    """True when gh's answer (the text after ` failed: `) is a 404, never the command line."""
+    answer = str(exc).split(" failed: ", 1)[-1]
+    return "(HTTP 404)" in answer or "not found" in answer.lower()
 
 
 def _base_workflow(gh: claims.Run, base: str, ci: str) -> tuple[set[str], str | None]:
@@ -320,8 +328,8 @@ def _base_workflow(gh: claims.Run, base: str, ci: str) -> tuple[set[str], str | 
             if (name if isinstance(name, str) else path) == ci:
                 found.add(path)
     except (RuntimeError, OSError) as exc:
-        if "404" in str(exc) or "not found" in str(exc).lower():
-            return set(), f"the base branch has no workflow named {ci}"
+        if _is_not_found(exc):
+            return set(),f"the base branch has no workflow named {ci}"
         return set(), f"the workflows of the base branch cannot be read: {_read_error(exc)}"
     except (ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as exc:
         return set(), f"the workflows of the base branch cannot be read: {_read_error(exc)}"
@@ -358,7 +366,7 @@ def _remote_profile(gh: claims.Run, base: str) -> Any:
     try:
         text = gh(["api", f"repos/{{owner}}/{{repo}}/contents/{PROFILE}?ref={ref}"])
     except (RuntimeError, OSError) as exc:
-        if "404" in str(exc) or "not found" in str(exc).lower():
+        if _is_not_found(exc):
             return None
         return f"the profile at the base branch cannot be read: {exc}"
     try:

@@ -197,3 +197,18 @@ def test_author_controlled_names_are_cleaned_in_a_hold_line():
     name = "x" + chr(27) + "[31m" + chr(10) + "y" * 200
     reasons = merge_gate._heavy_reasons([run_of("docker", "SUCCESS", name)], WF, "docker", None)
     assert chr(27) not in reasons[0] and chr(10) not in reasons[0] and len(reasons[0]) < 200
+
+
+def test_a_404_counts_only_after_the_failed_marker():
+    nf = merge_gate._is_not_found
+    assert nf(RuntimeError("gh api repos/acme/web404/contents/x failed: gh: Not Found (HTTP 404)"))
+    assert nf(RuntimeError("gh api x failed: HTTP 404: Not Found"))
+    assert not nf(RuntimeError("gh api repos/acme/web404/contents/x failed: HTTP 500"))
+    assert not nf(RuntimeError("gh api x?ref=hotfix/404-page failed: boom"))
+    assert not nf(RuntimeError("gh api x?ref=a%404 failed: boom"))
+    assert nf(RuntimeError("gh: Not Found (HTTP 404)"))
+
+
+def test_the_hold_line_without_a_changes_check_names_the_missing_key():
+    reasons = merge_gate._heavy_reasons([chk("docker", "SKIPPED")], ["a.py"], "docker", None)
+    assert reasons == ["docker was skipped and the profile names no path-filter check"]
