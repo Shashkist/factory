@@ -19,6 +19,20 @@ Contract pinned here (the issue leaves the wording of the HOLD line open)
   * No workflow file of `ship.ci` on the base branch: nothing counts, the PR holds (line names the
     heavy check).
 
+Corrections (D120 amendment 1, review round 1 of PR #357)
+----------------------------------------------------------
+  * Binding: a leg that carries a `detailsUrl` counts only when it binds as D29's
+    `_binding_reason` does: `detailsUrl` -> the Actions run -> the run's `path` equals the file
+    of the base branch's `ship.ci` workflow (the file found by `name:`) and the run's `head_sha`
+    equals the PR head. An unreadable run holds (fail closed). A second workflow file that is
+    also named like `ship.ci` does not count.
+  * The every-check rule is unchanged: a same-named check of another workflow (or with an empty
+    `workflowName`) that FAILS or is PENDING still holds the PR; it only never satisfies the
+    heavy rule.
+  * A commit status (`StatusContext`) never counts as a heavy leg. A missing `workflowName`
+    counts as before only for a `CheckRun` that also has no `detailsUrl` (the #190 exam's
+    fixtures; follow-up #358).
+
 The older #190 exam keeps its meaning; its checks carry no `workflowName` and stay as they are.
 Observable behaviour only: the real command against the fake gh of merge_gate_world.
 """
@@ -26,7 +40,17 @@ Observable behaviour only: the real command against the fake gh of merge_gate_wo
 import json
 
 import pytest
-from merge_gate_world import CODE_FILE, EXAM_FILE, Gate, check, holds
+from merge_gate_world import (
+    CODE_FILE,
+    EXAM_FILE,
+    HERE,
+    Gate,
+    check,
+    holds,
+    job_url,
+    real_run,
+    status_context,
+)
 
 CI_YML = ".github/workflows/ci.yml"
 PROBE_YML = ".github/workflows/probe.yml"
@@ -53,9 +77,17 @@ class World(Gate):
 
     base_workflows: dict[str, str] = {"ci.yml": "CI"}
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Workflow runs served by `gh api repos/<o>/<r>/actions/runs/<id>` (id -> run object),
+        # on top of the runs the world already serves for the exam gate checks.
+        self.run_data: dict[str, dict] = {}
+
     def write(self):
         super().write()
         state = self.state()
+        for runs in state["runs"].values():
+            runs.update(self.run_data)
         ref = self.pr["baseRefName"]
         listing = [
             {"type": "file", "name": f, "path": WORKFLOWS + "/" + f}
@@ -166,10 +198,44 @@ def test_every_real_matrix_leg_still_needs_success_beside_a_fake_success(make):
     assert code == 1 and hold_lines(lines, "docker"), lines
 
 
-def test_real_matrix_legs_all_success_merge_beside_a_fake_one(make):
+def test_real_matrix_legs_all_success_beside_a_failing_fake_one_hold(make):
+    # corrected (D120 amendment 1): the gate's every-check-passes rule still sees the foreign
+    # failure; a filter for the heavy rule must not remove evidence from another rule
     gh = make(rollup_extra=[leg("docker (heavy)", "CI"), leg("docker (light)", "CI"),
                             leg("docker", FAKE_WF, "FAILURE")])
-    assert gh.run() == (0, ["MERGE"])
+    code, lines = gh.run()
+    assert code == 1 and "MERGE" not in lines, lines
+    assert hold_lines(lines, "docker"), lines
+
+
+def test_a_pending_same_named_check_of_another_workflow_holds(make):
+    # catches: dropping foreign legs before the every-check rule (a pending check is no pass)
+    gh = make(rollup_extra=[leg("docker", "CI"), leg("docker", FAKE_WF, "", "IN_PROGRESS")])
+    code, lines = gh.run()
+    assert code == 1 and "MERGE" not in lines, lines
+    assert hold_lines(lines, "docker"), lines
+
+
+def test_a_failing_same_named_check_of_another_workflow_holds_beside_a_real_success(make):
+    gh = make(rollup_extra=[leg("docker", "CI"), leg("docker", "Release", "FAILURE")])
+    code, lines = gh.run()
+    assert code == 1 and "MERGE" not in lines, lines
+    assert hold_lines(lines, "docker"), lines
+
+
+def test_a_failing_same_named_check_with_an_empty_workflow_name_holds(make):
+    # catches: dropping checks with an empty workflowName before the every-check rule
+    gh = make(rollup_extra=[leg("docker", "CI"), leg("docker", "", "FAILURE")])
+    code, lines = gh.run()
+    assert code == 1 and "MERGE" not in lines, lines
+    assert hold_lines(lines, "docker"), lines
+
+
+def test_a_success_with_an_empty_workflow_name_never_satisfies_the_rule(make):
+    gh = make(rollup_extra=[leg("docker", "")])
+    code, lines = gh.run()
+    assert code == 1 and "MERGE" not in lines, lines
+    assert hold_lines(lines, "docker"), lines
 
 
 @pytest.mark.parametrize("workflow", ["CI 2", "CI (fork)", "Not CI", "CI2"])
@@ -251,5 +317,177 @@ def test_without_the_heavy_check_key_a_same_named_check_of_any_workflow_is_irrel
 def test_a_pr_without_a_workflow_change_and_a_real_check_merges(make):
     gh = make(rollup_extra=[leg("docker", "CI")])
     gh.files[gh.pr["headRefOid"]] = [CODE_FILE]
+    assert gh.run() == (0, ["MERGE"])
+
+
+# ---- binding (finding 1): detailsUrl -> run -> base ship.ci file path and the PR head --------
+
+EVIL_YML = ".github/workflows/evil.yml"
+LATER = "2026-12-04T10:05:00Z"
+EARLIER = "2026-12-04T10:00:00Z"
+
+
+def bound(gh, name, run_id, conclusion="SUCCESS", workflow="CI", path=CI_YML, head=None,
+          started=None, status="COMPLETED", readable=True):
+    """A leg with a detailsUrl into run `run_id`; the run (path, head sha) is served unless
+    `readable` is False (the run endpoint then answers 404)."""
+    c = {**leg(name, workflow, conclusion, status),
+         "detailsUrl": job_url(HERE, run_id, str(int(run_id) + 1))}
+    if started:
+        c["startedAt"] = started
+    if readable:
+        gh.run_data[run_id] = real_run(head=head or gh.pr["headRefOid"], path=path)
+    return c
+
+
+def test_a_real_leg_bound_to_the_base_ci_file_and_the_head_merges(make):
+    gh = make()
+    gh.pr["statusCheckRollup"].append(bound(gh, "docker", "900"))
+    assert gh.run() == (0, ["MERGE"])
+
+
+def test_matrix_legs_all_bound_to_the_base_ci_file_merge(make):
+    gh = make()
+    gh.pr["statusCheckRollup"] += [bound(gh, "docker (heavy)", "900"),
+                                   bound(gh, "docker (light)", "910")]
+    assert gh.run() == (0, ["MERGE"])
+
+
+def test_a_success_leg_of_another_workflow_file_named_ci_after_a_real_failure_holds(make):
+    # catches: identifying the workflow by the `name:` the PR author writes (round 1 finding 1):
+    # evil.yml is also `name: CI`; its newer docker SUCCESS must not replace the real FAILURE
+    gh = make()
+    gh.pr["statusCheckRollup"] += [
+        bound(gh, "docker", "900", "FAILURE", started=EARLIER),
+        bound(gh, "docker", "910", "SUCCESS", path=EVIL_YML, started=LATER),
+    ]
+    gh.files[gh.pr["headRefOid"]].append(EVIL_YML)
+    code, lines = gh.run()
+    assert code == 1 and "MERGE" not in lines, lines
+    assert hold_lines(lines, "docker"), lines
+
+
+def test_a_success_leg_of_another_workflow_file_named_ci_after_a_real_skip_holds(make):
+    gh = make()
+    gh.pr["statusCheckRollup"] += [
+        bound(gh, "docker", "900", "SKIPPED", started=EARLIER),
+        bound(gh, "docker", "910", "SUCCESS", path=EVIL_YML, started=LATER),
+    ]
+    gh.files[gh.pr["headRefOid"]].append(EVIL_YML)
+    code, lines = gh.run()
+    assert code == 1 and "MERGE" not in lines, lines
+    assert hold_lines(lines, "docker"), lines
+
+
+def test_a_success_leg_of_another_workflow_file_named_ci_alone_holds(make):
+    gh = make()
+    gh.pr["statusCheckRollup"].append(bound(gh, "docker", "910", path=EVIL_YML))
+    gh.files[gh.pr["headRefOid"]].append(EVIL_YML)
+    code, lines = gh.run()
+    assert code == 1 and "MERGE" not in lines, lines
+    assert hold_lines(lines, "docker"), lines
+
+
+def test_an_evil_matrix_leg_does_not_make_up_for_a_failed_real_leg(make):
+    gh = make()
+    gh.pr["statusCheckRollup"] += [
+        bound(gh, "docker (heavy)", "900"),
+        bound(gh, "docker (light)", "910", "FAILURE", started=EARLIER),
+        bound(gh, "docker (light)", "920", path=EVIL_YML, started=LATER),
+    ]
+    code, lines = gh.run()
+    assert code == 1 and "MERGE" not in lines, lines
+    assert hold_lines(lines, "docker"), lines
+
+
+def test_a_bound_leg_whose_run_is_of_another_commit_holds(make):
+    # catches: not comparing the run's head_sha with the PR head (a stale run of the right file)
+    gh = make()
+    gh.pr["statusCheckRollup"].append(bound(gh, "docker", "900", head="9" * 40))
+    code, lines = gh.run()
+    assert code == 1 and "MERGE" not in lines, lines
+    assert hold_lines(lines, "docker"), lines
+
+
+def test_a_bound_leg_whose_run_cannot_be_read_holds(make):
+    # fail closed: the run endpoint answers 404
+    gh = make()
+    gh.pr["statusCheckRollup"].append(bound(gh, "docker", "900", readable=False))
+    code, lines = gh.run()
+    assert code == 1 and "MERGE" not in lines, lines
+    assert hold_lines(lines, "docker"), lines
+
+
+def test_the_run_is_read_to_bind_a_leg(make):
+    # catches: believing the `workflowName` of the rollup without reading the run
+    gh = make()
+    gh.pr["statusCheckRollup"].append(bound(gh, "docker", "900"))
+    assert gh.run() == (0, ["MERGE"])
+    asked = [a for call in gh.calls() for a in call if "/actions/runs/900" in a]
+    assert asked, gh.calls()
+
+
+def test_the_run_path_is_the_base_file_found_by_name_not_ci_yml(make):
+    # catches: a hard-coded `.github/workflows/ci.yml` (here ship.ci is Build, in build.yml)
+    gh = make(profile=KEYS + "ship:\n  ci: Build\n", base_workflows=BUILD)
+    gh.pr["statusCheckRollup"].append(
+        bound(gh, "docker", "900", workflow="Build", path=".github/workflows/build.yml"))
+    assert gh.run() == (0, ["MERGE"])
+
+
+def test_with_another_ship_ci_a_run_of_ci_yml_does_not_bind(make):
+    gh = make(profile=KEYS + "ship:\n  ci: Build\n", base_workflows=BUILD)
+    gh.pr["statusCheckRollup"].append(bound(gh, "docker", "900", workflow="Build", path=CI_YML))
+    code, lines = gh.run()
+    assert code == 1 and "MERGE" not in lines, lines
+    assert hold_lines(lines, "docker"), lines
+
+
+def test_a_run_of_a_workflow_file_missing_on_the_base_branch_does_not_bind(make):
+    # the PR adds `.github/workflows/ci.yml` itself: the base has no such file
+    gh = make(base_workflows={})
+    gh.pr["statusCheckRollup"].append(bound(gh, "docker", "900"))
+    code, lines = gh.run()
+    assert code == 1 and "MERGE" not in lines, lines
+    assert hold_lines(lines, "docker"), lines
+
+
+def test_a_leg_without_a_workflow_name_but_with_a_foreign_run_does_not_count(make):
+    # the missing-key fallback is only for a check run that has no detailsUrl either
+    gh = make()
+    c = bound(gh, "docker", "900", path=EVIL_YML)
+    del c["workflowName"]
+    gh.pr["statusCheckRollup"].append(c)
+    code, lines = gh.run()
+    assert code == 1 and "MERGE" not in lines, lines
+    assert hold_lines(lines, "docker"), lines
+
+
+# ---- commit statuses (finding 3) and the missing-key fallback ----------------------------
+
+
+def test_a_commit_status_named_like_the_heavy_check_never_counts(make):
+    # catches: treating a StatusContext (it never has `workflowName`) as a leg of ship.ci
+    gh = make(rollup_extra=[status_context("docker", "SUCCESS")])
+    code, lines = gh.run()
+    assert code == 1 and "MERGE" not in lines, lines
+    assert hold_lines(lines, "docker"), lines
+
+
+def test_a_commit_status_does_not_stand_in_for_a_failed_real_leg(make):
+    gh = make(rollup_extra=[leg("docker", "CI", "FAILURE"), status_context("docker", "SUCCESS")])
+    code, lines = gh.run()
+    assert code == 1 and "MERGE" not in lines, lines
+    assert hold_lines(lines, "docker"), lines
+
+
+def test_a_commit_status_does_not_stop_a_real_leg_from_counting(make):
+    gh = make(rollup_extra=[leg("docker", "CI"), status_context("docker", "SUCCESS")])
+    assert gh.run() == (0, ["MERGE"])
+
+
+def test_a_check_run_with_no_workflow_name_and_no_details_url_counts_as_before(make):
+    # kept for the #190 exam's fixtures (follow-up #358)
+    gh = make(rollup_extra=[check("docker")])
     assert gh.run() == (0, ["MERGE"])
 
