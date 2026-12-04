@@ -517,7 +517,13 @@ def test_private_log_is_created_and_keeps_content(tmp_path: Path) -> None:
 
 def test_once_and_install_refuse_a_missing_folder(tmp_path: Path) -> None:
     missing = str(tmp_path / "nope")
-    once = argparse.Namespace(repo_dir=missing, repo=["o/r"], lock=None, max_minutes=1)
+    lock = tmp_path / "state" / "runner.lock"
+    lock.parent.mkdir()
+    once = argparse.Namespace(repo_dir=missing, repo=["o/r"], lock=str(lock), max_minutes=1)
     assert runner.once(once) == 1
+    # A scheduler discards stdout (pythonw, launchd): the refusal must be in runner.log.
+    log = (lock.parent / "runner.log").read_text(encoding="utf-8")
+    assert "repository folder not found: " in log and "nope" in log
+    assert not lock.exists()
     inst = argparse.Namespace(os="linux", every=30, repo_dir=missing, dry_run=True)
     assert runner.install(inst) == 1

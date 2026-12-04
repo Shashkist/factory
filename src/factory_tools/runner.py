@@ -551,12 +551,13 @@ def run_pass(
 def once(a: argparse.Namespace) -> int:
     agent = getattr(a, "agent", "claude")
     repo_dir = Path(a.repo_dir).resolve()
-    if not repo_dir.is_dir():
-        echo(f"repository folder not found: {repo_dir}")
-        return 1
-    repos = a.repo or claims.read_repos(repo_dir / claims.REPOS_FILE, "")[0]
     lock = Path(a.lock) if a.lock else default_lock()
     log = lock.parent / "runner.log"
+    if not repo_dir.is_dir():
+        # A scheduler discards what is printed: the refusal must reach runner.log.
+        say(log, f"repository folder not found: {repo_dir}")
+        return 1
+    repos = a.repo or claims.read_repos(repo_dir / claims.REPOS_FILE, "")[0]
     if not repos:
         say(log, "no repository: pass --repo owner/name")
         return 1
