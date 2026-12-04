@@ -10,8 +10,70 @@ from factory_tools import retro_collect as rc
 
 
 def test_scrub_hides_tokens_and_emails_but_not_plain_words() -> None:
-    text = "risk-assessment ghp_" + "a1B2c3D4e5F6 sk-" + "abcdef123456 a.b@example.com"
-    assert rc.scrub(text) == "risk-assessment [redacted] [redacted] [redacted]"
+    text = "risk-free task-list ghp_" + "a1B2c3D4e5F6 sk-" + "abcdef123456 a.b@example.com"
+    assert rc.scrub(text) == "risk-free task-list [redacted] [redacted] [redacted]"
+
+
+def test_scrub_flags_sk_after_a_letter_like_the_exam_token_rx() -> None:
+    assert rc.scrub("risk-assessment") == "ri[redacted]"
+
+
+def test_amendment_forms_are_recognised_at_the_line_start_only() -> None:
+    forms = ("**D5 amendment 1**", "> **D5 amendment**", "**Amendment 2 (x)**", "**Amended after")
+    for ok in forms:
+        assert rc._AMENDMENT.match(ok), ok
+    assert not rc._AMENDMENT.match("see **D5 amendment** above")
+
+
+def test_every_amendment_form_of_the_real_files_is_recognised() -> None:
+    forms = (
+        "> **Amendment (owner, 2026-11-20):**",
+        "**Amended during the build.**",
+        "**Amended 2026-11-22 (#56).**",
+        "**Amended (review of #83).**",
+        "- **Amended by #99 (x):**",
+        "**Amendment (same day).**",
+        "**Amendment 1.**",
+    )
+    for ok in forms:
+        assert rc._AMENDMENT.match(ok), ok
+    assert not rc._AMENDMENT.match("Amendment 1 is described below")
+    assert not rc._AMENDMENT.match("**Amendments are listed**")
+
+
+def test_a_decides_inside_a_widened_amendment_line_counts() -> None:
+    assert rc._decides_lines(["- **Amended by #99 (x):** Decides: #99 "], 99) == 1
+    assert rc._decides_lines(["see Decides: #99 here"], 99) == 0
+
+
+def test_scrub_hides_a_token_after_an_email_shape() -> None:
+    assert "abcdef" not in rc.scrub("x@y.ghs_" + "abcdef123456")
+
+
+def test_an_address_is_replaced_whole_when_a_token_shape_sits_inside_it() -> None:
+    assert rc.scrub("desk-support@acme.com") == "[redacted]"
+    assert rc.scrub("risk-management@corp.example") == "[redacted]"
+    assert rc.scrub("me@sk-" + "abcdefghijkl.example") == "[redacted]"
+    assert rc.scrub("x@y.ghs_" + "abcdef123456") == "[redacted]"
+    assert rc.scrub("a desk-support@acme.com, b") == "a [redacted], b"
+
+
+def test_amendment_headings_of_every_level_are_counted() -> None:
+    heads = (
+        "## D38 amendment (2026-11-21, #94)",
+        "### D101 amendment 1 · 2026-12-03 · #302 round 4",
+    )
+    for ok in heads:
+        assert rc._AMENDMENT.match(ok), ok
+    assert not rc._AMENDMENT.match("# D38 amendment")
+    assert not rc._AMENDMENT.match("## D38 · a new entry")
+    now = "## D1 · x\n" + "\n".join(heads) + "\n"
+    assert rc._decisions(now, "## D1 · x\n")["amendments"] == 2
+
+
+def test_no_baseline_is_read_for_a_file_that_does_not_exist(tmp_path: Path) -> None:
+    win = rc.Window(date(2026, 11, 20), date(2026, 11, 21))
+    assert rc._baseline_of(tmp_path, win, "missing.md") == ""  # not a checkout: no git call
 
 
 def test_window_is_whole_days_in_utc() -> None:

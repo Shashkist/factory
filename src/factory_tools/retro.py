@@ -80,6 +80,20 @@ def _readme_date(readme: Path) -> date | None:
         raise NoVerdict(f"{readme}: no readable start date ({exc})") from exc
 
 
+def last_retro_date(folder: Path) -> date | None:
+    """The date of the newest complete report, else the start date of README.md, else None."""
+    complete = [r for r in _reports(folder) if _status(r[2]) == "complete"]
+    if complete:
+        return complete[-1][0]
+    readme = folder / "README.md"
+    if not readme.exists():
+        return None
+    start = _readme_date(readme)
+    if start is None:
+        raise NoVerdict(f"{readme} holds no YYYY-MM-DD start date")
+    return start
+
+
 def decide(
     repo: str,
     prof: profile_mod.ShippingProfile | None,
@@ -95,17 +109,9 @@ def decide(
     if reports and _status(reports[-1][2]) == "unfinished":
         name = reports[-1][2].name
         return True, f"due: the newest retro report ({name}) is unfinished; resume it"
-    complete = [r for r in reports if _status(r[2]) == "complete"]
-    if complete:
-        since = complete[-1][0]
-    else:
-        readme = folder / "README.md"
-        if not readme.exists():
-            return True, "due: no retro has run yet"
-        start = _readme_date(readme)
-        if start is None:
-            raise NoVerdict(f"{readme} holds no YYYY-MM-DD start date")
-        since = start
+    since = last_retro_date(folder)
+    if since is None:
+        return True, "due: no retro has run yet"
     closed = sum(1 for d in _closed_dates(repo, since) if d >= since)
     days = (today - since).days
     reason = f"{closed} issues closed and {days} days since the last retro ({since})"
