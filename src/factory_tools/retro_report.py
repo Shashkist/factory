@@ -10,6 +10,7 @@ import json
 import re
 import subprocess
 import sys
+import unicodedata
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -243,18 +244,21 @@ def _target(c: dict[str, Any], client: str) -> str:
     return client if c.get("kind") == "code" else c.get("repo") or client
 
 
+def _fold(text: str) -> str:
+    """NFKC-fold, lowercase and keep only ASCII letters and digits."""
+    return re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKC", text).lower())
+
+
 def _public_text(c: dict[str, Any], client: str) -> tuple[str, str] | str:
     """The public title and body of a methodology candidate, or the problem with them."""
     title, body = (str(c.get(k) or "").strip() for k in ("public_title", "public_body"))
     name = c["title"].strip()
     if not title or not body:
         return f"{name}: no public_title and public_body"
-    owner, _, repo = client.lower().partition("/")
-    low = f"{title}\n{body}".lower()
-    flat = re.sub(r"[^a-z0-9]", "", low)
-    tokens = (client.lower(), owner, repo)
-    flat_tokens = (re.sub(r"[^a-z0-9]", "", t) for t in tokens)
-    if any(t in low for t in tokens) or any(t and t in flat for t in flat_tokens):
+    owner, _, repo = client.partition("/")
+    copied = (title, body, str(c.get("verify_by") or ""), str(c.get("priority") or ""))
+    flat = _fold("\n".join(copied))
+    if any(t and t in flat for t in map(_fold, (client, owner, repo))):
         return f"{name}: the public text names the client"
     return title, body
 

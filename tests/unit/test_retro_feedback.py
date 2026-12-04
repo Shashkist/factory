@@ -50,6 +50,20 @@ def test_public_text_leak_check_ignores_punctuation_and_case() -> None:
     assert isinstance(got, str) and "names the client" in got
 
 
+def test_leak_check_covers_verify_by() -> None:
+    c = cand(public_title="T", public_body="b", verify_by="client_app.crashes <= 0")
+    got = rr._public_text(c, CLIENT)
+    assert isinstance(got, str) and "names the client" in got
+
+
+def test_leak_check_folds_nfkc_lookalikes() -> None:
+    fullwidth = "ＣlientＡpp"
+    got = rr._public_text(cand(public_title="T", public_body=f"see {fullwidth}"), CLIENT)
+    assert isinstance(got, str) and "names the client" in got
+    zw = rr._public_text(cand(public_title="T", public_body="Client​App"), CLIENT)
+    assert isinstance(zw, str) and "names the client" in zw
+
+
 def test_root_is_an_existing_directory(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     assert rr._root(str(tmp_path / "none.yaml")).is_dir()
