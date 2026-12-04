@@ -49,11 +49,11 @@ def test_decisions_and_owner_diffs() -> None:
     assert rc._owner(now, then) == {"added": 1, "ticked": 2}
 
 
-def test_lookup_and_flatten_use_dotted_numbers_only() -> None:
+def test_lookup_uses_dotted_numbers_and_flatten_adds_booleans() -> None:
     facts = {"a": {"b": 3, "c": True, "d": None}, "e": "x"}
     assert rc._lookup(facts, "a.b") == 3
     assert rc._lookup(facts, "a.c") is None and rc._lookup(facts, "a.z.q") is None
-    assert rc._flatten(facts) == [("a.b", 3)]
+    assert rc._flatten(facts) == [("a.b", 3), ("a.c", "true")]
 
 
 def test_gh_joins_pages_and_fails_as_no_verdict(monkeypatch: pytest.MonkeyPatch) -> None:

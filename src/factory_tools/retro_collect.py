@@ -91,6 +91,17 @@ def _gh(*args: str) -> Any:
     return out
 
 
+def _capped(listed: list[dict[str, Any]]) -> bool:
+    """A listing that holds LIMIT items may have been cut off at GitHub's cap."""
+    return len(listed) >= int(LIMIT)
+
+
+def _search(*args: str, search: str) -> list[dict[str, Any]]:
+    """One ``gh ... list --search`` call (a search holds at most LIMIT results)."""
+    found = _gh(*args, "--search", search, "--limit", LIMIT)
+    return found if isinstance(found, list) else []
+
+
 def _side_by_side(fn: Callable[[Any], Any], items: Iterable[Any]) -> list[Any]:
     """Map independent gh calls over a pool of POOL threads; results in input order."""
     with ThreadPoolExecutor(max_workers=POOL) as pool:
@@ -124,6 +135,8 @@ class Window:
     def __init__(self, since: date, until: date) -> None:
         self.start = datetime.combine(since, datetime.min.time(), UTC)
         self.end = datetime.combine(until + timedelta(days=1), datetime.min.time(), UTC)
+        self.first, self.last = since.isoformat(), until.isoformat()
+        self.days = [since + timedelta(days=n) for n in range((until - since).days + 1)]
 
     def has(self, value: Any) -> bool:
         t = _ts(value) if value else None
@@ -154,8 +167,9 @@ def _issues(win: Window, issues: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _prs(repo: str, win: Window, decisions: str) -> dict[str, Any]:
-    listed = _gh("pr", "list", "-R", repo, "--state", "merged", "--limit", LIMIT,
-                 "--json", "number,headRefName,mergedAt,comments")  # fmt: skip
+    listed = _search("pr", "list", "-R", repo, "--state", "merged",
+                     "--json", "number,headRefName,mergedAt,comments",
+                     search=f"merged:{win.first}..{win.last}")  # fmt: skip
     merged = sorted((p for p in listed if win.has(p.get("mergedAt"))), key=lambda p: p["number"])
 
     def reds(branch: str) -> int:
@@ -185,6 +199,7 @@ def _prs(repo: str, win: Window, decisions: str) -> dict[str, Any]:
         "merged": len(items),
         "past_limit_merges": sum(1 for i in items if i["past_limit"]),
         "items": items,
+        "capped": _capped(listed),
     }
 
 
@@ -203,9 +218,13 @@ def _flakes(runs: list[dict[str, Any]]) -> int:
 
 
 def _ci(repo: str, win: Window) -> dict[str, Any]:
-    listed = _gh("run", "list", "-R", repo, "--limit", LIMIT, "--json",
-                 "databaseId,workflowName,headSha,headBranch,conclusion,createdAt")  # fmt: skip
-    runs = [r for r in listed if win.has(r.get("createdAt"))]
+    per_day = _side_by_side(
+        lambda d: _gh("run", "list", "-R", repo, "--created", d.isoformat(), "--limit", LIMIT,
+                      "--json", "databaseId,workflowName,headSha,headBranch,conclusion,createdAt"),
+        win.days,
+    )  # fmt: skip
+    every = {r["databaseId"]: r for day in per_day for r in day}
+    runs = [r for r in every.values() if win.has(r.get("createdAt"))]
     newest = sorted(
         runs, key=lambda r: (_ts(r.get("createdAt")), r["databaseId"]), reverse=True
     )[:JOB_RUNS]
@@ -222,6 +241,7 @@ def _ci(repo: str, win: Window) -> dict[str, Any]:
     top = sorted(longest.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
     return {
         "runs": len(runs),
+        "runs_capped": any(_capped(day) for day in per_day),
         "red_runs_on_main": sum(
             1 for r in runs if r.get("headBranch") == "main" and r.get("conclusion") == "failure"
         ),
@@ -409,7 +429,9 @@ def _lookup(facts: dict[str, Any], path: str) -> float | None:
 def _flatten(node: Any, prefix: str = "") -> list[tuple[str, Any]]:
     if isinstance(node, dict):
         return [row for k in sorted(node) for row in _flatten(node[k], f"{prefix}{k}.")]
-    ok = isinstance(node, int | float) and not isinstance(node, bool)
+    if isinstance(node, bool):
+        return [(prefix[:-1], str(node).lower())]
+    ok = isinstance(node, int | float)
     return [(prefix[:-1], node)] if ok else []
 
 
@@ -418,14 +440,21 @@ def collect(
 ) -> dict[str, Any]:
     owned = prof.owner_files if prof else profile_mod.OwnerFiles()
     win = Window(since, until)
-    listed = _gh("issue", "list", "-R", repo, "--state", "all", "--limit", LIMIT, "--json",
-                 "number,title,state,labels,body,createdAt,closedAt,comments")  # fmt: skip
+    fields = "number,title,state,labels,body,createdAt,closedAt,comments"
+    parts = [  # closed since the window began, created in it, and everything still open
+        _search("issue", "list", "-R", repo, "--state", "closed", "--json", fields,
+                search=f"closed:>={win.first}"),
+        _search("issue", "list", "-R", repo, "--state", "all", "--json", fields,
+                search=f"created:{win.first}..{win.last}"),
+        _gh("issue", "list", "-R", repo, "--state", "open", "--limit", LIMIT, "--json", fields),
+    ]  # fmt: skip
+    listed = list({i["number"]: i for part in parts for i in part}.values())
     decisions = _read(root / owned.decisions)
     facts: dict[str, Any] = {
         "repo": repo,
         "since": since.isoformat(),
         "until": until.isoformat(),
-        "issues": _issues(win, listed),
+        "issues": {**_issues(win, listed), "capped": any(_capped(p) for p in parts)},
         "prs": _prs(repo, win, decisions),
         "ci": _ci(repo, win),
         "passes": _passes(win),
