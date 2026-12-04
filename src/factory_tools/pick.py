@@ -1,7 +1,9 @@
 """``factory-tools pick``: the ready issues of every repository, best first.
 
 Read-only. Leaves out claimed issues and issues with an open dependency. Order: incident p0,
-p0, p1, p2, p3, no priority label; oldest first within a priority.
+p0, p1, p2, p3, no priority label; oldest first within a priority. With a profile `debt` block
+(D118) the oldest ready debt issue moves up to just behind the p0 issues once K, the claims
+since the last debt claim, reaches `every_nth_claim` - 1; without the block the order is as above.
 """
 
 from __future__ import annotations
@@ -207,7 +209,7 @@ def run_command(args: argparse.Namespace) -> int:
         print("no repository: pass --repo owner/name", file=sys.stderr)
         return 1
     names, budget = _label_names(args.profile), _debt_config(args.profile)
-    lines, failed = pick(repos, names, budget=budget) if budget else pick(repos, names)
+    lines, failed = pick(repos, names, budget=budget)
     for line in lines[: args.limit]:
         print(line)
     for repo in failed:

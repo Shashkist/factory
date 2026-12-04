@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable
+from datetime import UTC, datetime
 from typing import Any
 
 from factory_tools import claims
@@ -32,31 +33,71 @@ def since_last_debt(closed: list[dict[str, Any]], label: str) -> int:
     return count
 
 
-def claims_since_debt(
-    repos: list[str], claim_rows: list[claims.Row], label: str, run: claims.Run
-) -> int:
-    """K: claims since the last debt claim across `repos`. Raises RuntimeError when a list
-    cannot be read (the caller then runs without the budget)."""
+def _when(value: Any) -> datetime | None:
+    try:
+        then = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return then if then.tzinfo else then.replace(tzinfo=UTC)
+
+
+def _names(item: Any) -> list[str]:
+    labels = item.get("labels") or []
+    if not isinstance(labels, list) or not all(isinstance(lab, dict) for lab in labels):
+        raise TypeError("labels")
+    return [str(lab.get("name", "")) for lab in labels]
+
+
+def _read_closed(repos: list[str], run: claims.Run) -> list[dict[str, Any]]:
     closed: list[dict[str, Any]] = []
     for repo in repos:
         try:
-            closed += json.loads(run([
+            got = json.loads(run([
                 "issue", "list", "-R", repo, "--state", "closed", "--limit", str(CLOSED_LIMIT),
                 "--json", "number,title,labels,closedAt,stateReason",
             ]))
-        except (RuntimeError, ValueError) as exc:
+            if not isinstance(got, list) or not all(isinstance(i, dict) for i in got):
+                raise ValueError("not a list of issues")
+            for i in got:
+                _names(i)
+        except (RuntimeError, ValueError, TypeError, AttributeError) as exc:
             raise RuntimeError(f"cannot read the closed issues of {repo}") from exc
-    live = 0
+        closed += got
+    return closed
+
+
+def claims_since_debt(
+    repos: list[str], claim_rows: list[claims.Row], label: str, run: claims.Run
+) -> int:
+    """K: claims since the last debt claim across `repos`. A live claim counts only when taken
+    after the newest completed debt closure and after the newest live debt claim. Raises
+    RuntimeError when a list cannot be read or is malformed (the caller then runs without
+    the budget)."""
+    closed = _read_closed(repos, run)
+    done = [i for i in closed if i.get("stateReason") == "COMPLETED"]
+    debt_closed = [
+        t for i in done
+        if is_debt(str(i.get("title", "")), _names(i), label)
+        if (t := _when(i.get("closedAt"))) is not None
+    ]
+    since = max(debt_closed, default=None)
+    live: list[tuple[datetime | None, bool]] = []
     for row in claim_rows:
         try:
             view = json.loads(run([
                 "issue", "view", str(row["number"]), "-R", row["repo"], "--json", "title,labels",
             ]))
-            names = [lab.get("name", "") for lab in view.get("labels") or []]
-            title = str(view.get("title", ""))
-        except (RuntimeError, ValueError, AttributeError) as exc:
+            flagged = is_debt(str(view.get("title", "")), _names(view), label)
+            claim = row.get("claim")
+            taken = _when(claim.get("claimed")) if isinstance(claim, dict) else None
+        except (RuntimeError, ValueError, TypeError, AttributeError) as exc:
             raise RuntimeError(f"cannot read claimed {row['repo']}#{row['number']}") from exc
-        if is_debt(title, names, label):
-            return 0
-        live += 1
-    return since_last_debt(closed, label) + live
+        live.append((taken, flagged))
+    live_debt = [t for t, flagged in live if flagged and t is not None]
+    if live_debt:
+        since = max([*live_debt, *([since] if since else [])])
+    count = 0 if any(f for _, f in live) else since_last_debt(closed, label)
+    for taken, flagged in live:
+        if not flagged and taken is not None and (since is None or taken > since):
+            count += 1
+    return count

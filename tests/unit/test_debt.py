@@ -48,19 +48,64 @@ def test_since_last_debt_counts_newest_first_until_a_debt_closure() -> None:
     assert debt.since_last_debt(rows, "type:debt") == 1
 
 
-def test_claims_since_debt_adds_live_claims_and_a_debt_claim_resets() -> None:
-    closed = [_closed("COMPLETED", "2026-11-01T00:00:00Z")]
-    views = {"5": {"title": "A", "labels": []}, "6": {"title": "B (from #1)", "labels": []}}
-
+def _runner(closed: Any, views: dict[str, Any]) -> Any:
     def run(args: list[str]) -> str:
         if args[:2] == ["issue", "list"]:
             return json.dumps(closed)
         return json.dumps(views[args[2]])
 
-    row5 = {"repo": "o/r", "number": 5}
-    row6 = {"repo": "o/r", "number": 6}
+    return run
+
+
+def _row(number: int, claimed: Any) -> dict[str, Any]:
+    return {"repo": "o/r", "number": number, "claim": {"claimed": claimed}}
+
+
+PLAIN = {"title": "A", "labels": []}
+DEBT = {"title": "B (from #1)", "labels": []}
+
+
+def test_claims_since_debt_counts_live_claims_and_a_live_debt_claim_resets() -> None:
+    closed = [_closed("COMPLETED", "2026-11-01T00:00:00Z")]
+    run = _runner(closed, {"5": PLAIN, "6": DEBT})
+    row5 = _row(5, "2026-12-01T00:00:00+00:00")
     assert debt.claims_since_debt(["o/r"], [row5], "type:debt", run) == 2
+    row6 = _row(6, "2026-12-02T00:00:00+00:00")
     assert debt.claims_since_debt(["o/r"], [row5, row6], "type:debt", run) == 0
+    row7 = _row(5, "2026-12-03T00:00:00+00:00")
+    assert debt.claims_since_debt(["o/r"], [row6, row7], "type:debt", run) == 1
+
+
+def test_claims_older_than_the_last_debt_closure_do_not_count() -> None:
+    closed = [_closed("COMPLETED", "2026-12-03T00:00:00Z", labels=("type:debt",))]
+    run = _runner(closed, {"1": PLAIN})
+    old = [_row(1, "2026-11-20T00:00:00+00:00") for _ in range(4)]
+    assert debt.claims_since_debt(["o/r"], old, "type:debt", run) == 0
+    fresh = [*old, _row(1, "2026-12-03T10:00:00+00:00")]
+    assert debt.claims_since_debt(["o/r"], fresh, "type:debt", run) == 1
+
+
+def test_a_claim_without_a_usable_time_is_not_counted() -> None:
+    run = _runner([], {"1": PLAIN})
+    bare = {"repo": "o/r", "number": 1}
+    rows = [_row(1, None), _row(1, "soon"), bare, _row(1, "2026-12-01T00:00:00Z")]
+    assert debt.claims_since_debt(["o/r"], rows, "type:debt", run) == 1
+
+
+@pytest.mark.parametrize(
+    "closed,view",
+    [
+        ({"a": 1}, PLAIN),
+        (["x"], PLAIN),
+        ([{"labels": "bad"}], PLAIN),
+        ([], ["not", "a", "dict"]),
+        ([], {"title": "A", "labels": ["bad"]}),
+    ],
+)
+def test_malformed_answers_raise_runtime_error(closed: Any, view: Any) -> None:
+    run = _runner(closed, {"1": view})
+    with pytest.raises(RuntimeError):
+        debt.claims_since_debt(["o/r"], [_row(1, "2026-12-01T00:00:00Z")], "type:debt", run)
 
 
 def test_claims_since_debt_raises_when_a_list_cannot_be_read() -> None:
