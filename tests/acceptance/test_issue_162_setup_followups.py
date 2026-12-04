@@ -35,10 +35,10 @@ repository, a bare remote and the fake `gh` of the #131 exam)
       starter and the kit files, in two commits as on a first run); nothing is pushed to the
       default branch.
 
-4. A kept `.github/workflows/factory.yml` whose `name:` is not `Factory`. Setup still exits 0 and
+4. A kept `.github/workflows/ci.yml` whose `name:` is not `CI`. Setup still exits 0 and
    leaves that file alone, and prints a line (stdout or stderr) that contains "warn" (any case),
-   the workflow path `.github/workflows/factory.yml`, the name found and the name `Factory`: the
-   profile's required check names (`acceptance / gate`) would not match. With `name: Factory`
+   the workflow path `.github/workflows/ci.yml`, the name found and the name `CI`: the
+   profile's required check names (`acceptance / gate`) would not match. With `name: CI`
    kept, no output line contains "warn".
 """
 
@@ -279,7 +279,7 @@ def test_a_leftover_remote_branch_with_a_closed_pr_does_not_fail_the_rerun(
 
 # --- 4. a kept factory workflow with another name ---
 
-WORKFLOW = ".github/workflows/factory.yml"
+WORKFLOW = ".github/workflows/ci.yml"
 OTHER = (
     "name: {name}\non: [push]\njobs:\n  t:\n    runs-on: ubuntu-latest\n"
     "    steps:\n      - run: echo hi\n"
@@ -296,10 +296,12 @@ def test_a_kept_workflow_with_another_name_gives_a_warning_naming_the_mismatch(
     assert (w.repo / WORKFLOW).read_text("utf-8") == mine
     hits = [x for x in lines(r) if "warn" in x.lower()]
     assert hits, f"no warning in {r.stdout!r} {r.stderr!r}"
-    assert any(WORKFLOW in x and "Team CI" in x and "Factory" in x for x in hits), hits
+    assert any(
+        WORKFLOW in x and "Team CI" in x and "CI" in x.replace("Team CI", "") for x in hits
+    ), hits
 
 
 def test_a_kept_workflow_named_factory_gives_no_warning(tmp_path: Path) -> None:
-    w = World(tmp_path, {**PYTHON_FILES, WORKFLOW: OTHER.format(name="Factory")})
+    w = World(tmp_path, {**PYTHON_FILES, WORKFLOW: OTHER.format(name="CI")})
     r = run_ok(w)
     assert [x for x in lines(r) if "warn" in x.lower()] == []
