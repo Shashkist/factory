@@ -10,8 +10,19 @@ from factory_tools import retro_collect as rc
 
 
 def test_scrub_hides_tokens_and_emails_but_not_plain_words() -> None:
-    text = "risk-assessment ghp_" + "a1B2c3D4e5F6 sk-" + "abcdef123456 a.b@example.com"
-    assert rc.scrub(text) == "risk-assessment [redacted] [redacted] [redacted]"
+    text = "risk-free task-list ghp_" + "a1B2c3D4e5F6 sk-" + "abcdef123456 a.b@example.com"
+    assert rc.scrub(text) == "risk-free task-list [redacted] [redacted] [redacted]"
+
+
+def test_scrub_flags_sk_after_a_letter_like_the_exam_token_rx() -> None:
+    assert rc.scrub("risk-assessment") == "ri[redacted]"
+
+
+def test_amendment_forms_are_recognised_at_the_line_start_only() -> None:
+    forms = ("**D5 amendment 1**", "> **D5 amendment**", "**Amendment 2 (x)**", "**Amended after")
+    for ok in forms:
+        assert rc._AMENDMENT.match(ok), ok
+    assert not rc._AMENDMENT.match("see **D5 amendment** above")
 
 
 def test_window_is_whole_days_in_utc() -> None:

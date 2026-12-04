@@ -33,7 +33,7 @@ POOL = 8
 JOB_RUNS = 50
 _SCRUB = re.compile(
     r"(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{6,}|github_pat_[A-Za-z0-9_]{6,}"
-    r"|(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{6,}|AKIA[0-9A-Z]{8,}|xox[a-z]-[A-Za-z0-9-]{6,}"
+    r"|sk-[A-Za-z0-9_-]{6,}|AKIA[0-9A-Z]{8,}|xox[a-z]-[A-Za-z0-9-]{6,}"
     r"|[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"
 )
 _OPS: dict[str, Callable[[float, float], bool]] = {
@@ -184,7 +184,8 @@ def _issues(win: Window, issues: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _prs(repo: str, win: Window, decisions: str) -> dict[str, Any]:
+def _prs(repo: str, win: Window, decisions: str, limit: int) -> dict[str, Any]:
+    lines = decisions.splitlines()
     listed = _search("pr", "list", "-R", repo, "--state", "merged",
                      "--json", "number,headRefName,mergedAt,comments",
                      search=f"merged:{win.first}..{win.last}")  # fmt: skip
@@ -205,13 +206,16 @@ def _prs(repo: str, win: Window, decisions: str) -> dict[str, Any]:
             for c in p.get("comments") or []
             if re.search(r"^Review round \d+:", c.get("body") or "", re.M)
         )
-        decides = re.compile(rf"^Decides: #{p['number']}(?:\s|$)", re.M)
+        decides = re.compile(rf"Decides: #{p['number']}(?:\s|$)")
         items.append({
             "number": p["number"],
             "review_rounds": rounds,
             "red_ci_rounds": red[branch],
-            "decides_lines": len(decides.findall(decisions)),
-            "past_limit": rounds > 2,
+            "decides_lines": sum(
+                1 for ln in lines
+                if decides.match(ln) or (_AMENDMENT.match(ln) and decides.search(ln))
+            ),
+            "past_limit": rounds > limit,
         })  # fmt: skip
     return {
         "merged": len(items),
@@ -235,7 +239,17 @@ def _flakes(runs: list[dict[str, Any]]) -> int:
     return sum(1 for k, red in first_red.items() if k in last_green and last_green[k] > red)
 
 
-def _ci(repo: str, win: Window) -> dict[str, Any]:
+def _default_branch(repo: str) -> str:
+    """The default branch of the repository; ``main`` when it cannot be read."""
+    try:
+        got = _gh("api", f"repos/{repo}")
+    except retro.NoVerdict:
+        return "main"
+    name = got.get("default_branch") if isinstance(got, dict) else None
+    return str(name) if name else "main"
+
+
+def _ci(repo: str, win: Window, default_branch: str = "main") -> dict[str, Any]:
     per_day = _side_by_side(
         lambda d: _gh("run", "list", "-R", repo, "--created", d.isoformat(), "--limit", LIMIT,
                       "--json", "databaseId,workflowName,headSha,headBranch,conclusion,createdAt"),
@@ -261,7 +275,8 @@ def _ci(repo: str, win: Window) -> dict[str, Any]:
         "runs": len(runs),
         "runs_capped": any(_capped(day) for day in per_day),
         "red_runs_on_main": sum(
-            1 for r in runs if r.get("headBranch") == "main" and r.get("conclusion") == "failure"
+            1 for r in runs
+            if r.get("headBranch") == default_branch and r.get("conclusion") == "failure"
         ),
         "flake_candidates": _flakes(runs),
         "slowest_jobs": [{"name": n, "seconds": s} for n, s in top],
@@ -351,21 +366,35 @@ def _incidents(win: Window, issues: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _git(root: Path, *args: str) -> str:
+    """One git call; a failure (git missing, not a checkout, ...) is no verdict."""
     try:
         r = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True,
                            encoding="utf-8", errors="replace")  # fmt: skip
-    except OSError:
-        return ""
-    return r.stdout if r.returncode == 0 else ""
+    except OSError as exc:
+        raise retro.NoVerdict(f"git {args[0]} failed: {exc}") from exc
+    if r.returncode != 0:
+        raise retro.NoVerdict(f"git {args[0]} failed: {(r.stderr or '').strip()}")
+    return r.stdout
 
 
 def _baseline(root: Path, win: Window, rel: str) -> str:
-    """The file at the last commit committed before the window (empty when none)."""
+    """The file at the last commit committed before the window.
+
+    Empty when there is no such commit (full history) or the file is not in it; a git failure,
+    a root below the top level or a shallow clone missing that commit is no verdict.
+    """
+    if _git(root, "rev-parse", "--show-prefix").strip():
+        raise retro.NoVerdict("git: the repository root is below the top level of the checkout")
     stamp = int(win.start.timestamp())
     for line in _git(root, "log", "--format=%H %ct").splitlines():
         sha, _, ct = line.partition(" ")
         if ct.isdigit() and int(ct) < stamp:
-            return _git(root, "show", f"{sha}:{Path(rel).as_posix()}")
+            path = Path(rel).as_posix()
+            if not _git(root, "ls-tree", sha, "--", path).strip():
+                return ""
+            return _git(root, "show", f"{sha}:{path}")
+    if _git(root, "rev-parse", "--is-shallow-repository").strip() == "true":
+        raise retro.NoVerdict("git: shallow clone without the commit before the window")
     return ""
 
 
@@ -382,11 +411,16 @@ def _new_lines(now: str, then: str, prefix: re.Pattern[str]) -> int:
     return sum(n for n in fresh.values() if n > 0)
 
 
+_AMENDMENT = re.compile(
+    r"^>?\s*\*\*(?:D\d+ amendment|Amendment \d+ \(|Amended after)"
+)  # the forms the decisions files use, a quote marker optional
+
+
 def _decisions(now: str, then: str) -> dict[str, int]:
     head = re.compile(r"^## D(\d+)\b", re.M)
     return {
         "new_entries": len(set(head.findall(now)) - set(head.findall(then))),
-        "amendments": _new_lines(now, then, re.compile(r"\*\*D\d+ amendment")),
+        "amendments": _new_lines(now, then, _AMENDMENT),
         "reverts": _new_lines(now, then, re.compile(r"Reverts: D\d+")),
     }
 
@@ -482,6 +516,7 @@ def collect(
     repo: str, since: date, until: date, root: Path, prof: profile_mod.ShippingProfile | None
 ) -> dict[str, Any]:
     owned = prof.owner_files if prof else profile_mod.OwnerFiles()
+    limits = prof.limits if prof else profile_mod.Limits()
     win = Window(since, until)
     fields = "number,title,state,labels,body,createdAt,closedAt,comments"
     queries = [  # closed since the window began, created in it, and everything still open
@@ -497,8 +532,8 @@ def collect(
         "since": since.isoformat(),
         "until": until.isoformat(),
         "issues": {**_issues(win, listed), "capped": any(_capped(p) for p in parts)},
-        "prs": _prs(repo, win, decisions),
-        "ci": _ci(repo, win),
+        "prs": _prs(repo, win, decisions, limits.review_rounds),
+        "ci": _ci(repo, win, _default_branch(repo)),
         "passes": _passes(win),
         "incidents": _incidents(win, listed),
         "decisions": _decisions(decisions, _baseline(root, win, owned.decisions)),
@@ -536,12 +571,9 @@ def render(facts: dict[str, Any]) -> tuple[str, str]:
 def since_last(root: Path, prof: profile_mod.ShippingProfile | None) -> date:
     owned = prof.owner_files if prof else profile_mod.OwnerFiles()
     folder = root / Path(owned.decisions).parent / "retros"
-    done = [r for r in retro._reports(folder) if retro._status(r[2]) == "complete"]
-    if done:
-        return done[-1][0]
-    readme = folder / "README.md"
-    found = retro._readme_date(readme) if readme.exists() else None
+    found = retro.last_retro_date(folder)
     if found is None:
+        readme = folder / "README.md"
         raise retro.NoVerdict(f"no complete retro report and no start date in {readme}")
     return found
 
