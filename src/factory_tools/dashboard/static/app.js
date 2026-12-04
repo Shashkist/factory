@@ -243,7 +243,12 @@ document.getElementById("connect-form").addEventListener("submit", function (ev)
   ev.preventDefault();
   var repo = document.getElementById("connect-repo").value.trim();
   var ship = document.getElementById("connect-ship").value === "deploy-smoke" ? "deploy-smoke" : "main-ci";
-  if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repo)) return;
+  var msg = document.getElementById("connect-msg");
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(repo)) {
+    msg.textContent = "Not a valid repository: use owner/name, letters, digits, dot, dash and underscore, starting with a letter or digit.";
+    return;
+  }
+  msg.textContent = "";
   var q = "title=" + encodeURIComponent("Connect repository " + repo) +
     "&body=" + encodeURIComponent("repo: " + repo + "\nship: " + ship + "\n\n" +
       "Private repositories are shown on the dashboard as counts only.\n" +

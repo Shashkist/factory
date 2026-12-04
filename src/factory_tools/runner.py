@@ -305,11 +305,25 @@ def say(log: Path, text: str, stamp: bool = True) -> None:
 # --- is there work? ---
 
 
-def _issues(repo: str, *args: str) -> list[dict[str, Any]]:
+def _issues(repo: str, *args: str, fields: str = "number") -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = json.loads(
-        claims._run(["issue", "list", "-R", repo, "--limit", "200", *args, "--json", "number"])
+        claims._run(["issue", "list", "-R", repo, "--limit", "200", *args, "--json", fields])
     )
     return rows
+
+
+def _has_request(repo: str) -> bool:
+    """An open connect or disconnect request: by label, or (members without triage rights lose
+    the label from the dashboard's link, D88) by a title that starts with the request prefix."""
+    if any(_issues(repo, "--state", "open", "--label", name) for name in REQUESTS):
+        return True
+    for verb in ("Connect", "Disconnect"):
+        search = f"{verb} repository in:title"
+        found = _issues(repo, "--state", "open", "--search", search, fields="number,title")
+        prefix = verb.lower() + " repository "
+        if any(str(r.get("title", "")).lower().startswith(prefix) for r in found):
+            return True
+    return False
 
 
 def has_work(repos: list[str], profile_path: Path) -> bool:
@@ -336,7 +350,7 @@ def has_work(repos: list[str], profile_path: Path) -> bool:
             return True
         if _issues(repo, "--state", "closed", "--label", REVIEW):
             return True
-        if any(_issues(repo, "--state", "open", "--label", name) for name in REQUESTS):
+        if _has_request(repo):
             return True
     return False
 

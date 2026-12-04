@@ -153,3 +153,66 @@ def test_connect_with_an_open_profile_pr_of_another_title_is_refused_and_opens_n
     monkeypatch.setattr(repos, "_open_pr", lambda *a: pytest.fail("opened"))
     req.connect()
     assert len(said) == 1 and said[0][1] is False and "f/factory-profile" in said[0][0]
+
+
+class _Stop(Exception):
+    pass
+
+
+def _mixed_case(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Any, Any, str]:
+    req, said = _request(monkeypatch)
+    root = tmp_path / "Roots"
+    req.entry, req.visibility = None, "public"
+    req.a.clone_root = str(root)
+    monkeypatch.setattr(req, "refusal", lambda: None, raising=False)
+    monkeypatch.setattr(req, "open_pr", lambda *a, **k: None, raising=False)
+    monkeypatch.setattr(repos.os.path, "normcase", lambda p: str(p).lower())
+    return req, said, str(root / "app")
+
+
+def test_connect_refuses_a_clone_path_listed_in_another_case(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    req, said, path = _mixed_case(monkeypatch, tmp_path)
+    req.entries = [{"repo": "a/one", "clone": path.lower()}]
+    monkeypatch.setattr(repos, "_branch_state", lambda *a: pytest.fail("went on"))
+    req.connect()
+    assert len(said) == 1 and said[0][1] is False and "already used" in said[0][0]
+
+
+def test_connect_writes_the_new_clone_path_in_the_given_case(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    req, said, path = _mixed_case(monkeypatch, tmp_path)
+    req.entries = [{"repo": "a/one", "clone": str(tmp_path / "other")}]
+    seen: list[str] = []
+
+    def state(here: Any, base: Any, branch: Any, title: Any, files: dict[str, str]) -> str:
+        seen.append(files[repos.REPOS])
+        raise _Stop
+
+    monkeypatch.setattr(repos, "_branch_state", state)
+    with pytest.raises(_Stop):
+        req.connect()
+    assert not said and seen and path in seen[0].replace("'", "").replace('"', "")
+    assert path != path.lower()
+
+
+def test_an_unreadable_list_posts_a_fixed_comment_without_the_parser_text(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    secret = "- repo: C:/Users/someone/private/app"
+    said: list[str] = []
+    issue = {"number": 1, "title": "x", "body": "repo: a/app", "state": "OPEN",
+             "labels": [{"name": "connect-repo"}], "author": {"login": "o"}}
+    monkeypatch.setattr(repos, "_gh", lambda *a, **k: json.dumps(issue))
+    monkeypatch.setattr(repos, "_say", lambda n, f, text, close: said.append(text))
+
+    def bad(*a: Any, **k: Any) -> None:
+        raise repos._BadList(f"bad line: {secret}")
+
+    monkeypatch.setattr(repos._Request, "__init__", bad)
+    ns = argparse.Namespace(issue=1, repo="o/f", verb="connect", owner="o", clone_root=None)
+    assert repos.run(ns) == 1
+    assert len(said) == 1 and "private" not in said[0] and "someone" not in said[0]
+    assert "could not be read" in said[0] and "private" in capsys.readouterr().err

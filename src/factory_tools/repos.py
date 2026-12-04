@@ -71,6 +71,10 @@ RULES = """\
 """
 
 
+class _BadList(ValueError):
+    """The repositories list cannot be parsed."""
+
+
 def _run(cmd: list[str], cwd: str | Path | None = None) -> str:
     p = subprocess.run(
         cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace"
@@ -255,7 +259,10 @@ class _Request:
         self.text = _show(here, f"origin/{self.base}", REPOS) or (here / REPOS).read_text(
             encoding="utf-8"
         )
-        self.entries = _entries(self.text)
+        try:
+            self.entries = _entries(self.text)
+        except ValueError as e:
+            raise _BadList(str(e)) from e
         self.entry = next((e for e in self.entries if e["repo"].lower() == slug.lower()), None)
 
     def say(self, text: str, close: bool) -> None:
@@ -361,6 +368,11 @@ class _Request:
         if self.entry:
             self.say(f"{slug} is already connected; no change.", True)
             return
+        if subprocess.run(
+            ["git", "check-ref-format", "--branch", branch], cwd=self.here, capture_output=True
+        ).returncode:
+            self.say(f"The name {name} is not valid for the branch {branch}; nothing done.", False)
+            return
         title = f"chore(factory): connect {slug}"
         found = self.open_pr(self.origin, branch)
         if found and not found["mine"]:
@@ -432,8 +444,10 @@ class _Request:
                     f"Profile PR: {profile_pr}"
                     if profile_pr
                     else "The repository already has a profile.",
-                    f"Clone folder: {name}. The {name} tab appears on the dashboard after the "
-                    "next snapshot.",
+                    f"Clone folder: {name}. The {name} tab appears on the dashboard once the "
+                    "repositories list PR is merged; the owner reviews and merges it (it has "
+                    "no `Closes` line, D51).",
+                    f"The labels were created directly on {slug}, not through a pull request.",
                 ]
             ),
             True,
@@ -446,6 +460,31 @@ class _Request:
             return False
 
 
+def _members(path: Path) -> list[str]:
+    """The `members` logins; a broken file or a non-list is ignored (only the owner is allowed)."""
+
+    def warn(what: str) -> list[str]:
+        print(f"factory-tools repos: {what} in {path}; ignored", file=sys.stderr)
+        return []
+
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError:
+        return warn("members.yaml cannot be parsed")
+    if data is None:
+        return []
+    if not isinstance(data, dict):
+        return warn("members.yaml is not a mapping")
+    value = data.get("members")
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        return warn("`members` is not a list")
+    if not all(isinstance(m, str) for m in value):
+        warn("`members` has an item that is not a string")
+    return [m for m in value if isinstance(m, str)]
+
+
 def run(a: argparse.Namespace) -> int:
     here = Path.cwd()
     try:
@@ -456,12 +495,10 @@ def run(a: argparse.Namespace) -> int:
         titled = str(it.get("title", "")).lower().startswith(f"{a.verb} repository ")
         if str(it["state"]).upper() != "OPEN" or not (f"{a.verb}-repo" in labels or titled):
             return 0
-        members: list[Any] = []
+        members: list[str] = []
         if (here / MEMBERS).exists():
-            members = (yaml.safe_load((here / MEMBERS).read_text(encoding="utf-8")) or {}).get(
-                "members"
-            ) or []
-        allowed = {a.owner.lower(), *(str(m).lower() for m in members)}
+            members = _members(here / MEMBERS)
+        allowed = {a.owner.lower(), *(m.lower() for m in members)}
         if str(it["author"]["login"]).lower() not in allowed:
             _say(
                 a.issue,
@@ -485,7 +522,17 @@ def run(a: argparse.Namespace) -> int:
                 False,
             )
             return 0
-        req = _Request(a, here, slug, ship)
+        try:
+            req = _Request(a, here, slug, ship)
+        except _BadList:  # the detail reaches stderr through the handler below
+            _say(
+                a.issue,
+                a.repo,
+                "The repositories list could not be read; the owner has to fix it. "
+                "Nothing was done.",
+                False,
+            )
+            raise
         if a.verb == "disconnect":
             req.disconnect()
         else:
