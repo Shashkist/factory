@@ -178,9 +178,11 @@ def _counts(
     repo: str | None, gh: Gh,
 ) -> bool:
     ci_head = _ci_before(ci_runs, _parse(run["created_at"]), sha, branch, repo, gh)
-    return ci_head is not None and (
-        _names_commit(run, ci_head, gh) or _last_ci_is_newest(ci_runs, run, branch, repo)
-    )
+    if ci_head is None:
+        return False
+    if _titled(run) is not None:  # #253: a titled Deploy is decided by its title alone
+        return _names_commit(run, ci_head, gh)
+    return _last_ci_is_newest(ci_runs, run, branch, repo)
 
 
 def decide(
@@ -201,9 +203,9 @@ def decide(
     was created at or after ``not_before`` (by default any does). With ``repo``, only runs
     whose head repository is ``repo`` count. With ``ci_runs``, a ``workflow_run`` run counts only
     when the newest of them created before it was green at ``sha`` or later by its creation, and
-    either the CI that completed last by then is the newest created for its head, or its title
-    is ``Deploy <full sha>`` naming that CI run's head or a descendant (#180: a stale
-    rerun's Deploy).
+    a Deploy titled ``Deploy <full sha>`` counts when the title names that CI run's head or a
+    descendant, and only then (#253); an untitled one counts when the CI that completed last by
+    then is the newest created for its head (#180: a stale rerun's Deploy).
     """
     for run in runs:
         if run.get("head_branch") != branch or run.get("status") != "completed":

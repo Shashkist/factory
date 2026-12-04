@@ -179,7 +179,7 @@ def test_a_pending_deploy_with_older_deploys_is_one_compare_not_one_per_deploy()
         compares.append(args[1])
         return gh(args)
 
-    ci = [run(1, "b", created=1, updated=2)]
+    ci = [run(1, "a", created=1, updated=2)]  # at an older commit than the asked one
     older = [deploy(100 - i, "a", 10 + i) for i in range(50)]  # older commits' Deploys
     newest_first = [run(200, "b", "in_progress", None, created=5), *older]
     assert shipping.decide(newest_first, "b", "main", counting, ci_runs=ci)[0] == "pending"
@@ -208,6 +208,28 @@ def test_a_title_naming_the_asked_commit_counts_when_the_ci_is_stale() -> None:
     for named, verdict in ((b, "green"), (c, "green"), (a, "pending"), ("short", "pending")):
         d = {**deploy(9, b, 21), "name": "Deploy " + named}
         assert shipping.decide([d], b, "main", long_gh, ci_runs=ci)[0] == verdict
+
+
+def test_a_titled_stale_deploy_is_decided_by_its_title_and_does_not_read_the_ci_history() -> None:
+    a, b = "a" * 40, "b" * 40
+    reads: list[int] = []
+
+    def history() -> Any:
+        yield run(3, b, created=3, updated=4)
+        reads.append(1)  # anything past the newest CI run is the history being read
+        yield run(1, a, created=1, updated=20)
+
+    own = {**deploy(8, b, 5), "name": "Deploy " + b, "conclusion": "failure"}
+    stale = {**deploy(9, b, 21), "name": "Deploy " + a}
+
+    def long_gh(args: list[str]) -> str:
+        return json.dumps({"status": "behind"})
+
+    # the stale Deploy's title names an older commit: skipped, its own failed Deploy decides
+    ci = shipping._Memo(history())
+    verdict = shipping.decide([stale, own], b, "main", long_gh, ci_runs=ci)[0]
+    assert verdict == "red"
+    assert reads == []
 
 
 def test_a_deploy_whose_head_has_no_ci_is_judged_by_the_newest_ci_before_it() -> None:
