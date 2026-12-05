@@ -1,10 +1,20 @@
 """Unit tests of the layer overlap rule and the opposite-rule normaliser (#267, D126)."""
 
+import argparse
+
 import pytest
 
 from factory_tools import lessons
 
 ROLES = list(lessons.ROLES)
+
+
+def test_default_factory_ledger_is_the_bundled_one_unless_a_file_is_explicit() -> None:
+    ns = argparse.Namespace
+    assert lessons._factory_path(ns(file=None, factory_file=None)) == lessons.BUNDLED
+    assert lessons._factory_path(ns(file="x.md", factory_file=None)) is None
+    assert str(lessons._factory_path(ns(file="x.md", factory_file="f.md"))) == "f.md"
+    assert lessons.BUNDLED.is_file()
 
 
 @pytest.mark.parametrize("other", ["factory", "project", *ROLES])

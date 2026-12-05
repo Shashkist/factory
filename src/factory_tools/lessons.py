@@ -279,6 +279,14 @@ def opposite(a: str, b: str) -> bool:
     return False
 
 
+def _factory_path(args: argparse.Namespace) -> Path | None:
+    """``--factory-file``, else the bundled ledger; an explicit ``--file`` alone means that ledger
+    only (older callers pin its exact output), so then there is no default factory ledger."""
+    if args.factory_file:
+        return Path(args.factory_file)
+    return None if args.file else BUNDLED
+
+
 def factory_entries(path: Path) -> list[Entry]:
     """The ``layer: factory`` entries of a ledger file (none when it is missing)."""
     if not path.is_file():
@@ -325,8 +333,8 @@ def _list(args: argparse.Namespace) -> int:
         return 0
     own = [e for e in entries if e.layer not in ROLES or e.layer == args.role]
     shown = [(e, e.layer == "factory") for e in own]
-    fpath = Path(args.factory_file or BUNDLED)
-    if not (path.is_file() and fpath.resolve() == path.resolve()):
+    fpath = _factory_path(args)
+    if fpath and not (path.is_file() and fpath.resolve() == path.resolve()):
         shown += [(e, True) for e in factory_entries(fpath)]
     shown = [t for t in shown if t[0].status in ("open", "enforced")]
     shown.sort(key=lambda t: (t[0].status != "open", -t[0].count, t[0].number))
@@ -338,10 +346,12 @@ def _list(args: argparse.Namespace) -> int:
 
 
 def _conflict(
-    args: argparse.Namespace, cause: str, entries: list[Entry], factory_file: Path
+    args: argparse.Namespace, cause: str, entries: list[Entry], factory_file: Path | None
 ) -> str | None:
     """The id of an overlapping live entry of another cause that this lesson contradicts."""
-    others = [(e, "") for e in entries] + [(e, " [factory]") for e in factory_entries(factory_file)]
+    others = [(e, "") for e in entries] + [
+        (e, " [factory]") for e in (factory_entries(factory_file) if factory_file else [])
+    ]
     for e, mark in others:
         if e.status not in ("open", "enforced", "verified"):
             continue
@@ -402,7 +412,7 @@ def _add(args: argparse.Namespace) -> int:
                 print(f"lessons: --{name} must not be blank")
                 return 2
     if known is None:
-        other = _conflict(args, cause, entries, Path(args.factory_file or BUNDLED))
+        other = _conflict(args, cause, entries, _factory_path(args))
         if other:
             print(f"lessons: refused, conflicts with {other}")
             return 2
