@@ -220,6 +220,10 @@ def _gh(*args: str, stdin: str | None = None) -> str:
     return r.stdout
 
 
+# Optional candidate fields that reach a gh call or the report: strings when present.
+_TEXT_FIELDS = ("body", "repo", "public_title", "public_body")
+
+
 def parse_candidates(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
     """The candidates ranked (p0 first, ties in file order), and the problems found."""
     if not isinstance(raw, list):
@@ -230,7 +234,8 @@ def parse_candidates(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
         title = raw_title.strip() if isinstance(raw_title, str) else ""
         name = title or f"candidate {i + 1}"
         if not title:
-            bad.append(f"{name}: " + ("no title" if not raw_title else "title is not a string"))
+            wrong = bool(raw_title) and not isinstance(raw_title, str)
+            bad.append(f"{name}: " + ("title is not a string" if wrong else "no title"))
         elif not isinstance(c.get("priority"), str) or c["priority"] not in RANK:
             bad.append(f"{name}: priority is not p0, p1 or p2")
         elif not isinstance(c.get("verify_by"), str) or not _VERIFY.fullmatch(c["verify_by"]):
@@ -239,10 +244,10 @@ def parse_candidates(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
             not isinstance(c["kind"], str) or c["kind"] not in KINDS
         ):
             bad.append(f"{name}: kind is not methodology or code")
-        elif c.get("body") is not None and not isinstance(c["body"], str):
-            bad.append(f"{name}: body is not a string")
-        elif c.get("repo") is not None and not isinstance(c["repo"], str):
-            bad.append(f"{name}: repo is not a string")
+        elif nope := next(
+            (k for k in _TEXT_FIELDS if c.get(k) is not None and not isinstance(c[k], str)), None
+        ):
+            bad.append(f"{name}: {nope} is not a string")
         else:
             good.append({**c, "title": title})
     return sorted(good, key=lambda c: RANK[c["priority"]]), bad
@@ -470,7 +475,7 @@ def _run_actions(args: Any) -> int:
                     "--json", "number,title",
                 )  # fmt: skip
                 known[repo] = {
-                    str(i.get("title")): i.get("number") for i in json.loads(out or "[]")
+                    str(i.get("title")).strip(): i.get("number") for i in json.loads(out or "[]")
                 }
             title, text_sent = texts[id(c)]
             if title in known[repo]:
