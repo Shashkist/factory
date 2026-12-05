@@ -24,7 +24,7 @@ def read_stdin(timeout: float | None = None, binary: bool = False) -> str | None
 
     def read() -> None:
         buf = getattr(sys.stdin, "buffer", None) if binary else None
-        box.append(buf.read().decode("utf-8", errors="replace") if buf else sys.stdin.read())
+        box.append(buf.read().decode("utf-8-sig", errors="replace") if buf else sys.stdin.read())
 
     t = threading.Thread(target=read, daemon=True)
     t.start()

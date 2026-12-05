@@ -28,10 +28,12 @@ _IP = re.compile(rf"(?<![\d.])(({_OCTET}\.{_OCTET}\.{_OCTET})\.{_OCTET})(?!\d|\.
 # loopback, "this host" and the documentation ranges are not private addresses
 _PUBLIC_IP = ("0.", "127.", "192.0.2.", "198.51.100.", "203.0.113.")
 # a user's home folder under any spelling: the drive form (C:\Users, C:\\Users, c:/users), Git Bash
-# /c/Users, WSL /mnt/c/Users (any case for these), and the Unix /home and macOS /Users
+# /c/Users, WSL /mnt/c/Users (any case for these), and the Unix /home and macOS /Users with
+# either separator, also the WSL home as Windows sees it (\\wsl.localhost\<distro>\home and
+# \\wsl$\<distro>\home)
 _HOME = re.compile(
     r"(?i:[a-z]:[\\/]+users[\\/]+|(?<![\w.~-])/(?:mnt/)?[a-z]/users/)\w[\w.-]*"
-    r"|(?<![\w.~-])/(?:home|Users)/\w[\w.-]*"
+    r"|(?<![\w.~-])(?i:[\\/]{2}wsl(?:\.localhost|\$)[\\/]+[^\\/\s]+)?[\\/](?:home|Users)[\\/]\w[\w.-]*"
 )
 _SECRET = re.compile(
     r"\bgh[pos]_[A-Za-z0-9]{36,}"
@@ -273,6 +275,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def run_args(args: argparse.Namespace) -> int:
+    # both entry points (the console script and `python -m`) come here: a path the console code
+    # page cannot show must not turn a finding into a traceback
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     if args.hook:
         return _hook()
     if not args.paths and not args.staged:
@@ -309,9 +316,6 @@ def run_args(args: argparse.Namespace) -> int:
 
 def run(argv: Sequence[str]) -> int:
     """Entry for ``__main__``: this command without the rest of the CLI tree."""
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(errors="replace")
     parser = argparse.ArgumentParser(prog="factory-tools sense")
     add_arguments(parser)
     return run_args(parser.parse_args(argv))
