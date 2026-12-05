@@ -975,7 +975,7 @@ def _commit_reasons(
     exam_paths: list[str] | None = None,
     ci_paths: list[str] | None = None,
     ci_workflow: str | None = None,
-    decisions: str = DECISIONS,
+    decisions: str | None = DECISIONS,
     seen: list[str] | None = None,
 ) -> list[str]:
     """Exam-with-code mixing per commit, CI rounds, and (with globs given) exam with CI surface.
@@ -1008,16 +1008,14 @@ def _commit_reasons(
         ))
     if seen is not None:
         seen += all_names
+    wf = ci_workflow or _ci_workflow()
     try:
-        shas = _ci_run_shas(
-            run, repo, pr.get("headRefName") or "", ci_workflow or _ci_workflow()
-        )
+        shas = _ci_run_shas(run, repo, pr.get("headRefName") or "", wf)
     except _READ_ERRORS as e:
         reasons.append(f"ci rounds cannot be read: {_read_error(e)}")
     else:
         head = str(pr.get("headRefOid") or "").lower()
         if head and head not in shas:
-            wf = ci_workflow or _ci_workflow()
             reasons.append(f"ci rounds cannot be read: no {wf} run for head {head[:7]}")
         ci_rounds = _count_rounds(kinds, shas)
         if ci_rounds > MAX_CI_ROUNDS:
@@ -1071,8 +1069,8 @@ def decide(
     appended to `notes`.
     """
     gh = claims.scoped(run, repo)
-    # An outside path is still read for entries but matches no repository file.
-    decisions_file = _decisions_path(decisions) or "<outside>"
+    # The normalised path (None when outside the root: it matches no repository file) is used
+    # only by the CI round counter; the verdict coverage reads the path as given.
     fields = (
         "number,author,body,headRefName,headRefOid,isCrossRepository,commits,statusCheckRollup,comments,"
         "url,closingIssuesReferences,baseRefName"
@@ -1094,7 +1092,7 @@ def decide(
         reasons.append("cross-repository pull request")
 
     verdicts = _verdicts(pr.get("comments") or [], author)
-    covered = _covering(pr, run, repo, decisions_file)
+    covered = _covering(pr, run, repo, decisions)
     for_head = [v for v in verdicts if any(o.startswith(v[2]) for o in covered)]
     if not for_head or for_head[-1][1] != "APPROVE":
         reasons.append(f"no APPROVE verdict for head {head[:7]}")
@@ -1148,7 +1146,8 @@ def decide(
     names: list[str] = []
     reasons += _count_reasons(pr, run, repo)
     reasons += _commit_reasons(
-        pr, run, repo, exam_paths, ci_paths, decisions=decisions_file, seen=names, ci_workflow=ci
+        pr, run, repo, exam_paths, ci_paths, decisions=_decisions_path(decisions), seen=names,
+        ci_workflow=ci,
     )
     if heavy:
         reasons += _heavy_reasons(
