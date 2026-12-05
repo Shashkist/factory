@@ -11,11 +11,11 @@ merge_gate_world.py, as the #214 exam does. The contract is D89 with its #245 am
   reason.
 * Item 3: the decisions path is read as a repository-relative POSIX path: `./docs/...`,
   backslashes and an absolute path inside the working directory all mean
-  docs/factory/DECISIONS.md, so a decisions-only commit still never counts as a round. A path
-  outside the repository (D89 amendment) is still read for its decision entries but matches no
-  repository file: a commit that touches only docs/factory/DECISIONS.md is then not
-  decisions-only and counts as a round (stricter, never a HOLD of its own; older gate exams pass
-  an absolute path outside the working directory and still merge).
+  docs/factory/DECISIONS.md, so a decisions-only commit still never counts as a round. Under
+  D131 a path outside the repository is only the file read for the decision entries; the
+  repository path a decisions-only commit must touch comes from the base profile
+  (owner_files.decisions, default docs/factory/DECISIONS.md), so a push touching only that path
+  is not a round, and a push touching any other file still is.
 
 Item 4 (runs on SHAs that left the PR's commit list are not counted) is documentation only.
 The counter cases keep today's behaviour: a head with a run merges, and a decisions-only commit

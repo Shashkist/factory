@@ -248,8 +248,8 @@ def test_criterion_3_each_commit_is_fetched_once_per_gate_run(tmp_path, commits,
 
 # ---- review round 1, finding 1: --decisions names where the D-entries are read, not the path ----
 # A decisions-only commit must touch: that comes from the base profile (default without one).
-# NOTE: the #245 exam pins the older reading for a path outside the repository (the commit is a
-# round); the cases here are the reading the review asked for.
+# NOTE (D131): the #245 exam agrees: an outside --decisions is only the file read, and the push
+# touching the base profile's path (default docs/factory/DECISIONS.md) is not a round.
 
 LIMIT_CI = "ci round 6 is over the limit of 5"
 CI_ROUND = "ci round"
