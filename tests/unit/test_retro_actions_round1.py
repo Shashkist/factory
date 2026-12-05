@@ -75,6 +75,44 @@ def test_titles_are_stripped_before_matching_and_creating() -> None:
     assert bad == [] and ranked[0]["title"] == "Fix x"
 
 
+@pytest.mark.parametrize(
+    "bad", [{"public_title": ["X"]}, {"public_body": {"a": 1}}, {"public_title": 5}]
+)
+def test_a_badly_typed_public_field_exits_2_before_any_gh_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: dict[str, Any]
+) -> None:
+    ok = {"public_title": "Pt", "public_body": "Pb"}
+    cand = {**_cand("x", kind="methodology"), **ok, **bad}
+    (tmp_path / "c.json").write_text(json.dumps([cand]), encoding="utf-8")
+    (tmp_path / "r.md").write_text("## 9. X\n", encoding="utf-8")
+    calls: list[Any] = []
+    monkeypatch.setattr(rr, "_gh", lambda *a, **k: calls.append(a) or "[]")
+    args = _args(tmp_path)
+    args.visibility = "private"
+    assert rr.run_actions(args) == 2 and calls == []
+
+
+def test_an_open_issue_title_is_stripped_before_matching(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "c.json").write_text(json.dumps([_cand("t1")]), encoding="utf-8")
+    (tmp_path / "r.md").write_text("## 9. X\n", encoding="utf-8")
+    calls: list[Any] = []
+
+    def fake(*args: str, stdin: str | None = None) -> str:
+        calls.append(args)
+        return json.dumps([{"number": 5, "title": "t1 "}]) if args[:2] == ("issue", "list") else ""
+
+    monkeypatch.setattr(rr, "_gh", fake)
+    assert rr.run_actions(_args(tmp_path)) == 0
+    assert not any(a[:2] == ("issue", "create") for a in calls)
+
+
+def test_a_blank_title_says_no_title() -> None:
+    _, bad = rr.parse_candidates([_cand("   ")])
+    assert bad == ["candidate 1: no title"]
+
+
 def test_a_failed_report_write_exits_1_with_one_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
