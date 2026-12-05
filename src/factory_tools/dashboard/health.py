@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 TILES = ("rounds", "red", "timeouts", "flakes", "lead", "actions", "lopen", "lenf")
@@ -10,7 +11,8 @@ TILES = ("rounds", "red", "timeouts", "flakes", "lead", "actions", "lopen", "len
 def _num(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    return float(value)
+    number = float(value)
+    return number if math.isfinite(number) else None
 
 
 def _dig(facts: dict[str, Any], *path: str) -> float | None:
@@ -73,4 +75,4 @@ def health(retros: list[dict[str, Any]]) -> dict[str, Any] | None:
             "value": None if v is None else round(v, 1),
             "trend": arrow(v, old.get(key)),
         }
-    return {"retros": len(retros), "tiles": tiles}
+    return {"tiles": tiles}

@@ -15,9 +15,9 @@ import shutil
 import statistics
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
 import yaml
@@ -171,6 +171,20 @@ def latest_runs(runs: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+_FACTS = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:-(\d+))?\.facts\.json$")
+
+
+def facts_order(names: Iterable[str]) -> list[str]:
+    """The facts file names (`<date>.facts.json`, `<date>-<n>.facts.json`) oldest first, by date
+    then number (no suffix is 1); other names are ignored."""
+    keyed = []
+    for name in names:
+        m = _FACTS.match(name)
+        if m:
+            keyed.append(((m.group(1), int(m.group(2) or 1)), name))
+    return [n for _, n in sorted(keyed)]
+
+
 def read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8") if path.is_file() else ""
 
@@ -284,6 +298,21 @@ class Source:
             print(f"warning: {name} of {self.repo} not read: {err}", file=sys.stderr)
             return ""
 
+    def _retro_folders(self) -> list[str]:
+        """Candidate retros folders of the repository: beside the decisions file of its profile
+        (`owner_files.decisions`), else `docs/factory/retros` then `.factory/retros`."""
+        try:
+            text = gh_run(["api", f"repos/{self.repo}/contents/.factory/factory.yaml",
+                           "-H", "Accept: application/vnd.github.raw"], self.token or None)
+            data = yaml.safe_load(text)
+            decisions = data["owner_files"]["decisions"]
+            if isinstance(decisions, str) and decisions.strip():
+                parent = PurePosixPath(decisions.replace("\\", "/")).parent
+                return [str(parent / "retros")]
+        except (RuntimeError, yaml.YAMLError, KeyError, TypeError):
+            pass
+        return ["docs/factory/retros", ".factory/retros"]
+
     def retro_facts(self) -> list[dict[str, Any]]:
         """The two newest committed retro facts (`retros/<date>.facts.json`), oldest first.
         A private repository is read only with the token; an unreadable file is skipped."""
@@ -293,26 +322,34 @@ class Source:
             if self.fixtures:
                 folder = self.fixtures / "retros"
                 found_files = folder.glob("*.facts.json") if folder.is_dir() else []
-                names = sorted(p.name for p in found_files)
-                texts = [read_text(folder / n) for n in names[-2:]]
+                names = facts_order(p.name for p in found_files)[-2:]
+                texts = [read_text(folder / n) for n in names]
             else:
-                base = f"repos/{self.repo}/contents/docs/factory/retros"
-                listing = gh_json(["api", base], self.token or None)
-                names = sorted(
-                    str(e["name"]) for e in listing
-                    if str(e.get("name", "")).endswith(".facts.json")
-                )
+                listing, base = None, ""
+                for path in self._retro_folders():
+                    base = f"repos/{self.repo}/contents/{path}"
+                    try:
+                        listing = gh_json(["api", base], self.token or None)
+                    except (RuntimeError, ValueError):
+                        continue
+                    if isinstance(listing, list):
+                        break
+                if not isinstance(listing, list):
+                    return []
+                names = facts_order(str(e.get("name", "")) for e in listing)[-2:]
                 texts = [gh_run(["api", f"{base}/{n}", "-H", "Accept: application/vnd.github.raw"],
-                                self.token or None) for n in names[-2:]]
+                                self.token or None) for n in names]
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError) as err:
             print(f"warning: retro facts of {self.repo} not read: {type(err).__name__}",
                   file=sys.stderr)
             return []
         found = []
-        for text in texts:
+        for name, text in zip(names, texts, strict=True):
             try:
                 data = json.loads(text)
-            except ValueError:
+            except ValueError as err:
+                print(f"warning: retro facts {name} of {self.repo} skipped: {type(err).__name__}",
+                      file=sys.stderr)
                 continue
             if isinstance(data, dict):
                 found.append(data)
