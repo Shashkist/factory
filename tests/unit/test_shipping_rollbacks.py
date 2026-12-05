@@ -109,9 +109,10 @@ def test_cancelled_dispatch_naming_the_head_or_nothing_is_green(named: str | Non
     assert verdict([rollback(named, n=25, conclusion="cancelled"), HEAD]) == "green"
 
 
-def test_cancelled_run_that_is_not_a_dispatch_is_green() -> None:
-    cancelled = run(25, sha="aaaaaaa", title="Deploy aaaaaaa", conclusion="cancelled")
-    assert verdict([cancelled, HEAD]) == "green"
+def test_cancelled_run_that_is_not_a_dispatch_is_judged_by_its_head() -> None:
+    older = run(25, sha="aaaaaaa", conclusion="cancelled")
+    assert verdict([older, HEAD]) == "pending"
+    assert verdict([run(25, conclusion="cancelled"), HEAD]) == "green"
 
 
 def test_dispatch_from_another_branch_is_pending_when_it_names_older_code() -> None:
@@ -152,3 +153,62 @@ def test_runs_lists_every_branch_by_event() -> None:
     list(shipping._runs(fake, 7, None, "workflow_dispatch"))
     path = "repos/{owner}/{repo}/actions/workflows/7/runs"
     assert seen == [path + "?event=workflow_dispatch&per_page=100&page=1"]
+
+
+# ---- the one rival predicate (D94 amendment 3)
+
+DONE = run(20, title="Deploy ccccccc", started=21, updated=22)
+
+
+def rival(candidate: dict[str, Any]) -> bool:
+    return shipping._is_rival(candidate, DONE, "ccccccc", "main", None, gh, {})
+
+
+def test_rival_untitled_dispatch_is_judged_by_head_on_any_branch() -> None:
+    assert rival(run(5, "aaaaaaa", event="workflow_dispatch", started=30, branch="topic"))
+    assert not rival(run(5, "ccccccc", event="workflow_dispatch", started=30, branch="topic"))
+
+
+def test_rival_ended_after_the_deploy_ended() -> None:
+    assert rival(run(5, "aaaaaaa", started=10, updated=30))
+    assert not rival(run(5, "aaaaaaa", started=10, updated=21))
+
+
+def test_rival_unfinished_counts_and_cancelled_counts() -> None:
+    assert rival(run(5, "aaaaaaa", started=10, updated=10, status="queued", conclusion=None))
+    assert rival(run(5, "aaaaaaa", started=30, conclusion="cancelled"))
+
+
+def test_rival_skipped_run_and_the_deploy_itself_are_not() -> None:
+    assert not rival(run(5, "aaaaaaa", started=30, conclusion="skipped"))
+    assert not rival(run(20, "aaaaaaa", started=30))
+
+
+def test_rival_other_event_on_another_branch_is_not() -> None:
+    assert not rival(run(5, "aaaaaaa", started=30, event="push", branch="topic"))
+    assert not rival(run(5, "aaaaaaa", started=30, event="pull_request"))
+
+
+def test_rival_descendant_is_not_and_diverged_title_is() -> None:
+    descendant = run(5, "bbbbbbb", started=30, event="workflow_dispatch", title="Deploy ccccccc")
+    assert not rival(descendant)
+    assert rival(run(5, "ccccccc", started=30, event="workflow_dispatch", title="Deploy 1234567"))
+
+
+def test_rival_compares_are_cached_per_commit() -> None:
+    known: dict[str, bool] = {}
+    calls: list[list[str]] = []
+
+    def counting(args: list[str]) -> str:
+        calls.append(args)
+        return gh(args)
+
+    for n in (5, 6, 7):
+        shipping._is_rival(run(n, "aaaaaaa", started=30), DONE, "ccccccc", "main", None,
+                           counting, known)
+    assert len(calls) == 1
+
+
+def test_rival_title_of_a_run_that_is_not_a_dispatch_is_ignored() -> None:
+    stale = run(5, "ccccccc", started=30, title="Deploy aaaaaaa")
+    assert not rival(stale)

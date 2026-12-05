@@ -155,19 +155,26 @@ def _titled(run: dict[str, Any], pattern: re.Pattern[str] = _TITLE) -> str | Non
     return match.group(1) if match else None
 
 
-def _dispatch_counts(run: dict[str, Any], sha: str, gh: Gh) -> bool:
+def _not_older(sha: str, commit: str, gh: Gh, known: dict[str, bool]) -> bool:
+    """``commit`` is ``sha`` or a descendant of it; a failed compare counts as not (cached)."""
+    if commit not in known:
+        try:
+            known[commit] = commit == sha or _compare(gh, sha, commit) in _AHEAD
+        except RuntimeError:
+            known[commit] = False
+    return known[commit]
+
+
+def _dispatch_counts(
+    run: dict[str, Any], sha: str, gh: Gh, known: dict[str, bool] | None = None
+) -> bool:
     """#250: a dispatched Deploy naming a commit counts only for the asked commit or a descendant.
 
     The title may carry a short sha (7 to 40 hex). A commit that is older, diverged or that
     GitHub does not know does not count, and the caller stops the scan.
     """
     named = _titled(run, _DISPATCH_TITLE)
-    if named is None or named == sha:
-        return True
-    try:
-        return _compare(gh, sha, named) in _AHEAD
-    except RuntimeError:
-        return False
+    return named is None or _not_older(sha, named, gh, {} if known is None else known)
 
 
 def _names_commit(run: dict[str, Any], ci_head: str, gh: Gh) -> bool:
@@ -197,37 +204,35 @@ def _started(run: dict[str, Any]) -> datetime:
     return _parse(run.get("run_started_at") or run["updated_at"])
 
 
-def _may_have_deployed_older(
+def _ended(run: dict[str, Any]) -> datetime:
+    return _parse(run["updated_at"])
+
+
+def _is_rival(
     run: dict[str, Any], done: dict[str, Any], sha: str, branch: str, repo: str | None,
     gh: Gh, known: dict[str, bool],
 ) -> bool:
-    """#275: ``run`` is newer than ``done`` (the run that decided) and may have deployed older code.
+    """#275 (D94 amendment 3): ``run`` may have deployed older code after or while ``done`` did.
 
-    A dispatch naming an older, diverged or unreadable commit counts when it is unfinished, or
-    ran after ``done`` began (finished, failed or cancelled), on any branch. A completed run
-    that is not a dispatch counts when it is on the default branch, ran after ``done`` began and
-    its head is not ``sha`` or a descendant (a re-run of an older Deploy).
+    A rival is a Deploy run other than ``done`` that (a) may have deployed a commit that is
+    neither ``sha`` nor a descendant (a dispatch titled ``Deploy <sha>``: that commit; any other
+    run: its head), and (b) is unfinished, started after ``done`` started, or ended after it
+    ended, whatever its conclusion. Dispatches count from any branch; other runs only on the
+    default branch (not pull requests). Skipped runs deployed nothing.
     """
     if run.get("id") == done.get("id") or not _ours(run, repo):
         return False
-    if run.get("event") == "workflow_dispatch":
-        if run.get("status") == "completed" and _started(run) <= _started(done):
-            return False
-        return not _dispatch_counts(run, sha, gh)
-    if (
+    if run.get("event") != "workflow_dispatch" and (
         run.get("head_branch") != branch or run.get("event") in _PR_EVENTS
-        or run.get("status") != "completed"
-        or (run.get("conclusion") != "success" and run.get("conclusion") not in _RED)
-        or _started(run) <= _started(done)
     ):
         return False
-    head = str(run["head_sha"])
-    if head not in known:
-        try:
-            known[head] = head == sha or _compare(gh, sha, head) in _AHEAD
-        except RuntimeError:
-            known[head] = False
-    return not known[head]
+    if run.get("status") == "completed" and (
+        run.get("conclusion") == "skipped"
+        or (_started(run) <= _started(done) and _ended(run) <= _ended(done))
+    ):
+        return False
+    named = _titled(run, _DISPATCH_TITLE) if run.get("event") == "workflow_dispatch" else None
+    return not _not_older(sha, named or str(run["head_sha"]), gh, known)
 
 
 def decide(
@@ -252,9 +257,10 @@ def decide(
     a Deploy titled ``Deploy <full sha>`` counts when the title names that CI run's head or a
     descendant, and only then (#253); an untitled one counts when the CI that completed last by
     then is the newest created for its head (#180: a stale rerun's Deploy). With ``rivals``
-    (every run that may have deployed, any branch), a green answer needs none of them to be
-    newer than the deciding run and to have possibly deployed older code (#275).
+    (every run that may have deployed, any branch), a green answer needs none of them to be a
+    rival of the deciding run (``_is_rival``, #275).
     """
+    known: dict[str, bool] = {}  # commit: is it the asked commit or a descendant (one answer)
     for run in runs:
         if run.get("head_branch") != branch or run.get("status") != "completed":
             continue
@@ -267,7 +273,7 @@ def decide(
         # #250: checked before the time and ancestry rules, so a rollback created before the
         # head's CI ended is not skipped; the server may run an older commit, and an older green
         # Deploy proves nothing.
-        if run.get("event") == "workflow_dispatch" and not _dispatch_counts(run, sha, gh):
+        if run.get("event") == "workflow_dispatch" and not _dispatch_counts(run, sha, gh, known):
             break
         head = run["head_sha"]
         if head != sha:
@@ -287,8 +293,7 @@ def decide(
         if run["conclusion"] != "success":
             return RED, None
         if rivals is not None:
-            known: dict[str, bool] = {}
-            if any(_may_have_deployed_older(r, run, sha, branch, repo, gh, known) for r in rivals):
+            if any(_is_rival(r, run, sha, branch, repo, gh, known) for r in rivals):
                 return PENDING, None
         return GREEN, run["updated_at"]
     return PENDING, None
