@@ -380,18 +380,20 @@ The lessons ledger (D73): one Markdown file per repository, `<folder of the prof
 ### `factory-tools lessons add`
 
 ```
-factory-tools lessons add --cause SLUG --title T --what W --root-cause R --rule RULE --enforced-by E --link L [--link L ...] [--date D] [--file PATH]
+factory-tools lessons add --cause SLUG --title T --what W --root-cause R --rule RULE --enforced-by E --link L [--link L ...] [--date D] [--layer LAYER] [--about SLUG] [--file PATH] [--factory-file PATH]
 ```
+
+`--layer` is one of `factory`, `project` (default), `manager`, `exam-writer`, `implementer`, `reviewer`, `retro`; it is written as a `layer:` line, and an unknown value is refused (exit 2, nothing written), also on a recurrence, which keeps the existing entry's layer. `--about SLUG` writes an `about:` line. A new cause is refused (exit 2, ledger unchanged, the message names the other entry, for example `L3`) when an overlapping entry of a different cause conflicts with it. Considered are the `open`, `enforced` and `verified` entries of the ledger and the `layer: factory` entries of the factory ledger (`--factory-file`, default the ledger bundled with the tools); `retired` entries never conflict. Layers overlap when one is `factory`, both are equal, or one is `project` and the other a role; two different roles never overlap. The conflict is the same `about:` key, or exact opposite rules: lowercased, whitespace collapsed, trailing punctuation dropped, one rule equals the other with a leading `never `, `do not ` or `don't ` in front, or with `always ` replaced by `never `. The same cause is a recurrence first, never a conflict. No model is called.
 
 Appends the next `L<n>` right after the last entry (in a ledger with no entry yet: before the first free block that follows the first `## ` heading's block; the closing block stays last; in a `# Lessons` / `## Summary` shape the first entry goes after the first `## ` block) (`open`, or `enforced` when `--enforced-by` is not `prose only`; `count: 1`). A known `cause` adds no entry: it adds 1 to `count`, appends the links, reopens a `verified` or `retired` entry and prints `L<n> recurred (count <k>)`. A `--link` with a comma, a blank `--rule` or `--enforced-by`, a value with a newline, or a ledger with an unclosed code fence is refused (exit 2, ledger untouched). Lines in a fenced code block (three backticks or tildes, indented at most three spaces) are text, keys included, and `check` reports an unclosed fence: a `## L<n>` there is not an entry for `add`, `list` or `check`. The ledger is encoded to UTF-8 before anything is written and replaced through a temp file, so a value that cannot be encoded (a lone surrogate) exits 2 with a one-line error and leaves the ledger as it was (none is created). A recurrence of a known cause ignores a blank `--rule` / `--enforced-by` (a new cause still refuses them), and trims new links before comparing them with the stored ones: stored links first, then the new ones, without duplicates. Entries hold no secret, personal data or raw error text (the reviewer checks).
 
 ### `factory-tools lessons list`
 
 ```
-factory-tools lessons list [--orient [--cap N]] [--file PATH]
+factory-tools lessons list [--orient [--cap N] [--role ROLE]] [--file PATH] [--factory-file PATH]
 ```
 
-Prints `L<n> [<status>] <rule> (enforced by: ...; seen <count>x)`. With `--orient` only `open` and `enforced` entries, open first, then highest count, then number, at most `--cap` (default 15), followed by `... <k> more: factory-tools lessons list`.
+Prints `L<n> [<status>] <rule> (enforced by: ...; seen <count>x)`. With `--orient` only `open` and `enforced` entries, open first, then highest count, then number, at most `--cap` (default 15), followed by `... <k> more: factory-tools lessons list`. An entry without a `layer:` line is `project`. With `--orient` the `layer: factory` entries of the factory ledger (`--factory-file`, default the one shipped inside the package as `factory_lessons.md`) are listed too, with `[factory]` after the id; `--role ROLE` adds the local entries of that role's layer (other roles' never appear, and without `--role` no role lesson does). Everything counts toward the one `--cap`. `check` also reports an unknown `layer` value.
 
 ### `factory-tools lessons check`
 
@@ -462,6 +464,14 @@ factory-tools retro report check FILE
 ```
 
 `check` exits 0 for a valid report: a `status: complete` or `status: unfinished` line in the first 15 lines, the nine headings in order (any heading level, the text after the number compared case-insensitively), and a link in every list item under heading 2 (`#<n>`, an `http(s)://` URL, `D<n>` or `L<n>`). Exit 1 with every problem on stderr, 2 when the file cannot be read.
+
+#### `factory-tools retro report lessons`
+
+```
+factory-tools retro report lessons --ledger PATH [--ledger PATH ...] --since YYYY-MM-DD
+```
+
+Lists the lessons of the ledgers dated on or after `--since`, one heading line `## <layer>` per layer in the order `factory`, `project`, `manager`, `exam-writer`, `implementer`, `reviewer`, `retro` (empty layers skipped; an entry with no `layer:` line is `project`), and under it one `L<n> <title>` line per lesson. The retro uses it to decide which layer each new lesson belongs to. Exit 2 without `--ledger` or `--since`, or for an unreadable file.
 
 ### `factory-tools retro drift`
 

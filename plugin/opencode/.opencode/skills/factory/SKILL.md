@@ -94,6 +94,8 @@ For every open question: the spec says, then the decisions file says, then resea
 
 ## 5 - Exam, build, check (make, check, fix)
 
+Every role you dispatch (`exam-writer`, `implementer`, `reviewer`, and the others) gets, in its brief, the output of `factory-tools lessons list --orient --role <role>`: the factory lessons, the project lessons and that role's own lessons, so each agent starts from the rules that apply to it.
+
 1. The exam comes before code. Dispatch the `exam-writer` agent with the issue and the spec sections. It commits acceptance tests under the exam globs of the repository the issue belongs to (the ones printed under "This project", or from that repository's own rendered profile).
 2. Dispatch the `implementer` agent (worktree) with the issue, the exam and the relevant rules. It makes everything pass locally.
 3. Push and open a PR: title `feat(area): ... (#n)`, body = what / why / how verified / `Closes #n` (a step PR of a larger issue may use a line that is only `Part of #n` instead; the merge gate still checks the claim on that issue). Label the issue in-review.
