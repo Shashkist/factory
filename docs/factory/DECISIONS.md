@@ -1932,3 +1932,16 @@ in force · factory · 2026-12-06 · revertible
 **Why.** Fail closed is the point of the issue (a private repository must never leak through an unanswered question); the older exams were written before the answer existed and assumed "listed public" meant public, so they need the answer they implicitly assumed, not a looser rule.
 **Alternatives.** Fall back to the repositories list when `gh` is missing (fails open, the leak #301 closes); skip the check when no token is set (the same leak on every runner without a token); loosen the 36 cases (weaker exams for no gain).
 **Revert.** Revert the #301 squash commit: live steps go back to the repositories list alone and the fake `gh` in the older exams becomes unused.
+
+## D133 · #417: inner jobs of a called workflow are a repeat only within one call instance, through the called file's `needs` at the `uses:` pin, recursively, else timing
+in force · factory · 2026-12-06 · revertible
+
+**Context.** #417 (from D130 amendment 6). PR #419 round 1 (CHANGES at 830d906) found that the first fix collapses inner jobs of different matrix instances of one calling job (`acceptance (3.11) / exam` vs `acceptance (3.12) / gate`), losing a real flake, and stops one level down for nested reusable workflows, where a readable file then answers worse than timing.
+**Decision.** The general rule: two failed jobs are a repeat exactly when one needs the other, judged at the deepest level where both still share one call instance.
+1. Two failed jobs are compared through a called workflow only when their shown names share the same call-instance prefix (the calling job's shown name, matrix values included, up to its ` / `). Different instances, or different calling jobs, are never a repeat. Strip the prefix the calling job's shown name matched, not the first ` / ` (a `name:` containing ` / ` stays intact).
+2. Within one call instance, the called file's `needs` decide. When both inner names map to the same single inner job that itself has `uses:`, recurse into that file the same way. A local `./` path is read in the repository and at the ref of the file that names it (the scanned repository at the run's head SHA at the top level; inside a remote file, that repository at that file's ref). A remote `owner/repo/path@ref` is read in that repository at that ref (the pin GitHub ran), as of the scan; a mutable ref may have moved since, which docs/tools.md says.
+3. Anything that cannot be decided (file unreadable, an inner name mapping to nothing or to several jobs, a malformed `uses:` without owner/repo/path, a non-string `uses:`) falls back to timing, never to "not a repeat" and never a crash. The ref is URL-encoded in the contents call.
+4. Each file is read at most once per (repository, path, ref) per scan.
+**Why.** An unreadable file already yields timing; a readable one must never give a worse answer. A lost flake is the side D130 amendment 6 rules out, so anything unsure errs to timing or to counting both.
+**Alternatives.** Timing only for every ` / ` pair (simpler, but ignores a readable `needs`, and the #417 exam's needs-beats-timing case asks for it); read local called files at the caller's ref only (wrong inside a remote file).
+**Revert.** Revert the #417 squash commit; the scan goes back to D130 amendment 6 (both inner jobs count).
