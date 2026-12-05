@@ -20,10 +20,14 @@ wording (`frag`). It holds when one sentence of its subsection contains the word
 before the wording in that sentence is a qualifier or negation word (usually, unless, not,
 no longer, only, may, if, ...), and what follows the wording is only what the clause allows
 (by default nothing but the full stop, so "... unless that client agrees" fails). No other
-sentence may talk about the clause's subject (its `anchor`) without being a valid clause
-sentence itself, which catches a separate added sentence such as "Watched items are copied
-into the ledger too". The check takes the document text as an argument, so a mutated copy can
-be fed to it. The real texts must pass; every mutation (the eight of the issue, plus five
+sentence anywhere in the whole of section 20 or of docs/retro.md (not only the clause's
+subsection) may talk about the clause's subject (its `anchor`, which every clause has)
+without being a valid clause sentence itself, which catches a separate added sentence such as
+"Watched items are copied into the ledger too" under Ledger, or "A third pass may resume it
+again" under Limits. The resume bound in the role and the skill must say, unqualified, "is
+marked `status: complete`" (a negation or qualifier before or after it fails). The check
+takes the document text as an argument, so a mutated copy can be fed to it. The real texts
+must pass; every mutation (the eight of the issue, four added-sentence cases, plus six
 generic weakenings of every clause) is applied to an in-memory copy, must really change the
 text, and must make the check fail. Two clauses of the issue are not literal quotes of the
 spec and are read as: "is never closed as complete" is a negation of "is closed as complete"
@@ -115,6 +119,11 @@ def topic_sentences(text: str, doc: str, topic: str) -> list[str]:
     return sentences(fenced_out(subsection(text, topic, levels)))
 
 
+def all_sentences(text: str) -> list[str]:
+    """Every sentence of the whole document (section 20, or docs/retro.md), whatever its heading."""
+    return sentences(fenced_out(text))
+
+
 # ------------------------------------------------------------ criterion 1: role and skill
 
 FILES = {"role": ROLE, "skill": SKILL}
@@ -138,18 +147,119 @@ def test_resume_bound_one_pass_per_run_two_passes_per_retro(who: str) -> None:
     assert re.search(r"second\s+pass", text, re.I), f"{who}: the resuming pass is not the second"
 
 
+MARKED_COMPLETE = "is marked `status: complete`"  # literal wording of the bound
+NEGATION_RX = re.compile(r"\b(?:not|never|no\s+longer|don't|do\s+not|unless|until)\b", re.I)
+
+
+def marked_complete_ok(sentence: str) -> bool:
+    """The sentence says, unqualified, that the unfinished report is marked `status: complete`."""
+    if not re.search(r"unfinished", sentence, re.I):
+        return False
+    if not re.search(r"second\s+pass|two\s+passes", sentence, re.I):
+        return False
+    m = re.search(r"is marked `status: complete\b`", sentence)
+    if not m:
+        return False
+    pre, post = sentence[: m.start()], sentence[m.end() :]
+    return not QUALIFIER_RX.search(pre) and not QUALIFIER_RX.search(post)
+
+
 @pytest.mark.parametrize("who", list(FILES))
 def test_resume_bound_unfinished_after_second_pass_is_marked_complete(who: str) -> None:
     sents = sentences(read(FILES[who]))
+    ok = [s for s in sents if marked_complete_ok(s)]
+    assert ok, (
+        f"{who}: no unqualified sentence says a report still unfinished after the second pass "
+        f"{MARKED_COMPLETE}"
+    )
+
+
+@pytest.mark.parametrize("who", list(FILES))
+def test_resuming_pass_is_called_the_second_pass(who: str) -> None:
     ok = [
         s
-        for s in sents
-        if re.search(r"unfinished", s, re.I)
-        and re.search(r"second\s+pass|two\s+passes", s, re.I)
-        and re.search(r"complete", s, re.I)
+        for s in sentences(read(FILES[who]))
+        if re.search(r"\bresum\w*", s, re.I)
+        and re.search(r"second\s+pass", s, re.I)
+        and not NEGATION_RX.search(s)
     ]
-    assert ok, f"{who}: no sentence marks a report unfinished after the second pass complete"
-    assert not any(re.search(r"\bnever\b[^.]{0,40}complete", s, re.I) for s in ok), who
+    assert ok, f"{who}: no sentence calls the pass that resumes the report the second pass"
+
+
+@pytest.mark.parametrize("who", list(FILES))
+def test_resume_bound_allows_no_third_pass(who: str) -> None:
+    bad = [
+        s
+        for s in sentences(read(FILES[who]))
+        if re.search(r"third\s+pass|three\s+passes|more\s+than\s+two\s+passes", s, re.I)
+        and not re.search(r"\b(?:no|never|not|without)\b", s, re.I)
+    ]
+    assert not bad, f"{who}: a sentence allows a third pass: {bad[0][:160]}"
+
+
+def _numbered_steps(path: Path) -> list[str]:
+    steps = [
+        flat(m.group(0))
+        for m in re.finditer(r"^\d+\.\s.*?(?=^\d+\.\s|\n[ \t]*\n|\Z)", read(path), re.M | re.S)
+    ]
+    assert steps, f"{path.name} has no numbered steps"
+    return steps
+
+
+def _resumed_pass_marks_complete(step: str) -> bool:
+    """A sentence of the step names the resumed (second) pass and marks `status: complete`."""
+    for s in sentences(step):
+        i = s.find("`status: complete`")
+        if i < 0:
+            continue
+        if re.search(r"\bresumed\b", s, re.I) and re.search(r"second\s+pass", s, re.I):
+            if not NEGATION_RX.search(s[:i]):
+                return True
+    return False
+
+
+def test_role_step_marks_complete_and_notes_the_gap_in_a_resumed_pass() -> None:
+    ok = [
+        s
+        for s in _numbered_steps(ROLE)
+        if _resumed_pass_marks_complete(s)
+        and re.search(r"agenda\s+item\s+9", s, re.I)
+        and re.search(r"missing", s, re.I)
+    ]
+    assert ok, (
+        "no role step says: in a resumed pass (the second pass) mark `status: complete` and "
+        "write the agenda item 9 line naming the missing items"
+    )
+
+
+def test_skill_step_has_the_manager_close_a_resumed_report_that_comes_back_unfinished() -> None:
+    ok = [
+        s
+        for s in _numbered_steps(SKILL)
+        if re.search(r"\bmanager\b", s, re.I)
+        and re.search(r"\bunfinished\b", s, re.I)
+        and re.search(r"\bresumed\b", s, re.I)
+        and "`status: complete`" in s
+        and re.search(r"agenda\s+item\s+9", s, re.I)
+        and re.search(r"missing", s, re.I)
+    ]
+    assert ok, (
+        "no skill step says the manager marks `status: complete` and writes the agenda item 9 "
+        "line naming the missing items when a resumed report comes back unfinished"
+    )
+
+
+@pytest.mark.parametrize("what", ["cop", "commit"])
+def test_skill_dry_run_skips_the_facts_file_copy_and_its_commit(what: str) -> None:
+    ok = [
+        s
+        for s in sentences(read(SKILL))
+        if "--dry-run" in s
+        and re.search(r"facts", s, re.I)
+        and re.search(what, s, re.I)
+        and re.search(r"\b(?:skip\w*|no|not|nothing|neither|without)\b", s, re.I)
+    ]
+    assert ok, f"the skill does not say --dry-run skips the facts file ({what}): D108 contract"
 
 
 @pytest.mark.parametrize("who", list(FILES))
@@ -247,6 +357,13 @@ QUALIFIERS = (
 )
 QUALIFIER_RX = re.compile(rf"\b(?:{QUALIFIERS})\b", re.I)
 
+# A sentence that counts passes ("one pass", "second pass", "a third pass", "two passes", "pass
+# at most"). Plain mentions of "the pass" or "the first pass" are not about the bound.
+PASS_COUNT = (
+    r"\b(?:one|two|three|second|third|fourth|further|another|extra|more)\s+pass(?:es)?\b"
+    r"|\bpass(?:es)?\s+at\s+most\b"
+)
+
 # name -> dict(topic, frag (literal wording), tail (regex of what may follow, default nothing
 # but a full stop), anchor (regex of the subject: a sentence that matches it must itself be a
 # valid clause sentence), pre (regex of what may precede, default nothing qualifying)).
@@ -263,7 +380,7 @@ CLAUSES: dict[str, dict[str, str | None]] = {
             "advisory (#173), and the owner file and any issue say only that an advisory is "
             "waiting"
         ),
-        "anchor": r"advisory",
+        "anchor": r"\bdetails?\b.*\badvisory\b|\badvisory\b.*\bdetails?\b",
     },
     "holds no name, link or detail": {
         "topic": "privacy",
@@ -284,7 +401,7 @@ CLAUSES: dict[str, dict[str, str | None]] = {
         "topic": "cadence",
         "frag": "resumes it before any new claim",
         "tail": r";\s*an open incident p0 still comes first, ahead of the resume",
-        "anchor": r"resumes",
+        "anchor": r"resumes\s+it\s+before|before\s+any\s+new\s+claim",
     },
     "newest report marked complete": {
         "topic": "cadence",
@@ -300,12 +417,12 @@ CLAUSES: dict[str, dict[str, str | None]] = {
     "one pass per run, two passes per retro": {
         "topic": "limits",
         "frag": "Each run of a retro is one pass at most, and a retro spans at most two passes",
-        "anchor": None,
+        "anchor": PASS_COUNT,
     },
     "the resuming pass is the second pass": {
         "topic": "limits",
         "frag": "The pass that resumes it is the second pass",
-        "anchor": None,
+        "anchor": PASS_COUNT,
     },
     "unfinished after two passes is closed as complete": {
         "topic": "limits",
@@ -339,8 +456,9 @@ def clause_holds(text: str, doc: str, name: str) -> bool:
         return False
     anchor = c["anchor"]
     if anchor is None:
-        return True
-    for s in sents:
+        return False  # every clause names its subject; none is exempt from the scan
+    # The scan covers the whole document, not only the clause's own subsection.
+    for s in all_sentences(text):
         if re.search(str(anchor), s, FLAGS) and not any(clause_sentence_ok(s, n) for n in CLAUSES):
             return False
     return True
@@ -399,6 +517,29 @@ ISSUE_MUTATIONS: list[tuple[str, str, str]] = [
         "a vulnerability detail goes only to a private security advisory (#173)",
         "the details go to a public issue and a private security advisory (#173)",
     ),
+    # A contradicting sentence added away from the clause's own subsection or subject words.
+    (
+        "watched items not to the ledger",
+        "- A lesson that stays prose for two retros becomes an action item.",
+        "- A lesson that stays prose for two retros becomes an action item.\n"
+        "- Watched items are copied into the ledger too.",
+    ),
+    (
+        "no personal data",
+        "- New or updated ledger entries (#167).",
+        "- New or updated ledger entries (#167).\n"
+        "- Personal data may appear in the report when the owner allows it.",
+    ),
+    (
+        "one pass per run, two passes per retro",
+        "is the second pass.",
+        "is the second pass. A third pass may resume it again.",
+    ),
+    (
+        "the resuming pass is the second pass",
+        "is the second pass.",
+        "is the second pass. A third pass may resume it again.",
+    ),
 ]
 
 # Generic weakenings of every clause, built from its own wording: a qualifier or a negation
@@ -424,6 +565,10 @@ def _cases() -> list[tuple[str, str, str, str]]:
 
 
 MUTATIONS = _cases()
+
+
+def test_every_clause_has_an_anchor_so_added_sentences_are_scanned() -> None:
+    assert [n for n, c in CLAUSES.items() if not c["anchor"]] == []
 
 
 def test_every_clause_has_generic_mutations_and_the_issue_has_eight() -> None:
