@@ -343,8 +343,8 @@ def _base_workflow(gh: claims.Run, base: str, ci: str) -> tuple[set[str], str | 
 
 def _profile_rules(
     path: str | None, gh: claims.Run, base: str
-) -> tuple[str | None, str | None, str, list[str]]:
-    """The heavy_check, changes_check and ship.ci keys, and a HOLD reason for an unusable profile.
+) -> tuple[str | None, str | None, str, list[str], str]:
+    """The heavy_check, changes_check, ship.ci and owner_files.decisions keys, and HOLD reasons.
 
     `--profile PATH` wins: that file only. Without it the profile is the one of the gate's
     repository at the PR's base branch (D83); not found means no rule, any other failure holds.
@@ -355,14 +355,14 @@ def _profile_rules(
     else:
         remote = _remote_profile(gh, base)
         if remote is None:
-            return None, None, CI_DEFAULT, []
+            return None, None, CI_DEFAULT, [], DECISIONS
         if isinstance(remote, str):
-            return None, None, CI_DEFAULT, [remote]
+            return None, None, CI_DEFAULT, [remote], DECISIONS
         prof, problems = remote
     if prof is None:
         why = problems[0].message if problems else "invalid"
-        return None, None, CI_DEFAULT, [f"the profile cannot be used: {why}"]
-    return prof.heavy_check, prof.changes_check, prof.ship.ci, []
+        return None, None, CI_DEFAULT, [f"the profile cannot be used: {why}"], DECISIONS
+    return prof.heavy_check, prof.changes_check, prof.ship.ci, [], prof.owner_files.decisions
 
 
 def _remote_profile(gh: claims.Run, base: str) -> Any:
@@ -777,7 +777,30 @@ def _re_approved(
     return 0 <= at[0] < at[1]
 
 
-def _covering(pr: dict[str, Any], run: claims.Run, repo: str | None, decisions: str) -> list[str]:
+def _cached_files(
+    cache: dict[str, Any] | None, run: claims.Run, repo: str | None, oid: str
+) -> dict[str, Any]:
+    """`_commit_files`, fetched once per commit when a cache is given (errors are kept too)."""
+    if cache is None:
+        return _commit_files(run, repo, oid)
+    if oid not in cache:
+        try:
+            cache[oid] = _commit_files(run, repo, oid)
+        except _READ_ERRORS as e:
+            cache[oid] = e
+    got = cache[oid]
+    if isinstance(got, Exception):
+        raise got
+    return dict(got)
+
+
+def _covering(
+    pr: dict[str, Any],
+    run: claims.Run,
+    repo: str | None,
+    decisions: str,
+    cache: dict[str, Any] | None = None,
+) -> list[str]:
     """The head and the commits before it back to the first one that is not decisions-only."""
     oids = [c["oid"].lower() for c in pr.get("commits") or []]
     covered = [str(pr["headRefOid"]).lower()]
@@ -785,7 +808,7 @@ def _covering(pr: dict[str, Any], run: claims.Run, repo: str | None, decisions: 
         if oid != covered[-1]:
             continue
         try:
-            info = _commit_files(run, repo, oid)
+            info = _cached_files(cache, run, repo, oid)
         except _READ_ERRORS:
             break  # unread files are not decisions-only; _commit_reasons holds on it
         files = info.get("files", [])
@@ -977,6 +1000,7 @@ def _commit_reasons(
     ci_workflow: str | None = None,
     decisions: str | None = DECISIONS,
     seen: list[str] | None = None,
+    cache: dict[str, Any] | None = None,
 ) -> list[str]:
     """Exam-with-code mixing per commit, CI rounds, and (with globs given) exam with CI surface.
 
@@ -989,7 +1013,7 @@ def _commit_reasons(
     for commit in pr.get("commits") or []:
         oid = commit["oid"]
         try:
-            files = _commit_files(run, repo, oid)
+            files = _cached_files(cache, run, repo, oid)
         except _READ_ERRORS as e:
             reasons.append(f"commit {oid[:7]} files cannot be read: {_read_error(e)}")
             kinds.append((oid, False, False))
@@ -1059,7 +1083,7 @@ def decide(
     workflows_repo: str = WORKFLOWS_REPO,
     exam_paths: list[str] | None = None,
     ci_paths: list[str] | None = None,
-    decisions: str = DECISIONS,
+    decisions: str | None = None,
     notes: list[str] | None = None,
     profile: str | None = None,
 ) -> list[str]:
@@ -1080,7 +1104,9 @@ def decide(
     author = author or pr["author"]["login"]
     reads = _Reads(gh, repo, workflows_repo, head)
     base = str(pr.get("baseRefName") or "main")
-    heavy, changes, ci, broken = _profile_rules(profile, gh, base)
+    heavy, changes, ci, broken, from_profile = _profile_rules(profile, gh, base)
+    decisions = decisions if decisions is not None else from_profile
+    commits: dict[str, Any] = {}
     rollup = pr.get("statusCheckRollup") or []
     if heavy:
         rollup = [_with_run_path(c, heavy, reads) for c in rollup]
@@ -1092,7 +1118,7 @@ def decide(
         reasons.append("cross-repository pull request")
 
     verdicts = _verdicts(pr.get("comments") or [], author)
-    covered = _covering(pr, run, repo, decisions)
+    covered = _covering(pr, run, repo, decisions, commits)
     for_head = [v for v in verdicts if any(o.startswith(v[2]) for o in covered)]
     if not for_head or for_head[-1][1] != "APPROVE":
         reasons.append(f"no APPROVE verdict for head {head[:7]}")
@@ -1147,7 +1173,7 @@ def decide(
     reasons += _count_reasons(pr, run, repo)
     reasons += _commit_reasons(
         pr, run, repo, exam_paths, ci_paths, decisions=_decisions_path(decisions), seen=names,
-        ci_workflow=ci,
+        ci_workflow=ci, cache=commits,
     )
     if heavy:
         reasons += _heavy_reasons(
