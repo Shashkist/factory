@@ -365,17 +365,20 @@ def test_c2_d86_has_one_paragraph_titled_amendment_1() -> None:
     assert len(re.findall(r"\*\*Amendment 1\b", d86_block())) == 1
 
 
-def test_c2_the_277_paragraph_is_titled_amendment_2() -> None:
+def test_c2_the_277_paragraph_is_titled_amendment_3() -> None:
     block = d86_block()
-    assert len(re.findall(r"\*\*Amendment 2 \(#277 round 1\)", block)) == 1
+    assert len(re.findall(r"\*\*Amendment 3 \(#277 round 1\)", block)) == 1
     assert "**Amendment 1 (#277" not in block
+    assert "Amendment 2 (#277" not in block
+    assert len(re.findall(r"\*\*D86 amendment 2 \(#233\)", block)) == 1, "#233 lost its number"
     assert "**Amendment 1 (review round 1 of #230)" in block, "the first amendment lost its title"
 
 
-def test_c2_tools_md_names_the_277_amendment_as_amendment_2() -> None:
+def test_c2_tools_md_cites_the_277_rules_as_d86_amendment_3() -> None:
     text = (ROOT / "docs" / "tools.md").read_text(encoding="utf-8")
-    assert re.search(r"Amendment 2 \(#277 round 1\)", text, re.I), "no reference to it in tools.md"
-    assert not re.search(r"Amendment 1 \(#277", text, re.I)
+    assert re.search(r"D86 amendment 3", text, re.I), "no D86 amendment 3 in tools.md"
+    assert not re.search(r"Amendment [12] \(#277", text, re.I)
+    assert re.search(r"D86 amendment 2", text, re.I), "the #233 reference must stay"
 
 
 # ---------------------------------------------- criterion 2, item 7: the retro role in the places
