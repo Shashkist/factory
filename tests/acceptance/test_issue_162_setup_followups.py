@@ -39,7 +39,8 @@ repository, a bare remote and the fake `gh` of the #131 exam)
    leaves that file alone, and prints a line (stdout or stderr) that contains "warn" (any case),
    the workflow path `.github/workflows/ci.yml`, the name found and the name `CI`: the
    generated `factory-incident.yml` listens on `CI`, so it would not fire for a differently
-   named workflow. With `name: CI` kept, no output line contains "warn".
+   named workflow. With `name: CI` kept and the exam jobs present, no output line contains "warn"
+   (a kept ci.yml named `CI` without the exam jobs warns, see #375).
 """
 
 import re

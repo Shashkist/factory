@@ -227,3 +227,65 @@ def test_the_pr_body_repeats_the_migration_for_the_old_kits_factory_yml(tmp_path
     w = old_kit_world(tmp_path)
     run_ok(w)
     assert migration_lines(prs(w)[0]["body"]), prs(w)[0]["body"]
+
+
+def kept_ci(jobs: list[tuple[str, str | None, str]]) -> str:
+    """A kept ci.yml named CI; each job is (id, shown `name:` or None, reusable workflow file)."""
+    out = "name: CI\non: [push, pull_request]\n\njobs:\n"
+    for jid, shown, wf in jobs:
+        out += f"  {jid}:\n"
+        if shown:
+            out += f"    name: {shown}\n"
+        out += f"    uses: Shashkist/factory/.github/workflows/{wf}@{PIN} # v0\n"
+    return out
+
+
+EXAM, GATE = "exam-integrity.yml", "junit-gate.yml"
+
+WRONG_SHOWN_NAMES = {
+    "jobs_named_integrity_and_tests": [
+        ("integrity", None, EXAM),
+        ("tests", None, GATE),
+    ],
+    "ids_right_but_name_set_to_other_text": [
+        ("exam-integrity", "Exam", EXAM),
+        ("acceptance", "Tests", GATE),
+    ],
+    "ids_swapped_between_the_workflows": [
+        ("exam-integrity", None, GATE),
+        ("acceptance", None, EXAM),
+    ],
+}
+
+
+@pytest.mark.parametrize("case", sorted(WRONG_SHOWN_NAMES))
+def test_a_kept_ci_yml_whose_jobs_do_not_show_the_required_names_warns_naming_both_jobs(
+    tmp_path: Path, case: str
+) -> None:
+    mine = kept_ci(WRONG_SHOWN_NAMES[case])
+    w = World(tmp_path, {**PYTHON_FILES, CI_PATH: mine})
+    r = run_ok(w)
+    assert (w.repo / CI_PATH).read_text("utf-8") == mine
+    hits = [x for x in warning_lines(r) if ".github/workflows/ci.yml" in x]
+    assert any(all(j in x for j in JOBS) for x in hits), warning_lines(r)
+
+
+@pytest.mark.parametrize("case", sorted(WRONG_SHOWN_NAMES))
+def test_the_pr_body_tells_which_jobs_to_add_when_the_kept_jobs_show_other_names(
+    tmp_path: Path, case: str
+) -> None:
+    w = World(tmp_path, {**PYTHON_FILES, CI_PATH: kept_ci(WRONG_SHOWN_NAMES[case])})
+    run_ok(w)
+    assert jobs_lines(prs(w)[0]["body"]), prs(w)[0]["body"]
+
+
+def test_the_shown_name_decides_so_other_job_ids_with_the_required_names_give_no_warning(
+    tmp_path: Path,
+) -> None:
+    mine = kept_ci([("int", "exam-integrity", EXAM), ("acc", "acceptance", GATE)])
+    w = World(tmp_path, {**PYTHON_FILES, CI_PATH: mine})
+    r = run_ok(w)
+    assert (w.repo / CI_PATH).read_text("utf-8") == mine
+    assert not warning_lines(r), lines(r)
+    assert not jobs_lines(r.stdout + r.stderr)
+    assert not jobs_lines(prs(w)[0]["body"]), prs(w)[0]["body"]
