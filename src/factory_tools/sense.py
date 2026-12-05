@@ -27,13 +27,25 @@ _OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
 _IP = re.compile(rf"(?<![\d.])(({_OCTET}\.{_OCTET}\.{_OCTET})\.{_OCTET})(?!\d|\.\d)")
 # loopback, "this host" and the documentation ranges are not private addresses
 _PUBLIC_IP = ("0.", "127.", "192.0.2.", "198.51.100.", "203.0.113.")
-_HOME = re.compile(r"(?:[A-Za-z]:[\\/]Users[\\/]|(?<![\w.~-])/(?:home|Users)/)\w[\w.-]*")
+# a user's home folder under any spelling: the drive form (C:\Users, C:\\Users, c:/users), Git Bash
+# /c/Users, WSL /mnt/c/Users (any case for these), and the Unix /home and macOS /Users
+_HOME = re.compile(
+    r"(?i:[a-z]:[\\/]+users[\\/]+|(?<![\w.~-])/(?:mnt/)?[a-z]/users/)\w[\w.-]*"
+    r"|(?<![\w.~-])/(?:home|Users)/\w[\w.-]*"
+)
 _SECRET = re.compile(
     r"\bgh[pos]_[A-Za-z0-9]{36,}"
     r"|\bgithub_pat_[A-Za-z0-9_]{22,}"
     r"|\bAKIA[0-9A-Z]{16}(?![0-9A-Z])"
+    r"|\bsk-ant-[A-Za-z0-9_-]{20,}"
+    r"|\bxox[a-z]-[A-Za-z0-9-]{10,}"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
 )
+# host names that every machine of a kind shares: not an identifier of this one
+_GENERIC_HOSTS = frozenset(
+    {"localhost", "ubuntu", "debian", "fedora", "alpine", "linux", "windows", "runner", "docker"}
+)
+_REVERT = re.compile(r"\brevert\b", re.I)
 _ALLOW = "sense: allow"
 _GOAL = re.compile(r"^\s*(?:#{1,6}\s*|\*\*)goal\b", re.I | re.M)
 _ACCEPTANCE = re.compile(r"^\s*(?:#{1,6}\s*|\*\*)acceptance\b", re.I | re.M)
@@ -64,7 +76,7 @@ def _host_pattern() -> re.Pattern[str] | None:
         name = socket.gethostname()
     except OSError:
         return None
-    if len(name) < 4:
+    if len(name) < 4 or name.lower() in _GENERIC_HOSTS:
         return None
     return re.compile(rf"(?<!\w){re.escape(name)}(?!\w)", re.I)
 
@@ -125,7 +137,7 @@ def _decision_revert(path: str, lines: list[str]) -> list[Finding]:
     for line in lines[last:]:
         if _ANY_HEADING.match(line):
             break
-        if "revert" in line.lower():
+        if _REVERT.search(line):
             return []
     return [
         Finding(path, last, "decision-revert", "advisory", "the last decision has no revert line")
@@ -225,7 +237,7 @@ def _hook() -> int:
     from factory_tools import hook_io
 
     hook_io.start_watchdog(0)
-    raw = hook_io.read_stdin()
+    raw = hook_io.read_stdin(binary=True)
     try:
         event = json.loads(raw or "")
     except ValueError:
@@ -240,7 +252,10 @@ def _hook() -> int:
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 4
-    found = sense_file(file, prof)
+    try:
+        found = sense_file(file, prof)
+    except OSError:
+        return 0
     blocking = [f for f in found if f.mode == "blocking"]
     for f in found:
         if f.mode != "blocking":
@@ -274,7 +289,11 @@ def run_args(args: argparse.Namespace) -> int:
             print(f"{path}: no such file")
             missing = True
             continue
-        found += sense_file(path, prof, args.kind)
+        try:
+            found += sense_file(path, prof, args.kind)
+        except OSError as exc:
+            print(f"{path}: cannot read ({exc.strerror or type(exc).__name__})")
+            missing = True
     if args.staged:
         try:
             found += staged_findings(getattr(prof, "exam", None))
@@ -290,6 +309,9 @@ def run_args(args: argparse.Namespace) -> int:
 
 def run(argv: Sequence[str]) -> int:
     """Entry for ``__main__``: this command without the rest of the CLI tree."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     parser = argparse.ArgumentParser(prog="factory-tools sense")
     add_arguments(parser)
     return run_args(parser.parse_args(argv))

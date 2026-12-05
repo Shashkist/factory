@@ -360,6 +360,7 @@ class _Validator:
             self.err(path, "must be a list of sensors")
             return None
         out: list[Sensor] = []
+        seen: set[str] = set()
         for i, raw in enumerate(value):
             p = _join(path, i)
             before = len(self.problems)
@@ -374,6 +375,10 @@ class _Validator:
                 self.err(_join(p, "id"), "must be lower case letters, digits and hyphens")
             elif ident in BUILTIN_IDS:
                 self.err(_join(p, "id"), "clashes with a built-in sensor")
+            elif ident in seen:
+                self.err(_join(p, "id"), "is used by an earlier sensor")
+            if ident:
+                seen.add(ident)
             pattern = None
             if "pattern" in m:
                 pattern = self.string(m["pattern"], _join(p, "pattern"), True)
