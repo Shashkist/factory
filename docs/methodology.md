@@ -35,6 +35,26 @@ One pass is one run of the manager skill. It works over every repository in the 
 | `areas` | area name to path globs, to pick the `verify` group | none |
 | `planning` | `planning.spec` (required when set) and `planning.keep_ready` (5) | planning off |
 | `owner_files` | `owner_files.decisions` and `owner_files.owner` | `.factory/DECISIONS.md`, `.factory/OWNER.md` |
+| `sensors` | project write-time sensors: `id`, `pattern`, `mode`, and `forbid` or `require` | none (built-in sensors only) |
+
+## Write-time sensors
+
+`factory-tools sense` runs cheap, deterministic checks on a file right after it is written, with no model and no network. A sensor is advisory (printed, never fails) or blocking (exit 2). The built-in sensors:
+
+- `issue-body` (advisory): an issue body file (`issue-*.md`, `*.issue.md`, or `--kind issue`) has a Goal, an Acceptance criteria section and a `Depends on` line.
+- `pr-body` (advisory): a pull request body file (`pr-*.md`, `*.pr.md`, or `--kind pr`) says `Closes #<number>` and has no attribution line.
+- `private-text` (blocking): no IP address, user home path, token or key shape, or this machine's host name in any text file; the matched value is never printed, and a line with `sense: allow` is skipped.
+- `decision-revert` (advisory): the last `## D<n>` entry of a `DECISIONS.md` has a `revert` line.
+- `exam-and-code` (blocking, `sense --staged` only): staged exam files (the profile's `exam` globs) are not mixed with staged code outside `docs/`.
+
+A project adds its own with the profile key `sensors:`:
+
+```yaml
+sensors:
+  - {id: no-todo, pattern: "docs/*.md", mode: advisory, forbid: "TODO"}
+```
+
+The hook that runs `sense` after each write is wired by hand for now; see `docs/tools.md`.
 
 ## design (skill)
 
