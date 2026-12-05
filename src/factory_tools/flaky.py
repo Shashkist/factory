@@ -110,7 +110,7 @@ def _shown(template: str) -> re.Pattern[str]:
     """A job's ``name:`` as a pattern: each ``${{ ... }}`` matches any text, the rest is literal;
     a matrix ``(...)`` or a called workflow ``/ ...`` may follow."""
     body = ".*".join(re.escape(p) for p in _EXPR.split(template))
-    return re.compile(rf"(?:{body})(?: \(.*\)| / .*)?", re.DOTALL)
+    return re.compile(rf"(?:{body})(?: \(.*\))?(?: / .*)?", re.DOTALL)
 
 
 def _ids(name: Any, graph: Graph) -> set[str]:
@@ -137,8 +137,10 @@ def _repeats(
     graph: Callable[[], Graph | None] = lambda: None,
 ) -> bool:
     """A failure that only repeats another job's: a job it (transitively) ``needs`` failed in the
-    same attempt. Without the workflow file, or for a job that maps to no workflow job or to
-    several, the timing stands in: that job failed and completed before this one started."""
+    same attempt, judged per pair of failed jobs over their candidate workflow jobs: a repeat when
+    every candidate needs some candidate of the other, not when none does. Without the workflow
+    file, when the candidates disagree, or when either side maps to no job, the timing stands in:
+    the other failed and completed before this one started."""
     if job.get("conclusion") != "failure":
         return False
     others = [o for o in run_jobs if o is not job and o.get("conclusion") == "failure"]
@@ -148,22 +150,29 @@ def _repeats(
     if g is None:
         return any(_timed(job, o) for o in others)
     mine = _ids(job.get("name"), g)
-    seen: set[str] = set()
-    if len(mine) == 1:
-        todo = list(mine)
-        while todo:
-            for n in g.get(todo.pop(), ("", []))[1]:
-                if n not in seen:
-                    seen.add(n)
-                    todo.append(n)
+    reach = {c: _needed(c, g) for c in mine}
     for o in others:
         theirs = _ids(o.get("name"), g)
-        if len(mine) == 1 and len(theirs) == 1:
-            if theirs & seen:
-                return True
-        elif _timed(job, o):
+        if not mine or not theirs:
+            verdict: bool | None = None
+        else:
+            hits = [bool(r & theirs) for r in reach.values()]
+            verdict = True if all(hits) else False if not any(hits) else None
+        if verdict if verdict is not None else _timed(job, o):
             return True
     return False
+
+
+def _needed(start: str, graph: Graph) -> set[str]:
+    """Every job id ``start`` (transitively) needs."""
+    seen: set[str] = set()
+    todo = [start]
+    while todo:
+        for n in graph.get(todo.pop(), ("", []))[1]:
+            if n not in seen:
+                seen.add(n)
+                todo.append(n)
+    return seen
 
 
 Key = tuple[str, str, str]

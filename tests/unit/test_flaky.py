@@ -497,3 +497,64 @@ def test_a_failed_workflow_read_is_fetched_once_for_nine_failed_jobs(
     out, reads = scan_with(monkeypatch, None, first, green, ("x",))
     assert len(out["tests"]) == 9
     assert sum(1 for c in reads if c[0] == "api") == 1
+
+
+MATRIX_SHAPE = """
+jobs:
+  unit: {}
+  build: {}
+  build-x:
+    name: build (${{ matrix.os }})
+  gate:
+    needs: [unit]
+"""
+
+
+MIXED_SHAPE = """
+jobs:
+  unit: {}
+  a:
+    needs: unit
+  b:
+    name: a
+"""
+
+CALL_SHAPE = """
+jobs:
+  mcall:
+    uses: ./w.yml
+  other: {}
+"""
+
+
+def test_a_pair_is_judged_per_candidate_not_per_run() -> None:
+    g = flaky.graph_of(MATRIX_SHAPE)
+    assert g is not None
+    jobs = [
+        timed("build (linux)", "failure", "10:00", "10:01"),
+        timed("unit", "failure", "10:05", "10:06"),
+    ]
+    # build (linux) is two candidates, neither needs unit: unit is not its repeat, nor the reverse
+    assert not flaky._repeats(jobs[1], jobs, lambda: g)
+    assert not flaky._repeats(jobs[0], jobs, lambda: g)
+    # an unrelated unmapped job does not push the pair to timing
+    jobs.append(timed("${{ matrix.name }}", "failure", "10:00", "10:01"))
+    jobs[0] = timed("gate", "failure", "10:05", "10:06")
+    assert flaky._repeats(jobs[0], jobs, lambda: g)  # needs unit
+    # candidates that disagree use timing
+    mixed = flaky.graph_of(MIXED_SHAPE)
+    assert mixed is not None
+    pair = [timed("unit", "failure", "10:00", "10:01"), timed("a", "failure", "10:05", "10:06")]
+    assert flaky._repeats(pair[1], pair, lambda: mixed)
+    early = [timed("unit", "failure", "10:00", "10:09"), pair[1]]
+    assert not flaky._repeats(early[1], early, lambda: mixed)
+    # a failed job that maps to no job: timing for it
+    lone = [timed("unit", "failure", "10:00", "10:01"), timed("zzz", "failure", "10:05", "10:06")]
+    assert flaky._repeats(lone[1], lone, lambda: g)
+
+
+def test_a_name_with_a_matrix_and_a_reusable_workflow_suffix_maps_to_the_caller() -> None:
+    g = flaky.graph_of(CALL_SHAPE)
+    assert g is not None
+    assert flaky._ids("mcall (x) / inner", g) == {"mcall"}
+    assert flaky._ids("mcall / inner", g) == {"mcall"}
