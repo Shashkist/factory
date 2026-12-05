@@ -11,8 +11,15 @@ TILES = ("rounds", "red", "timeouts", "flakes", "lead", "actions", "lopen", "len
 def _num(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    number = float(value)
-    return number if math.isfinite(number) else None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return _finite(number)
+
+
+def _finite(number: float | None) -> float | None:
+    return number if number is not None and math.isfinite(number) else None
 
 
 def _dig(facts: dict[str, Any], *path: str) -> float | None:
@@ -42,8 +49,9 @@ def _red(facts: dict[str, Any]) -> float | None:
 
 
 def values(facts: dict[str, Any]) -> dict[str, float | None]:
-    """The eight tile values of one retro's facts; None where a number cannot be told."""
-    return {
+    """The eight tile values of one retro's facts; None where a number cannot be told.
+    A computed value that overflows (a huge sum or ratio) is missing too, never infinite."""
+    raw = {
         "rounds": _rounds(facts),
         "red": _red(facts),
         "timeouts": _dig(facts, "passes", "timeouts"),
@@ -53,6 +61,7 @@ def values(facts: dict[str, Any]) -> dict[str, float | None]:
         "lopen": _dig(facts, "lessons", "open"),
         "lenf": _dig(facts, "lessons", "enforced"),
     }
+    return {key: _finite(v) for key, v in raw.items()}
 
 
 def arrow(new: float | None, old: float | None) -> str | None:

@@ -347,12 +347,15 @@ class Source:
         for name, text in zip(names, texts, strict=True):
             try:
                 data = json.loads(text)
-            except ValueError as err:
+            except (ValueError, RecursionError) as err:
                 print(f"warning: retro facts {name} of {self.repo} skipped: {type(err).__name__}",
                       file=sys.stderr)
                 continue
-            if isinstance(data, dict):
-                found.append(data)
+            if not isinstance(data, dict):
+                print(f"warning: retro facts {name} of {self.repo} skipped: not an object",
+                      file=sys.stderr)
+                continue
+            found.append(data)
         return found
 
     def comments(self, number: int) -> list[dict[str, Any]]:
