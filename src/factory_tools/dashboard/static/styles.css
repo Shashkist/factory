@@ -212,3 +212,6 @@ a:hover { text-decoration: underline; }
 .crew-card[data-state="waiting"] > .crew-head .live-dot { background: var(--warn); }
 .live-log { margin-top: 12px; font-size: .8125rem; max-height: 320px; overflow-y: auto; }
 .live-row { padding: 3px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.tile { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; }
+.tile b { font-size: 1.25rem; }
