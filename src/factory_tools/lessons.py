@@ -264,7 +264,7 @@ _OPPOSITE_PREFIXES = ("never ", "do not ", "don't ")
 
 
 def normalise_rule(rule: str) -> str:
-    return " ".join(rule.lower().split()).rstrip(".,;:!? ")
+    return " ".join(rule.lower().replace("’", "'").split()).rstrip(".,;:!? ")
 
 
 def opposite(a: str, b: str) -> bool:
@@ -274,8 +274,10 @@ def opposite(a: str, b: str) -> bool:
     for x, y in ((a, b), (b, a)):
         if any(x == p + y for p in _OPPOSITE_PREFIXES):
             return True
-        if x.startswith("always ") and y == "never " + x[len("always ") :]:
-            return True
+        if x.startswith("always "):
+            rest = x[len("always ") :]
+            if any(y == p + rest for p in _OPPOSITE_PREFIXES):
+                return True
     return False
 
 
@@ -320,6 +322,9 @@ def _check(args: argparse.Namespace) -> int:
 
 
 def _list(args: argparse.Namespace) -> int:
+    if args.role and not args.orient:
+        print("lessons: --role needs --orient")
+        return 2
     path = _locate(args)
     if path is None:
         return 2
@@ -331,13 +336,28 @@ def _list(args: argparse.Namespace) -> int:
         for e in entries:
             print(line_of(e))
         return 0
-    own = [e for e in entries if e.layer not in ROLES or e.layer == args.role]
-    shown = [(e, e.layer == "factory") for e in own]
+    live = [e for e in entries if e.status in ("open", "enforced")]
+    own = [e for e in live if e.layer not in ROLES or e.layer == args.role]
+    local_causes = {(e.get("cause") or "").strip().lower() for e in own if e.layer != "factory"}
     fpath = _factory_path(args)
+    bundled: list[Entry] = []
     if fpath and not (path.is_file() and fpath.resolve() == path.resolve()):
-        shown += [(e, True) for e in factory_entries(fpath)]
-    shown = [t for t in shown if t[0].status in ("open", "enforced")]
-    shown.sort(key=lambda t: (t[0].status != "open", -t[0].count, t[0].number))
+        bundled = [
+            e
+            for e in factory_entries(fpath)
+            if e.status in ("open", "enforced")
+            and (e.get("cause") or "").strip().lower() not in local_causes
+        ]
+
+    def order(e: Entry) -> tuple[bool, int, int]:
+        return (e.status != "open", -e.count, e.number)
+
+    groups = [
+        [e for e in own if e.layer == "factory"] + bundled,
+        [e for e in own if e.layer == args.role and args.role in ROLES],
+        [e for e in own if e.layer not in ROLES and e.layer != "factory"],
+    ]
+    shown = [(e, g is groups[0]) for g in groups for e in sorted(g, key=order)]
     for e, factory in shown[: args.cap]:
         print(line_of(e, factory))
     if len(shown) > args.cap:

@@ -506,10 +506,12 @@ def run_lessons(args: Any) -> int:
                 new = False
             if new:
                 by_layer.setdefault(e.layer, []).append(e)
-    for layer in lessons.LAYERS:
-        if layer in by_layer:
+    unknown = [e for k, v in by_layer.items() if k not in lessons.LAYERS for e in v]
+    groups = [(k, by_layer.get(k, [])) for k in lessons.LAYERS] + [("unknown", unknown)]
+    for layer, found in groups:
+        if found:
             print(f"## {layer}")
-            for e in by_layer[layer]:
+            for e in found:
                 print(f"L{e.number} {e.title}")
     if not by_layer:
         print("no new lessons")

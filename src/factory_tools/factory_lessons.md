@@ -7,7 +7,7 @@ date: 2026-12-05
 cause: review-fix-regression
 root cause: A fix for a finding is checked against the new repro only, so it can hide something the old code did right, or drop a guard.
 what happened: A fix round made a listing hide entries it used to show, and a corrected test double lost a refusal the real thing has. Each time the new repro passed and the old behaviour broke.
-links: D126
+links: Shashkist/factory#267
 rule: Have the last-round reviewer re-run the previous rounds' failing inputs as well as the new repros, and ask for the general rule, not only the instance.
 enforced by: prose only
 status: open
