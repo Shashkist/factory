@@ -912,6 +912,7 @@ def _ci_run_shas(run: claims.Run, repo: str | None, branch: str, workflow: str) 
     text = run(["api", "--paginate", path])
     decoder = json.JSONDecoder()
     shas: set[str] = set()
+    pages = 0
     pos = 0
     while pos < len(text):
         if text[pos].isspace():
@@ -921,12 +922,27 @@ def _ci_run_shas(run: claims.Run, repo: str | None, branch: str, workflow: str) 
         runs = page.get("workflow_runs") if isinstance(page, dict) else None
         if not isinstance(runs, list) or not all(isinstance(r, dict) for r in runs):
             raise ValueError("the answer is not a list of workflow runs")
+        pages += 1
         shas |= {
             str(r["head_sha"]).lower()
             for r in runs
             if r.get("name") == workflow and r.get("head_sha")
         }
+    if not pages:
+        raise ValueError("the answer holds no page of workflow runs")
     return shas
+
+
+def _decisions_path(path: str) -> str | None:
+    """The decisions path as a repository-relative POSIX path; None when it is outside the root."""
+    raw = path.replace("\\", "/")
+    root = Path.cwd().resolve()
+    p = Path(raw)
+    try:
+        rel = (p if p.is_absolute() else root / p).resolve().relative_to(root)
+    except ValueError:
+        return None
+    return rel.as_posix()
 
 
 def _count_rounds(commits: list[tuple[str, bool, bool]], shas: set[str]) -> int:
@@ -959,7 +975,7 @@ def _commit_reasons(
     exam_paths: list[str] | None = None,
     ci_paths: list[str] | None = None,
     ci_workflow: str | None = None,
-    decisions: str = DECISIONS,
+    decisions: str | None = DECISIONS,
     seen: list[str] | None = None,
 ) -> list[str]:
     """Exam-with-code mixing per commit, CI rounds, and (with globs given) exam with CI surface.
@@ -992,13 +1008,15 @@ def _commit_reasons(
         ))
     if seen is not None:
         seen += all_names
+    wf = ci_workflow or _ci_workflow()
     try:
-        shas = _ci_run_shas(
-            run, repo, pr.get("headRefName") or "", ci_workflow or _ci_workflow()
-        )
+        shas = _ci_run_shas(run, repo, pr.get("headRefName") or "", wf)
     except _READ_ERRORS as e:
         reasons.append(f"ci rounds cannot be read: {_read_error(e)}")
     else:
+        head = str(pr.get("headRefOid") or "").lower()
+        if head and head not in shas:
+            reasons.append(f"ci rounds cannot be read: no {wf} run for head {head[:7]}")
         ci_rounds = _count_rounds(kinds, shas)
         if ci_rounds > MAX_CI_ROUNDS:
             reasons.append(f"ci round {ci_rounds} is over the limit of {MAX_CI_ROUNDS}")
@@ -1051,6 +1069,8 @@ def decide(
     appended to `notes`.
     """
     gh = claims.scoped(run, repo)
+    # The normalised path (None when outside the root: it matches no repository file) is used
+    # only by the CI round counter; the verdict coverage reads the path as given.
     fields = (
         "number,author,body,headRefName,headRefOid,isCrossRepository,commits,statusCheckRollup,comments,"
         "url,closingIssuesReferences,baseRefName"
@@ -1126,7 +1146,8 @@ def decide(
     names: list[str] = []
     reasons += _count_reasons(pr, run, repo)
     reasons += _commit_reasons(
-        pr, run, repo, exam_paths, ci_paths, decisions=decisions, seen=names, ci_workflow=ci
+        pr, run, repo, exam_paths, ci_paths, decisions=_decisions_path(decisions), seen=names,
+        ci_workflow=ci,
     )
     if heavy:
         reasons += _heavy_reasons(

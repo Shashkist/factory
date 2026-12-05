@@ -46,6 +46,7 @@ from merge_gate_world import (
     HERE,
     Gate,
     check,
+    ci_run,
     holds,
     job_url,
     real_run,
@@ -256,6 +257,9 @@ def test_the_workflow_name_comes_from_ship_ci_of_the_profile(make):
     # catches: the name "CI" hard-coded in the gate
     gh = make(profile=KEYS + "ship:\n  ci: Build\n", base_workflows=BUILD,
               rollup_extra=[leg("docker", "Build")])
+    # a Build run on the head, as in reality (#245: no run for head holds)
+    head = gh.pr["headRefOid"]
+    gh.ci_runs = [ci_run(head, run_id=7001), ci_run(head, run_id=7002, workflow="Build")]
     assert gh.run() == (0, ["MERGE"])
 
 
@@ -430,6 +434,9 @@ def test_the_run_is_read_to_bind_a_leg(make):
 def test_the_run_path_is_the_base_file_found_by_name_not_ci_yml(make):
     # catches: a hard-coded `.github/workflows/ci.yml` (here ship.ci is Build, in build.yml)
     gh = make(profile=KEYS + "ship:\n  ci: Build\n", base_workflows=BUILD)
+    # a Build run on the head, as in reality (#245: no run for head holds)
+    head = gh.pr["headRefOid"]
+    gh.ci_runs = [ci_run(head, run_id=7001), ci_run(head, run_id=7002, workflow="Build")]
     gh.pr["statusCheckRollup"].append(
         bound(gh, "docker", "900", workflow="Build", path=".github/workflows/build.yml"))
     assert gh.run() == (0, ["MERGE"])

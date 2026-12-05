@@ -261,6 +261,8 @@ class Gate:
         # sets a list of ci_run(...) to own it. `ci_runs_error` makes reading them fail.
         self.ci_runs: list[dict[str, Any]] | None = None
         self.ci_runs_error: str | None = None
+        # #245: when set, `api .../actions/runs` answers exactly this text (e.g. an empty string).
+        self.ci_runs_raw: str | None = None
         # #190 (D83): the project profile as the contents endpoint serves it, per repository
         # (lower-case name, "*" = every repository) and per ref: text, or a dict the fake gh
         # serves specially (see fake_gh_merge_gate). Nothing served is a 404 = no profile.
@@ -370,6 +372,8 @@ class Gate:
         repo["ci_runs"] = self.served_ci_runs(pr)
         if self.ci_runs_error:
             repo["ci_runs_error"] = self.ci_runs_error
+        if self.ci_runs_raw is not None:
+            repo["ci_runs_raw"] = self.ci_runs_raw
         if self.commit_count is not None:
             repo["pulls"] = {"9": {"commits": self.commit_count}}
         if self.pulls_error:
