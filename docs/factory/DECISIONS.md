@@ -1742,3 +1742,11 @@ Decides: #231
 6. With no `changes_check`, a rollup entry with an empty name and no context never excuses a skip.
 7. A newer factory-tools is installed before a new profile key is added to the base branch: a profile the gate cannot read holds every PR (`docs/profile.md`).
 **Revert.** Revert the #231 code commits (the substring match, the working-directory `ship.ci` read for the round count and the nameless-entry excuse return); the wording in 2 and 7 is text only.
+
+## D125 · #375: setup writes the CI workflow as ci.yml named CI
+in force · 2026-12-05 · revertible
+
+**Context.** `factory-tools setup` wrote the repository's CI as `.github/workflows/factory.yml` (workflow `Factory`), while the merge gate reads `.github/workflows/ci.yml` (`CI_FILE`, D29 binding) and the profile default is `ship.ci: CI`. The gate therefore held every PR on a freshly set-up repository (#140 trial b, oc-trial-b#5).
+**Decision.** Setup writes `.github/workflows/ci.yml` with `name: CI`, and the `factory-incident.yml` it writes listens on `CI`. The gate's `CI_FILE` and D29 binding stay untouched. A kept `ci.yml` whose name is not `CI` gives one warning line naming the file and `CI`. The older setup exams (#131, #161, #162, #187, #374) are corrected to the new file and workflow name in an exam-only commit; no assertion is loosened.
+**Alternatives.** The gate takes the workflow file from the profile (`ship.ci`) with `ci.yml` as the default: rejected for now, it widens the D29 binding and needs a file-from-name lookup; a follow-up can add it if repositories need another file name.
+**Revert.** Revert the #375 code commit and the exam correction together; repositories already set up keep whichever file they have.
