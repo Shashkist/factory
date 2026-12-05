@@ -670,3 +670,15 @@ factory-tools runner status [--os windows|macos|linux]
 ```
 
 Prints `installed` or `not installed` and exits 0; a second line `pass running (pid N)` follows when a pass holds the lock. The skill `run` runs one pass right now.
+
+## `factory-tools plan`
+
+### `factory-tools plan check`
+
+Checks a design and the plan made from it, offline (it never calls `gh`).
+
+```
+factory-tools plan check [--design PATH] [--issues PATH]
+```
+
+`--design` defaults to `docs/design.md`. Files are read as UTF-8 (a byte order mark is ignored). A claim is a list item (`-`, `*`, `+`, `<n>.` or `<n>)`) outside fenced code; it must carry `[source: X]` with X one of `user`, `assumption`, `README`, `code map`, `spec §<n>` or `file <path>`, else the line `<design>:<line>: untagged claim: <text>` is printed. Fenced code follows CommonMark: an opener is up to three spaces and three or more backticks or tildes (a backtick fence's info string has no backtick), and a fence closes only on the same character with at least the opener's length; a fence that never closes is reported as `<design>:<line>: unclosed fence`. A requirement is a list item starting `R<n>:`; one defined twice is reported as `duplicate requirement R<n>`. With `--issues`, a JSON file holding a list of `{number, title, body}` (what `gh issue list --json number,title,body` prints; pass only the issues the plan created, and give `gh` an explicit `--limit`), each issue cites requirements on exactly one body line `Design: R1, R3` (the form `Design: R<n>(, R<n>)*`, outside fenced code); the output adds `issue #<n> cites no design section`, `issue #<n> has a malformed Design line` (any other text on a `Design:` line, or a second `Design:` line), `issue without a number`, `issue #<n> cites unknown requirement R<k>` and `uncovered requirement R<n>` (coverage is the union of the cited ids). Exit 0 when clean, 1 with one line per gap, 2 with one line when the design cannot be read or decoded, the issues file cannot be read, decoded or parsed, or `--issues` is empty.
