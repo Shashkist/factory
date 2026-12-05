@@ -40,7 +40,7 @@ Rules for the template:
 
 ## 3. Create the issues in dependency order
 
-Create the issues that depend on nothing first, so the `#n` numbers of the later ones exist when you write their `Depends on` line. Note each number as `gh` prints it.
+Create the issues that depend on nothing first, so the `#n` numbers of the later ones exist when you write their `Depends on` line. Note each number as `gh` prints it and keep the list of the numbers you created in this run: step 5 checks exactly those.
 
 Write the body from a heredoc on standard input, so no file is left in the repository:
 
@@ -59,6 +59,6 @@ Every slicing choice you made without asking (an order, a split, a priority, a s
 
 ## 5. Check
 
-First save the issues you created (`gh issue list --state all --json number,title,body > <file outside the repository>`) and run `factory-tools plan check --issues <file>`. It lists every requirement no issue covers, every issue that cites none and every unknown id; fix each (edit the issue with `gh issue edit`, or create the missing one) until it exits 0.
+Check only the issues you created in this run, never every issue of the repository (older and closed issues cite no design section and are not yours to edit). Save them with an explicit `--limit`, since `gh issue list` stops at 30 otherwise: `gh issue list --state all --limit 1000 --json number,title,body --jq '[.[] | select(.number | IN(<n1>, <n2>))]' > <file outside the repository>`, with the numbers you noted, and run `factory-tools plan check --issues <file>`. It lists every requirement no created issue covers, every issue that cites none or whose `Design:` line is not exactly `Design: R<n>(, R<n>)*` (one line, no other text), every unknown id and every duplicate requirement in the design; fix each (edit the issue with `gh issue edit`, or create the missing one and add its number to the list) until it exits 0.
 
 Run `factory-tools pick --repo <owner/name>`, with the name from `gh repo view --json nameWithOwner` (a repository set up by `/factory:setup` has no `docs/factory/repos.yaml`, so a bare `pick` exits 1 with `no repository: pass --repo owner/name`). It should list the first slices, the ones without an open dependency, best priority first. If one is missing, check its labels and its `Depends on` line. Then tell the user how many issues you created and that the loop can start (`/factory:run`).

@@ -23,7 +23,7 @@ Ask a question only when two plausible answers would make you build different th
 
 Keep `docs/design.md` to a page or two, with these parts:
 
-- **Intent**: what this is and who it is for, in a few sentences.
+- **Intent**: what this is and who it is for, as a few list items (each one a claim with its source tag).
 - **Goals**: what must be true when it is done, each one checkable. Give each an id, `- R1: ...`, which `plan` cites.
 - **Non-goals**: what it will not do, so nobody slices work for it.
 - **Constraints**: language, platform, budget, deadlines, things that must not break.
@@ -33,7 +33,7 @@ Every claim is a list item and ends with a source tag, `[source: X]`, where X is
 
 ## 5. Confirm the assumptions
 
-List every `assumption` (each claim tagged so) and ask the user to confirm or correct them, all together in one message, each with what you will do if they say yes. Apply the corrections to the design. Each assumption that stays unconfirmed (no answer) goes into `.factory/DECISIONS.md` (the profile's decisions file, `owner_files.decisions`), one entry each as the loop does: a number, the assumption, why, the alternatives, and how to revert it, marked revertible. Create the file if it is missing. Never invent a secret or account detail: if one is needed, write it as a step for the user.
+List every `assumption` (each claim tagged so) and ask the user to confirm or correct them, all together in one message, each with what you will do if they say yes. Apply the corrections to the design, and re-tag each assumption the user confirmed or corrected from `[source: assumption]` to `[source: user]`. Each assumption that stays unconfirmed (no answer) goes into `.factory/DECISIONS.md` (the profile's decisions file, `owner_files.decisions`), one entry each as the loop does: a number, the assumption, why, the alternatives, and how to revert it, marked revertible. Create the file if it is missing. Never invent a secret or account detail: if one is needed, write it as a step for the user.
 
 ## 6. Finish
 
