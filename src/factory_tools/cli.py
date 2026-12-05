@@ -15,6 +15,7 @@ from factory_tools import (
     lessons,
     methodology,
     pick,
+    plan,
     profile,
     progress,
     repos,
@@ -70,6 +71,7 @@ def build_parser() -> argparse.ArgumentParser:
     signals.add_commands(groups)
     docs_check.add_commands(groups)
     sense.add_commands(groups)
+    plan.add_commands(groups)
 
     meth = groups.add_parser("methodology", help="the methodology plugin")
     meth_cmds = meth.add_subparsers(dest="command", required=True)
