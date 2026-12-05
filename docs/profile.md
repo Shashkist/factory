@@ -77,7 +77,7 @@ limits:
 
 ## `models`
 
-Mapping of role (`manager`, `exam-writer`, `implementer`, `reviewer`, `researcher`) to a non-empty model id. Any other key is an error. Default: `{}`.
+Mapping of role (`manager`, `exam-writer`, `implementer`, `reviewer`, `researcher`, `retro`) to a non-empty model id. Any other key is an error. Default: `{}`.
 
 ```yaml
 models:
