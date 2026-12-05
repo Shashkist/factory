@@ -519,6 +519,32 @@ jobs:
     name: a
 """
 
+AMBIGUOUS_OTHER_SHAPE = """
+jobs:
+  build: {}
+  test:
+    needs: build
+  build-x:
+    name: build (${{ matrix.arch }})
+    needs: test
+    if: always()
+"""
+
+
+def test_an_ambiguous_other_job_does_not_settle_the_doubt_as_a_skip() -> None:
+    g = flaky.graph_of(AMBIGUOUS_OTHER_SHAPE)
+    assert g is not None
+    # test needs build, but build (arm) may also be build-x, which needs test: timing decides
+    run = [
+        timed("build (linux)", "success", "10:00", "10:02"),
+        timed("test", "failure", "10:03", "10:05"),
+        timed("build (arm)", "failure", "10:06", "10:07"),
+    ]
+    assert not flaky._repeats(run[1], run, lambda: g)
+    # build (arm) as build-x needs test, as build does not: timing, and test failed first
+    assert flaky._repeats(run[2], run, lambda: g)
+
+
 CALL_SHAPE = """
 jobs:
   mcall:

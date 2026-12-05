@@ -138,9 +138,9 @@ def _repeats(
 ) -> bool:
     """A failure that only repeats another job's: a job it (transitively) ``needs`` failed in the
     same attempt, judged per pair of failed jobs over their candidate workflow jobs: a repeat when
-    every candidate needs some candidate of the other, not when none does. Without the workflow
-    file, when the candidates disagree, or when either side maps to no job, the timing stands in:
-    the other failed and completed before this one started."""
+    every candidate needs every candidate of the other, not when none needs any. Without the
+    workflow file, when the candidates disagree, or when either side maps to no job, the timing
+    stands in: the other failed and completed before this one started."""
     if job.get("conclusion") != "failure":
         return False
     others = [o for o in run_jobs if o is not job and o.get("conclusion") == "failure"]
@@ -156,7 +156,7 @@ def _repeats(
         if not mine or not theirs:
             verdict: bool | None = None
         else:
-            hits = [bool(r & theirs) for r in reach.values()]
+            hits = [b in r for r in reach.values() for b in theirs]
             verdict = True if all(hits) else False if not any(hits) else None
         if verdict if verdict is not None else _timed(job, o):
             return True
