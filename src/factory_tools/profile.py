@@ -13,6 +13,8 @@ from typing import Any
 
 import yaml
 
+from factory_tools.sense import BUILTIN_IDS
+
 DEFAULT_PATH = ".factory/factory.yaml"
 ROLES = {"manager", "exam-writer", "implementer", "reviewer", "researcher"}
 _ABSOLUTE = re.compile(r"^([/\\]|[A-Za-z]:)")
@@ -106,6 +108,17 @@ class Debt:
 
 
 @dataclass(frozen=True)
+class Sensor:
+    """A project write-time sensor (`sensors:`): `forbid` or `require`, one regex, never both."""
+
+    id: str
+    pattern: str
+    mode: str
+    forbid: str | None = None
+    require: str | None = None
+
+
+@dataclass(frozen=True)
 class Profile:
     methodology: str
     verify: dict[str, VerifyGroup] = field(default_factory=dict)
@@ -134,6 +147,7 @@ class ShippingProfile(Profile):
     heavy_check: str | None = None
     changes_check: str | None = None
     docs_check: str = "report"
+    sensors: tuple[Sensor, ...] = ()
 
 
 def _join(base: str, key: str | int) -> str:
@@ -341,8 +355,50 @@ class _Validator:
         self.err(path, "must be 'report' or 'enforce'")
         return None
 
+    def sensors(self, value: Any, path: str) -> tuple[Sensor, ...] | None:
+        if not isinstance(value, list):
+            self.err(path, "must be a list of sensors")
+            return None
+        out: list[Sensor] = []
+        for i, raw in enumerate(value):
+            p = _join(path, i)
+            before = len(self.problems)
+            m = self.mapping(raw, p, {"id", "pattern", "mode", "forbid", "require"})
+            if m is None:
+                continue
+            for key in ("id", "pattern", "mode"):
+                if key not in m:
+                    self.err(_join(p, key), "is required")
+            ident = self.string(m["id"], _join(p, "id"), True) if "id" in m else None
+            if ident is not None and not re.fullmatch(r"[a-z0-9][a-z0-9-]*", ident):
+                self.err(_join(p, "id"), "must be lower case letters, digits and hyphens")
+            elif ident in BUILTIN_IDS:
+                self.err(_join(p, "id"), "clashes with a built-in sensor")
+            pattern = None
+            if "pattern" in m:
+                pattern = self.string(m["pattern"], _join(p, "pattern"), True)
+            mode = m.get("mode")
+            if "mode" in m and mode not in ("advisory", "blocking"):
+                self.err(_join(p, "mode"), "must be advisory or blocking")
+            if ("forbid" in m) == ("require" in m):
+                self.err(p, "needs exactly one of forbid or require")
+            regexes: dict[str, str] = {}
+            for key in ("forbid", "require"):
+                if key in m:
+                    rx = self.string(m[key], _join(p, key), True)
+                    try:
+                        if rx is not None:
+                            re.compile(rx)
+                            regexes[key] = rx
+                    except re.error as exc:
+                        self.err(_join(p, key), f"invalid regex: {exc}")
+            if len(self.problems) == before and ident and pattern:
+                out.append(Sensor(ident, pattern, str(mode), **regexes))
+        return tuple(out)
+
     def profile(self, data: Any) -> ShippingProfile | None:
         extra = {"ship", "retro", "debt", "flaky", "heavy_check", "changes_check", "docs_check"}
+        extra.add("sensors")
         names = {f.name for f in fields(Profile)} | extra
         m = self.mapping(data, "", names)
         if m is None:
@@ -379,6 +435,8 @@ class _Validator:
             kw["flaky"] = self.flaky(m["flaky"], "flaky")
         if "docs_check" in m:
             kw["docs_check"] = self.docs_check(m["docs_check"], "docs_check")
+        if "sensors" in m:
+            kw["sensors"] = self.sensors(m["sensors"], "sensors")
         for key in ("heavy_check", "changes_check"):
             if key in m:
                 kw[key] = self.string(m[key], key, True)

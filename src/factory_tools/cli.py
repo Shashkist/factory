@@ -20,6 +20,7 @@ from factory_tools import (
     repos,
     retro,
     runner,
+    sense,
     setup,
     shipping,
     signals,
@@ -68,6 +69,7 @@ def build_parser() -> argparse.ArgumentParser:
     flaky.add_commands(groups)
     signals.add_commands(groups)
     docs_check.add_commands(groups)
+    sense.add_commands(groups)
 
     meth = groups.add_parser("methodology", help="the methodology plugin")
     meth_cmds = meth.add_subparsers(dest="command", required=True)
