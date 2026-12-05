@@ -8,11 +8,13 @@ bodies hold test names, counts and run ids, never log text.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
+from pathlib import Path
 from typing import Any
 
 from factory_tools import profile as profile_mod
@@ -21,7 +23,14 @@ from factory_tools import retro, retro_collect
 THRESHOLD = 2
 LIMIT = "1000"
 TITLE = "flaky: "
-RUN_FIELDS = "databaseId,workflowName,headSha,headBranch,status,conclusion,createdAt,attempt"
+RUN_FIELDS = (
+    "databaseId,workflowName,headSha,headBranch,status,conclusion,createdAt,attempt,"
+    "event,displayTitle"
+)
+SEARCH = 'in:title "flaky:"'
+QUARANTINE_RETROS = 2
+_SHA = re.compile(r"\b[0-9a-fA-F]{7,40}\b")
+_RUN_URL = re.compile(r"/actions/runs/(\d+)")
 DEPLOY = "Deploy"
 MAIN = "main"
 NAME_MAX = 100
@@ -53,21 +62,54 @@ def _attempts(run: dict[str, Any]) -> int:
         return 1
 
 
-def candidate_groups(runs: list[dict[str, Any]]) -> dict[tuple[str, str], list[dict[str, Any]]]:
-    """Attempts grouped by (workflow, head SHA), oldest first; only groups that could hold a flake.
+def _when(value: Any) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _sha(run: dict[str, Any]) -> str:
+    """The commit a run is about: a ``workflow_run`` run (a Deploy) names the commit it deployed
+    in its title, the first whole word of 7 to 40 hex digits; else its head SHA."""
+    if run.get("event") == "workflow_run":
+        found = _SHA.search(str(run.get("displayTitle") or ""))
+        if found:
+            return found.group(0)
+    return str(run.get("headSha"))
+
+
+def _repeats(job: dict[str, Any], run_jobs: list[dict[str, Any]]) -> bool:
+    """A failure that only repeats another job's: that job failed and completed before this one
+    started (a gate that needs it)."""
+    start = _when(job.get("startedAt"))
+    if job.get("conclusion") != "failure" or start is None:
+        return False
+    return any(
+        o is not job and o.get("conclusion") == "failure" and (end := _when(o.get("completedAt")))
+        and end <= start
+        for o in run_jobs
+    )  # fmt: skip
+
+
+Key = tuple[str, str, str]
+
+
+def candidate_groups(runs: list[dict[str, Any]]) -> dict[Key, list[dict[str, Any]]]:
+    """Attempts grouped by (workflow, SHA, event), oldest first; only groups that can hold a flake.
 
     A run that was re-run counts as one entry per attempt (``attempt`` 1..N, the same id,
     ``runs`` keeps the latest attempt's number as ``latest``); the earlier attempts have no known
     conclusion. A group is a candidate when it has a re-run, or when a run failed before the last.
     """
-    groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    groups: dict[Key, list[dict[str, Any]]] = defaultdict(list)
     for r in runs:
         n = _attempts(r)
         for k in range(1, n + 1):
             e = dict(r, attempt=k, latest=n)
             if k < n:
                 e["conclusion"] = None
-            groups[(str(r.get("workflowName")), str(r.get("headSha")))].append(e)
+            groups[(str(r.get("workflowName")), _sha(r), str(r.get("event")))].append(e)
     out = {}
     for key, rs in groups.items():
         rs.sort(key=lambda r: (str(r.get("createdAt")), int(r["databaseId"]), r["attempt"]))
@@ -78,21 +120,28 @@ def candidate_groups(runs: list[dict[str, Any]]) -> dict[tuple[str, str], list[d
 
 
 def find_flakes(
-    groups: dict[tuple[str, str], list[dict[str, Any]]],
+    groups: dict[Key, list[dict[str, Any]]],
     jobs: dict[tuple[int, int], list[dict[str, Any]]],
     deploy: str = DEPLOY,
+    default_branch: str = MAIN,
 ) -> dict[str, list[Flake]]:
     """Per test name, its flakes: a job failed, then passed in a later run (or attempt) of the
-    same SHA. ``jobs`` is keyed by (run id, attempt)."""
+    same SHA and event. ``jobs`` is keyed by (run id, attempt). A failure that only repeats another
+    job's (see ``_repeats``) is not a failure."""
     found: dict[str, list[Flake]] = defaultdict(list)
-    for (workflow, _sha), rs in groups.items():
+    for (workflow, _, _), rs in groups.items():
 
         def of(r: dict[str, Any]) -> list[dict[str, Any]]:
             return jobs.get((int(r["databaseId"]), r["attempt"]), [])
 
         names = {str(j.get("name")) for r in rs for j in of(r)}
         for name in sorted(names):
-            seq = [(r, j.get("conclusion")) for r in rs for j in of(r) if j.get("name") == name]
+            seq = [
+                (r, j.get("conclusion"))
+                for r in rs
+                for j in of(r)
+                if j.get("name") == name and not _repeats(j, of(r))
+            ]
             fail = next((i for i, (_, c) in enumerate(seq) if c == "failure"), None)
             if fail is None:
                 continue
@@ -100,7 +149,7 @@ def find_flakes(
             if ok is None:
                 continue
             failed = seq[fail][0]
-            blocked = workflow == deploy or failed.get("headBranch") == MAIN
+            blocked = workflow == deploy or failed.get("headBranch") == default_branch
             found[_name(f"{workflow} / {name}")].append(
                 Flake([int(failed["databaseId"]), int(seq[ok][0]["databaseId"])], blocked)
             )
@@ -170,10 +219,53 @@ def _write(repo: str, title: str, labels: list[str], body: str) -> int:
     return int(tail)
 
 
+def _default_branch(repo: str) -> str:
+    """The default branch of the repository; ``main`` (with a line on stderr) when unread."""
+    try:
+        got = retro_collect._gh("repo", "view", repo, "--json", "defaultBranchRef")
+    except retro.NoVerdict:
+        print("default branch unread, counting main", file=sys.stderr)
+        return MAIN
+    ref = got.get("defaultBranchRef") if isinstance(got, dict) else None
+    name = ref.get("name") if isinstance(ref, dict) else None
+    return str(name) if name else MAIN
+
+
+def aged_quarantines(
+    issues: list[dict[str, Any]], marker: str | None, retros: Path | None
+) -> list[dict[str, str]]:
+    """Retro action candidates for the quarantines that outlived ``QUARANTINE_RETROS`` retros.
+
+    A quarantine is an open ``flaky: <test>`` issue whose body names the marker; its age is the
+    number of complete retro reports dated after the day the issue was created."""
+    if not marker or retros is None:
+        return []
+    done = sorted(d for d, _n, f in retro._reports(retros) if retro._status(f) == "complete")
+    out = []
+    for i in issues:
+        title, created = str(i.get("title")), _day(i.get("createdAt"))
+        if not title.startswith(TITLE) or created is None or marker not in str(i.get("body")):
+            continue
+        if sum(1 for d in done if d > created) >= QUARANTINE_RETROS:
+            out.append({
+                "title": f"Fix or remove the quarantined flaky test {_name(title[len(TITLE):])}",
+                "priority": "p1",
+                "verify_by": "ci.flake_candidates <= 0",
+            })  # fmt: skip
+    return out
+
+
 def scan(
-    repo: str, since: date, today: date, quarantine: str | None, dry: bool, deploy: str = DEPLOY
+    repo: str,
+    since: date,
+    today: date,
+    quarantine: str | None,
+    dry: bool,
+    deploy: str = DEPLOY,
+    retros: Path | None = None,
 ) -> dict[str, Any]:
     gh = retro_collect._gh
+    default = _default_branch(repo)
     listed_runs = gh(
         "run", "list", "-R", repo, "--limit", LIMIT, "--created", f">={since.isoformat()}",
         "--json", RUN_FIELDS,
@@ -202,20 +294,25 @@ def scan(
     jobs = {
         (k[0], k[1]): v for k, v in zip(keys, retro_collect._side_by_side(view, keys), strict=True)
     }
-    found = find_flakes(groups, jobs, deploy)
+    found = find_flakes(groups, jobs, deploy, default)
     incidents = gh(
         "issue", "list", "-R", repo, "--state", "closed", "--label", "type:incident",
         "--label", "flake", "--limit", LIMIT, "--json", "number,body,closedAt",
     )  # fmt: skip
+    counted = {rid for fl in found.values() for f in fl for rid in f.runs}
     for i in incidents:
         d = _day(i.get("closedAt"))
+        body = str(i.get("body") or "")
+        if counted & {int(n) for n in _RUN_URL.findall(body)}:
+            continue  # its red run is a flake already counted
         if d and since <= d <= today:
-            for line in str(i.get("body") or "").splitlines():
+            for line in body.splitlines():
                 if line.startswith("Test:") and _name(line[5:]):
                     found[_name(line[5:])].append(Flake([], False, int(i["number"])))
     listed = gh(
-        "issue", "list", "-R", repo, "--state", "open", "--limit", LIMIT, "--json", "number,title"
-    )
+        "issue", "list", "-R", repo, "--state", "open", "--search", SEARCH, "--limit", LIMIT,
+        "--json", "number,title,body,createdAt",
+    )  # fmt: skip
     open_issues = {str(i["title"]): int(i["number"]) for i in listed}
     tests = decide(found, open_issues, quarantine)
     failed = 0
@@ -239,13 +336,13 @@ def scan(
         print(f"opened {repo}#{t['issue']} {title}")
     return {
         "repo": repo, "since": since.isoformat(), "until": today.isoformat(), "tests": tests,
-        "failed": failed,
+        "failed": failed, "retro_actions": aged_quarantines(listed, quarantine, retros),
     }  # fmt: skip
 
 
 def run_command(args: Any) -> int:
     today = args.today or datetime.now(UTC).date()
-    prof, _root, problems = retro.load_context(args.profile)
+    prof, root, problems = retro.load_context(args.profile)
     if problems:
         for p in problems:
             print(p, file=sys.stderr)
@@ -253,7 +350,9 @@ def run_command(args: Any) -> int:
     marker = prof.flaky.quarantine if prof and prof.flaky else None
     try:
         deploy = prof.ship.deploy if prof and prof.ship and prof.ship.deploy else DEPLOY
-        result = scan(args.repo, args.since, today, marker, args.dry_run, deploy)
+        decisions = prof.owner_files.decisions if prof else profile_mod.OwnerFiles().decisions
+        retros = root / Path(decisions).parent / "retros"
+        result = scan(args.repo, args.since, today, marker, args.dry_run, deploy, retros)
     except retro.NoVerdict as exc:
         print(f"no verdict: {exc}", file=sys.stderr)
         return 4
