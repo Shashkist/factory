@@ -99,7 +99,7 @@ def test_kept_workflow_warnings_name_the_consequence(
         (": : [\n", "cannot be read"),
         ("name: Team CI\non: push\n", "'Team CI'"),
     ):
-        (wf / "factory.yml").write_text(text, "utf-8")
+        (wf / "ci.yml").write_text(text, "utf-8")
         capsys.readouterr()
         setup.write_kit(tmp_path, "main", "0" * 40, "v0", "true")
         err = capsys.readouterr().err

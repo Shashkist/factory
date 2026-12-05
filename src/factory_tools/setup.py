@@ -209,7 +209,7 @@ def workflows(branch: str, exam: list[str], test: str, pin: str, tag: str) -> di
         return f"uses: {USES}/{name}@{pin} # {tag}"
 
     q = json.dumps(branch)
-    factory = f"""name: Factory
+    factory = f"""name: CI
 on:
   pull_request:
   push:
@@ -237,7 +237,7 @@ jobs:
     incident = f"""name: Factory incident
 on:
   workflow_run:
-    workflows: ["Factory"]
+    workflows: ["CI"]
     types: [completed]
 
 jobs:
@@ -253,7 +253,7 @@ jobs:
       conclusion: ${{{{ {run_ctx}.conclusion }}}}
 """
     return {
-        ".github/workflows/factory.yml": factory,
+        ".github/workflows/ci.yml": factory,
         ".github/workflows/factory-incident.yml": incident,
     }
 
@@ -287,7 +287,55 @@ def put(wt: Path, rel: str, data: str) -> None:
     p.write_bytes(data.encode("utf-8"))
 
 
-def body(files: list[str], pin: str, tag: str, labels: list[str], starter: str = "") -> str:
+CI_REL = ".github/workflows/ci.yml"
+OLD_REL = ".github/workflows/factory.yml"
+
+
+# Each required exam check `<caller> / <job>` binds to the job whose shown name (`name:`,
+# else the job id) is the caller, and that job must call the matching pinned workflow.
+EXAM_CALLERS = (("exam-integrity", "exam-integrity.yml"), ("acceptance", "junit-gate.yml"))
+
+
+def missing_exam_jobs(text: str) -> bool:
+    """True when a required exam caller has no job showing its name and calling its workflow."""
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return True
+    jobs = doc.get("jobs") if isinstance(doc, dict) else None
+    shown = [
+        (str(j.get("name") or jid), str(j.get("uses", "")))
+        for jid, j in (jobs.items() if isinstance(jobs, dict) else [])
+        if isinstance(j, dict)
+    ]
+    return not all(
+        any(name == caller and uses.startswith(f"{USES}/{wf}@") for name, uses in shown)
+        for caller, wf in EXAM_CALLERS
+    )
+
+
+def kit_notes(wt: Path) -> list[str]:
+    """Instructions for a repository whose own workflow setup keeps or must not duplicate."""
+    notes: list[str] = []
+    kept = wt / CI_REL
+    if kept.exists() and missing_exam_jobs(kept.read_text("utf-8", errors="replace")):
+        notes.append(
+            f"{CI_REL} is kept as it is but lacks the `exam-integrity` and `acceptance` jobs "
+            "(calling the pinned reusable workflows): add both jobs, the profile requires "
+            "`exam-integrity / exam-integrity` and `acceptance / gate`."
+        )
+    if (wt / OLD_REL).exists():
+        notes.append(
+            f"{OLD_REL} (the old kit) exists, so {CI_REL} is not written: rename factory.yml "
+            "to ci.yml, name the workflow CI, and point factory-incident.yml at CI."
+        )
+    return notes
+
+
+def body(
+    files: list[str], pin: str, tag: str, labels: list[str], starter: str = "",
+    notes: list[str] | None = None,
+) -> str:  # fmt: skip
     lines = ["Makes this repository ready for the Factory.", "", "Files:"]
     lines += [f"- `{f}`" for f in files]
     if (
@@ -296,6 +344,8 @@ def body(files: list[str], pin: str, tag: str, labels: list[str], starter: str =
         and any(f.startswith(".github/workflows/") for f in files)
     ):
         lines += ["", STARTER_NOTE.format(starter=starter)]
+    if notes:
+        lines += ["", "To do by hand:"] + [f"- {n}" for n in notes]
     lines += ["", f"CI pin: `{pin}` ({tag}). Move it in a pull request to take a newer release."]
     lines += ["", "Labels created: " + (", ".join(f"`{x}`" for x in labels) or "none")]
     lines += ["", "Check `.factory/factory.yaml`, then merge. Secrets stay the owner's."]
@@ -322,14 +372,16 @@ def write_kit(wt: Path, branch: str, pin: str, tag: str, test_command: str | Non
     wanted = {".factory/DECISIONS.md": DECISIONS, ".factory/OWNER.md": OWNER}
     test = test_command if test_command is not None else exam_command(wt)
     wanted.update(workflows(branch, exam, test, pin, tag))
-    kept = wt / ".github" / "workflows" / "factory.yml"
+    if (wt / OLD_REL).exists():
+        wanted.pop(CI_REL, None)
+    kept = wt / ".github" / "workflows" / "ci.yml"
     if kept.exists():
         try:
             doc = yaml.safe_load(kept.read_text("utf-8"))
         except (yaml.YAMLError, UnicodeDecodeError):
             doc = None
         found_name = doc.get("name") if isinstance(doc, dict) else None
-        if found_name != "Factory":
+        if found_name != "CI":
             what = (
                 "cannot be read as a workflow"
                 if not isinstance(doc, dict)
@@ -338,11 +390,13 @@ def write_kit(wt: Path, branch: str, pin: str, tag: str, test_command: str | Non
                 else f"is named {found_name!r}"
             )
             print(
-                f"warning: kept .github/workflows/factory.yml {what}, not 'Factory': the "
-                "generated factory-incident.yml listens on workflows: [\"Factory\"], so it will "
-                "not fire; rename the workflow to Factory.",
+                f"warning: kept .github/workflows/ci.yml {what}, not 'CI': the "
+                "generated factory-incident.yml listens on workflows: [\"CI\"], so it will "
+                "not fire; rename the workflow to CI.",
                 file=sys.stderr,
             )
+    for note in kit_notes(wt):
+        print(f"warning: {note}", file=sys.stderr)
     for rel, text in wanted.items():
         if not (wt / rel).exists():
             put(wt, rel, text)
@@ -420,6 +474,7 @@ def setup(path: Path, pin: str, tag: str, test_command: str | None = None) -> st
         run(root, "git", "worktree", "add", "--detach", str(wt), base)
         try:
             changed = write_kit(wt, branch, pin, tag, test_command)
+            notes = kit_notes(wt)
             starter = ""
             if changed and needs_starter(wt, test_command):
                 starter, text = starter_test(wt)
@@ -441,7 +496,7 @@ def setup(path: Path, pin: str, tag: str, test_command: str | None = None) -> st
     files = sorted([*changed, starter] if starter else changed)
     made = run(root, "gh", "pr", "create", "-R", slug, "--base", branch, "--head", HEAD,
                "--title", "Make the repository factory-ready",
-               "--body", body(files, pin, tag, labels, starter)).stdout.strip()  # fmt: skip
+               "--body", body(files, pin, tag, labels, starter, notes)).stdout.strip()  # fmt: skip
     return made.splitlines()[-1] if made else None
 
 

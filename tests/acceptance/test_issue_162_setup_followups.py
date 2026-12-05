@@ -35,11 +35,12 @@ repository, a bare remote and the fake `gh` of the #131 exam)
       starter and the kit files, in two commits as on a first run); nothing is pushed to the
       default branch.
 
-4. A kept `.github/workflows/factory.yml` whose `name:` is not `Factory`. Setup still exits 0 and
+4. A kept `.github/workflows/ci.yml` whose `name:` is not `CI`. Setup still exits 0 and
    leaves that file alone, and prints a line (stdout or stderr) that contains "warn" (any case),
-   the workflow path `.github/workflows/factory.yml`, the name found and the name `Factory`: the
-   profile's required check names (`acceptance / gate`) would not match. With `name: Factory`
-   kept, no output line contains "warn".
+   the workflow path `.github/workflows/ci.yml`, the name found and the name `CI`: the
+   generated `factory-incident.yml` listens on `CI`, so it would not fire for a differently
+   named workflow. With `name: CI` kept and the exam jobs present, no output line contains "warn"
+   (a kept ci.yml named `CI` without the exam jobs warns, see #375).
 """
 
 import re
@@ -55,6 +56,7 @@ from test_issue_131_setup import (
     HEAD,
     KIT_FILES,
     LABELS,
+    PIN,
     STARTER,
     commit_files,
     commit_shas,
@@ -279,7 +281,7 @@ def test_a_leftover_remote_branch_with_a_closed_pr_does_not_fail_the_rerun(
 
 # --- 4. a kept factory workflow with another name ---
 
-WORKFLOW = ".github/workflows/factory.yml"
+WORKFLOW = ".github/workflows/ci.yml"
 OTHER = (
     "name: {name}\non: [push]\njobs:\n  t:\n    runs-on: ubuntu-latest\n"
     "    steps:\n      - run: echo hi\n"
@@ -296,10 +298,35 @@ def test_a_kept_workflow_with_another_name_gives_a_warning_naming_the_mismatch(
     assert (w.repo / WORKFLOW).read_text("utf-8") == mine
     hits = [x for x in lines(r) if "warn" in x.lower()]
     assert hits, f"no warning in {r.stdout!r} {r.stderr!r}"
-    assert any(WORKFLOW in x and "Team CI" in x and "Factory" in x for x in hits), hits
+    assert any(
+        WORKFLOW in x and "Team CI" in x and "CI" in x.replace("Team CI", "") for x in hits
+    ), hits
+
+
+NAMED_CI_WITH_EXAM_JOBS = f"""name: CI
+on: [push]
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo hi
+  exam-integrity:
+    if: github.event_name == 'pull_request'
+    uses: Shashkist/factory/.github/workflows/exam-integrity.yml@{PIN} # v0
+    with:
+      exam-paths: "tests/acceptance"
+      ci-paths: ".github/workflows/**"
+  acceptance:
+    uses: Shashkist/factory/.github/workflows/junit-gate.yml@{PIN} # v0
+    with:
+      test-command: "uv run pytest tests/acceptance"
+"""
 
 
 def test_a_kept_workflow_named_factory_gives_no_warning(tmp_path: Path) -> None:
-    w = World(tmp_path, {**PYTHON_FILES, WORKFLOW: OTHER.format(name="Factory")})
+    # The kept ci.yml named CI carries the two exam jobs in the shape setup writes:
+    # since #375 (D125) a kept ci.yml without them gets a missing-jobs warning, and this
+    # case asserts there is no warning at all.
+    w = World(tmp_path, {**PYTHON_FILES, WORKFLOW: NAMED_CI_WITH_EXAM_JOBS})
     r = run_ok(w)
     assert [x for x in lines(r) if "warn" in x.lower()] == []

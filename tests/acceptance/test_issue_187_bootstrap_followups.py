@@ -261,7 +261,7 @@ def setup_body(files: list[str], starter: str = ".factory/starter.py") -> str:
 
 KIT_NO_PROFILE = [
     ".factory/DECISIONS.md",
-    ".github/workflows/factory.yml",
+    ".github/workflows/ci.yml",
     "CLAUDE.md",
     "tests/acceptance/test_factory_ready.py",
 ]

@@ -66,8 +66,8 @@ commit):
       `<!-- factory:begin -->` and `<!-- factory:end -->` (each exactly once) that names
       `.factory/DECISIONS.md` and `.factory/OWNER.md`. A missing file is created holding just
       the section.
-  .github/workflows/factory.yml
-      `name: Factory`; triggers `pull_request` and `push` on the default branch; job
+  .github/workflows/ci.yml
+      `name: CI`; triggers `pull_request` and `push` on the default branch; job
       `exam-integrity` calls `Shashkist/factory/.github/workflows/exam-integrity.yml@<pin>`
       with `exam-paths` = the profile's exam globs (whitespace separated); job `acceptance`
       calls `junit-gate.yml@<pin>` with a non-empty `test-command` (for Python it runs pytest
@@ -79,7 +79,7 @@ commit):
       expression and no `if:` holds a double-quoted string (Actions accepts single quotes only);
       the incident job's `if:` compares `head_branch` with the default branch as `'<name>'`.
   .github/workflows/factory-incident.yml
-      `on: workflow_run` of `["Factory"]` (completed); job `incident` calls
+      `on: workflow_run` of `["CI"]` (completed); job `incident` calls
       `incident.yml@<pin>` with `permissions: contents: read, issues: write`.
   Every `uses:` of the Factory is `@` a 40-hex SHA (never a branch or tag), the tag in a
   comment (`--pin-tag`).
@@ -142,8 +142,8 @@ KIT_FILES = [
     ".factory/DECISIONS.md",
     ".factory/OWNER.md",
     ".factory/factory.yaml",
+    ".github/workflows/ci.yml",
     ".github/workflows/factory-incident.yml",
-    ".github/workflows/factory.yml",
     "CLAUDE.md",
 ]
 LABELS = [
@@ -266,7 +266,7 @@ def commit_files(w: World, sha: str) -> list[str]:
 
 
 def gate_command(w: World) -> str:
-    return str(calls_of(workflow_of(w, "factory.yml"))["junit-gate.yml"][2]["test-command"])
+    return str(calls_of(workflow_of(w, "ci.yml"))["junit-gate.yml"][2]["test-command"])
 
 
 def run_ok(w: World, *extra: str) -> None:
@@ -406,21 +406,21 @@ def test_decisions_and_owner_files_start_with_a_heading(kit: World) -> None:
 
 
 def test_ci_workflow_calls_the_three_reusable_workflows_pinned(kit: World) -> None:
-    main = calls_of(workflow_of(kit, "factory.yml"))
+    main = calls_of(workflow_of(kit, "ci.yml"))
     inc = calls_of(workflow_of(kit, "factory-incident.yml"))
     assert set(main) == {"exam-integrity.yml", "junit-gate.yml"}
     assert set(inc) == {"incident.yml"}
     for name, (_, pin, _, _) in {**main, **inc}.items():
         assert re.fullmatch(r"[0-9a-f]{40}( .*)?", pin.split(" #")[0]), f"{name} pin {pin!r}"
-    for f in ("factory.yml", "factory-incident.yml"):
+    for f in ("ci.yml", "factory-incident.yml"):
         text = kit.pr_text(HEAD, f".github/workflows/{f}")
         assert "@main" not in text and "@master" not in text
         assert "secrets." not in text
 
 
 def test_ci_workflow_shape_matches_the_check_names_the_profile_requires(kit: World) -> None:
-    wf = workflow_of(kit, "factory.yml")
-    assert wf.get("name") == "Factory"
+    wf = workflow_of(kit, "ci.yml")
+    assert wf.get("name") == "CI"
     triggers = wf.get("on", wf.get(True))
     assert "pull_request" in triggers and "push" in triggers
     main = calls_of(wf)
@@ -435,18 +435,18 @@ def test_ci_workflow_shape_matches_the_check_names_the_profile_requires(kit: Wor
 
 def test_ci_python_exam_runs_pytest_with_a_junit_report(py: World) -> None:
     assert py.run().returncode == 0
-    cmd = str(calls_of(workflow_of(py, "factory.yml"))["junit-gate.yml"][2]["test-command"])
+    cmd = str(calls_of(workflow_of(py, "ci.yml"))["junit-gate.yml"][2]["test-command"])
     assert "pytest" in cmd and "--junitxml" in cmd
 
 
 def test_incident_workflow_watches_the_factory_workflow_with_least_permissions(kit: World) -> None:
     wf = workflow_of(kit, "factory-incident.yml")
     run = (wf.get("on") or wf.get(True))["workflow_run"]
-    assert run["workflows"] == ["Factory"]
+    assert run["workflows"] == ["CI"]
     assert "completed" in run["types"]
     job = wf["jobs"]["incident"]
     assert job["permissions"] == {"contents": "read", "issues": "write"}
-    main = workflow_of(kit, "factory.yml")
+    main = workflow_of(kit, "ci.yml")
     perms = [main.get("permissions"), *(j.get("permissions") for j in main["jobs"].values())]
     blob = json.dumps(perms)
     assert "write" not in blob
@@ -455,7 +455,7 @@ def test_incident_workflow_watches_the_factory_workflow_with_least_permissions(k
 def test_explicit_pin_and_tag_are_used_everywhere(fresh: World) -> None:
     r = fresh.run("--pin", PIN, "--pin-tag", "v9.9.9")
     assert r.returncode == 0, r.stdout + r.stderr
-    for f in ("factory.yml", "factory-incident.yml"):
+    for f in ("ci.yml", "factory-incident.yml"):
         text = fresh.pr_text(HEAD, f".github/workflows/{f}")
         assert text.count(f"@{PIN}") >= 1
         assert "v9.9.9" in text
@@ -467,7 +467,7 @@ def test_pr_body_lists_the_files_the_pin_and_the_labels(kit: World) -> None:
     body = prs(kit)[0]["body"]
     for path in KIT_FILES:
         assert path in body, f"{path} missing from the PR body"
-    pin = re.findall(r"@([0-9a-f]{40})\b", kit.pr_text(HEAD, ".github/workflows/factory.yml"))[0]
+    pin = re.findall(r"@([0-9a-f]{40})\b", kit.pr_text(HEAD, ".github/workflows/ci.yml"))[0]
     assert pin in body
     for label in kit.state()["labels"]:
         assert label in body
@@ -504,7 +504,7 @@ def test_an_existing_profile_is_kept_and_its_exam_globs_reach_the_workflow(py: W
     r = py.run()
     assert r.returncode == 0, r.stdout + r.stderr
     assert ".factory/factory.yaml" not in py.pr_files(HEAD)
-    wf = calls_of(workflow_of(py, "factory.yml"))
+    wf = calls_of(workflow_of(py, "ci.yml"))
     assert str(wf["exam-integrity.yml"][2]["exam-paths"]).split() == ["qa/**"]
 
 
@@ -629,7 +629,7 @@ def conditions(node: Any) -> list[Any]:
     return out
 
 
-@pytest.mark.parametrize("name", ["factory.yml", "factory-incident.yml"])
+@pytest.mark.parametrize("name", ["ci.yml", "factory-incident.yml"])
 def test_actions_expressions_and_conditions_hold_no_double_quoted_string(
     kit: World, name: str
 ) -> None:
@@ -646,10 +646,10 @@ def test_the_incident_condition_compares_head_branch_with_the_default_branch(kit
 
 
 def test_exam_integrity_passes_ci_paths_that_match_the_workflow_file(kit: World) -> None:
-    inputs = calls_of(workflow_of(kit, "factory.yml"))["exam-integrity.yml"][2]
+    inputs = calls_of(workflow_of(kit, "ci.yml"))["exam-integrity.yml"][2]
     globs = str(inputs.get("ci-paths", "")).split()
     assert globs, "no ci-paths input"
-    assert any(fnmatch.fnmatch(".github/workflows/factory.yml", g) for g in globs), globs
+    assert any(fnmatch.fnmatch(".github/workflows/ci.yml", g) for g in globs), globs
 
 
 # --- D58: the kit is built from the fetched default branch ---
