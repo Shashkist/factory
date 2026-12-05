@@ -55,6 +55,7 @@ from test_issue_131_setup import (
     HEAD,
     KIT_FILES,
     LABELS,
+    PIN,
     STARTER,
     commit_files,
     commit_shas,
@@ -301,7 +302,30 @@ def test_a_kept_workflow_with_another_name_gives_a_warning_naming_the_mismatch(
     ), hits
 
 
+NAMED_CI_WITH_EXAM_JOBS = f"""name: CI
+on: [push]
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo hi
+  exam-integrity:
+    if: github.event_name == 'pull_request'
+    uses: Shashkist/factory/.github/workflows/exam-integrity.yml@{PIN} # v0
+    with:
+      exam-paths: "tests/acceptance"
+      ci-paths: ".github/workflows/**"
+  acceptance:
+    uses: Shashkist/factory/.github/workflows/junit-gate.yml@{PIN} # v0
+    with:
+      test-command: "uv run pytest tests/acceptance"
+"""
+
+
 def test_a_kept_workflow_named_factory_gives_no_warning(tmp_path: Path) -> None:
-    w = World(tmp_path, {**PYTHON_FILES, WORKFLOW: OTHER.format(name="CI")})
+    # The kept ci.yml named CI carries the two exam jobs in the shape setup writes:
+    # since #375 (D125) a kept ci.yml without them gets a missing-jobs warning, and this
+    # case asserts there is no warning at all.
+    w = World(tmp_path, {**PYTHON_FILES, WORKFLOW: NAMED_CI_WITH_EXAM_JOBS})
     r = run_ok(w)
     assert [x for x in lines(r) if "warn" in x.lower()] == []
