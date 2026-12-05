@@ -383,3 +383,117 @@ def test_the_scan_reads_needs_from_the_workflow_file_at_the_run_sha(
     out = flaky.scan("o/n", date(2026, 11, 20), date(2026, 12, 1), None, True)
     assert [t["test"] for t in out["tests"]] == ["CI / image-term", "CI / manager"]
     assert sum(1 for c in reads if c[0] == "api" and "/contents/" in c[1]) == 1
+
+
+CI_SHAPE = """
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+  docker:
+    name: docker shard ${{ matrix.shard }}
+    needs: changes
+  docker-gate:
+    name: docker
+    needs: [changes, docker]
+"""
+
+OS_SHAPE = """
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+  test-gate:
+    name: Test gate
+    needs: test
+"""
+
+
+def scan_with(
+    monkeypatch: pytest.MonkeyPatch,
+    workflow: str | None,
+    first: list[dict[str, Any]],
+    green: list[dict[str, Any]],
+    shas: tuple[str, ...] = ("x", "y"),
+) -> tuple[dict[str, Any], list[tuple[str, ...]]]:
+    runs = []
+    for n, sha in enumerate(shas):
+        runs += [
+            run(10 * n + 1, "CI", sha, "2026-11-22T10:00:00Z") | {"event": "push"},
+            run(10 * n + 2, "CI", sha, "2026-11-22T11:00:00Z") | {"event": "push"},
+        ]
+    reads: list[tuple[str, ...]] = []
+
+    def gh(*a: str) -> Any:
+        reads.append(a)
+        if a[:2] == ("repo", "view"):
+            return {"defaultBranchRef": {"name": "main"}}
+        if a[:2] == ("run", "list"):
+            return runs
+        if a[:2] == ("run", "view"):
+            return {"jobs": first if int(a[2]) % 10 == 1 else green}
+        if a[0] == "api" and "/contents/" in a[1] and workflow is not None:
+            return {"content": base64.b64encode(workflow.encode()).decode()}
+        if a[0] == "api":
+            return {"path": ".github/workflows/ci.yml"} if workflow is not None else None
+        return []
+
+    monkeypatch.setattr(flaky.retro_collect, "_gh", gh)
+    out = flaky.scan("o/n", date(2026, 11, 20), date(2026, 12, 1), None, True)
+    return out, reads
+
+
+def test_a_templated_matrix_name_and_a_gate_named_like_a_job_id_map_right(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = [
+        timed("changes", "success", "10:00", "10:01"),
+        timed("docker shard 7", "failure", "10:02", "10:20"),
+        timed("docker shard 1", "success", "10:02", "10:20"),
+        timed("docker", "failure", "10:21", "10:22"),
+    ]
+    green = [timed(n, "success", "11:00", "11:01") for n in ("docker shard 7", "docker")]
+    out, _ = scan_with(monkeypatch, CI_SHAPE, first, green)
+    assert {t["test"]: t["flakes"] for t in out["tests"]} == {"CI / docker shard 7": 2}
+
+
+def test_a_templated_name_with_a_matrix_suffix_and_a_gate_needing_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = [
+        timed("Test (ubuntu)", "failure", "10:00", "10:05"),
+        timed("Test gate", "failure", "10:06", "10:07"),
+    ]
+    green = [timed(n, "success", "11:00", "11:01") for n in ("Test (ubuntu)", "Test gate")]
+    out, _ = scan_with(monkeypatch, OS_SHAPE, first, green)
+    assert {t["test"]: t["flakes"] for t in out["tests"]} == {"CI / Test (ubuntu)": 2}
+
+
+def test_ids_use_the_name_pattern_and_the_id_only_without_a_name() -> None:
+    g = flaky.graph_of(CI_SHAPE)
+    assert g is not None
+    assert flaky._ids("docker shard 7", g) == {"docker"}
+    assert flaky._ids("docker", g) == {"docker-gate"}
+    assert flaky._ids("docker (x)", g) == {"docker-gate"}
+    assert flaky._ids("changes", g) == {"changes"} and flaky._ids("nope", g) == set()
+    assert flaky._ids("dockerXshard 7", g) == set()
+
+
+def test_a_name_that_maps_to_no_id_falls_back_to_timing() -> None:
+    g = flaky.graph_of(CI_SHAPE)
+    assert g is not None
+    jobs = [
+        timed("mystery", "failure", "10:00", "10:01"),
+        timed("docker", "failure", "10:05", "10:06"),
+    ]
+    assert flaky._repeats(jobs[1], jobs, lambda: g)  # started after mystery ended
+    overlap = [timed("mystery", "failure", "10:00", "10:09"), jobs[1]]
+    assert not flaky._repeats(overlap[1], overlap, lambda: g)
+
+
+def test_a_failed_workflow_read_is_fetched_once_for_nine_failed_jobs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = [timed(f"j{i}", "failure", "10:00", "10:01") for i in range(9)]
+    green = [timed(f"j{i}", "success", "11:00", "11:01") for i in range(9)]
+    out, reads = scan_with(monkeypatch, None, first, green, ("x",))
+    assert len(out["tests"]) == 9
+    assert sum(1 for c in reads if c[0] == "api") == 1

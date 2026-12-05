@@ -89,7 +89,8 @@ def _sha(run: dict[str, Any]) -> str:
     return str(run.get("headSha"))
 
 
-Graph = dict[str, tuple[str, list[str]]]  # job id -> (shown name, ids it needs)
+Graph = dict[str, tuple[str, list[str]]]  # job id -> (its `name:` or "", ids it needs)
+_EXPR = re.compile(r"\$\{\{.*?\}\}", re.DOTALL)
 
 
 def graph_of(text: str) -> Graph | None:
@@ -99,20 +100,35 @@ def graph_of(text: str) -> Graph | None:
         for jid, j in yaml.safe_load(text)["jobs"].items():
             need = j.get("needs") or []
             needs = [need] if isinstance(need, str) else list(need)
-            out[str(jid)] = (str(j.get("name") or jid), [str(n) for n in needs])
+            out[str(jid)] = (str(j.get("name") or ""), [str(n) for n in needs])
         return out
     except (yaml.YAMLError, AttributeError, KeyError, TypeError):
         return None
 
 
+def _shown(template: str) -> re.Pattern[str]:
+    """A job's ``name:`` as a pattern: each ``${{ ... }}`` matches any text, the rest is literal;
+    a matrix ``(...)`` or a called workflow ``/ ...`` may follow."""
+    body = ".*".join(re.escape(p) for p in _EXPR.split(template))
+    return re.compile(rf"(?:{body})(?: \(.*\)| / .*)?", re.DOTALL)
+
+
 def _ids(name: Any, graph: Graph) -> set[str]:
-    """The workflow job ids a shown job name belongs to (a matrix or called job extends it)."""
+    """The workflow job ids a shown job name belongs to: a job with a ``name:`` only through it,
+    a job without one through its id (a matrix or called job extends either)."""
     n = str(name)
     return {
         jid
         for jid, (shown, _) in graph.items()
-        if any(n == x or n.startswith((x + " (", x + " / ")) for x in (jid, shown))
+        if (_shown(shown) if shown else _shown(jid)).fullmatch(n)
     }
+
+
+def _timed(job: dict[str, Any], other: dict[str, Any]) -> bool:
+    """``other`` failed and completed before ``job`` started (no timestamps: not a repeat)."""
+    start = _when(job.get("startedAt"))
+    end = _when(other.get("completedAt"))
+    return start is not None and end is not None and end <= start
 
 
 def _repeats(
@@ -121,26 +137,33 @@ def _repeats(
     graph: Callable[[], Graph | None] = lambda: None,
 ) -> bool:
     """A failure that only repeats another job's: a job it (transitively) ``needs`` failed in the
-    same attempt. Without the workflow file the timing stands in: that job failed and completed
-    before this one started."""
+    same attempt. Without the workflow file, or for a job that maps to no workflow job or to
+    several, the timing stands in: that job failed and completed before this one started."""
     if job.get("conclusion") != "failure":
         return False
     others = [o for o in run_jobs if o is not job and o.get("conclusion") == "failure"]
     if not others:
         return False
     g = graph()
-    if g is not None:
-        todo, seen = list(_ids(job.get("name"), g)), set()
+    if g is None:
+        return any(_timed(job, o) for o in others)
+    mine = _ids(job.get("name"), g)
+    seen: set[str] = set()
+    if len(mine) == 1:
+        todo = list(mine)
         while todo:
             for n in g.get(todo.pop(), ("", []))[1]:
                 if n not in seen:
                     seen.add(n)
                     todo.append(n)
-        return any(_ids(o.get("name"), g) & seen for o in others)
-    start = _when(job.get("startedAt"))
-    return start is not None and any(
-        (end := _when(o.get("completedAt"))) and end <= start for o in others
-    )
+    for o in others:
+        theirs = _ids(o.get("name"), g)
+        if len(mine) == 1 and len(theirs) == 1:
+            if theirs & seen:
+                return True
+        elif _timed(job, o):
+            return True
+    return False
 
 
 Key = tuple[str, str, str]
@@ -350,21 +373,28 @@ def scan(
     }
     paths: dict[int, str] = {}
     files: dict[tuple[str, str], Graph | None] = {}
+    unread: set[int] = set()
 
     def graph(run: dict[str, Any]) -> Graph | None:
         """The jobs and ``needs`` of the run's workflow file at its head SHA; None when unread."""
         rid, sha = int(run["databaseId"]), str(run.get("headSha"))
+        if rid in unread:
+            return None
         try:
             if rid not in paths:
                 info = gh("api", f"repos/{repo}/actions/runs/{rid}")
                 paths[rid] = str(info["path"]).split("@")[0]
-            key = (paths[rid], sha)
-            if key not in files:
+        except (retro.NoVerdict, KeyError, TypeError, ValueError):
+            unread.add(rid)
+            return None
+        key = (paths[rid], sha)
+        if key not in files:
+            try:
                 got = gh("api", f"repos/{repo}/contents/{quote(paths[rid])}?ref={sha}")
                 files[key] = graph_of(base64.b64decode(got["content"]).decode("utf-8"))
-            return files[key]
-        except (retro.NoVerdict, KeyError, TypeError, ValueError):
-            return None
+            except (retro.NoVerdict, KeyError, TypeError, ValueError):
+                files[key] = None
+        return files[key]
 
     found = find_flakes(groups, jobs, deploy, default, graph)
     incidents = gh(
