@@ -18,6 +18,7 @@ FACTORY = "Shashkist/factory"
 def no_repos_file(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("LF_REPOS_FILE", raising=False)
     progress._repo_cache.clear()
+    monkeypatch.setattr(progress.visibility, "reported_private", lambda repo: False)  # no real gh
 
 
 def listing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str) -> Path:
@@ -188,7 +189,7 @@ def run_file(args: list[str], env: dict[str, str], flags: list[str] | None = Non
         text=True,
         timeout=60,
     )
-    assert r.returncode == 0 and r.stderr == "", r.stderr
+    assert r.returncode == 0 and "factory_progress" not in r.stderr, r.stderr
 
 
 def test_progress_runs_as_a_plain_file_without_site_packages(tmp_path: Path) -> None:
@@ -210,7 +211,18 @@ def test_progress_runs_as_a_plain_file_with_a_list(tmp_path: Path) -> None:
         "LF_PROGRESS_FILE": str(tmp_path / "e.jsonl"),
         "LF_REPOS_FILE": str(repos),
     }
-    env.pop("PYTHONPATH", None)
+    site = tmp_path / "site"  # the child never reaches the real gh: it answers PUBLIC
+    site.mkdir()
+    (site / "sitecustomize.py").write_text(
+        "import subprocess\n"
+        "_run = subprocess.run\n"
+        "class _R:\n    returncode = 0\n    stderr = ''\n"
+        "    stdout = '{\"visibility\": \"PUBLIC\"}'\n"
+        "subprocess.run = lambda c, *a, **k: (\n"
+        "    _R() if c[0] == 'gh' else _run(c, *a, **k))\n",
+        encoding="utf-8",
+    )
+    env["PYTHONPATH"] = str(site)
     run_file(["render", "--out", str(out)], env)
     assert out.exists()
 

@@ -22,6 +22,7 @@ from typing import Any, cast
 
 import yaml
 
+from factory_tools import visibility
 from factory_tools.dashboard.health import health
 from factory_tools.progress import repo_rows
 
@@ -381,17 +382,9 @@ def read_entries(path: Path) -> list[tuple[str, bool]]:
 
 
 def reported_private(repo: str) -> bool:
-    """Ask GitHub; fails closed. A failed call, output that is not JSON, and a `visibility` that
-    is not a clear PUBLIC all count as private. Only valid JSON without a `visibility` key says
-    nothing, and then the list's word stands."""
-    try:
-        answer = gh_json(["repo", "view", repo, "--json", "visibility"])
-    except (RuntimeError, ValueError) as err:
-        print(f"warning: visibility of {repo} not read, treated as private: {err}", file=sys.stderr)
-        return True
-    if isinstance(answer, dict) and "visibility" in answer:
-        return str(answer["visibility"]).strip().lower() != "public"
-    return False
+    """Ask GitHub, fails closed: the shared check of `factory_tools.visibility`, which
+    `progress render` asks too."""
+    return visibility.reported_private(repo, gh_json)
 
 
 def check_visibility(entries: list[tuple[str, bool]]) -> list[tuple[str, bool]]:
