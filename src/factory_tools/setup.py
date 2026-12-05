@@ -291,20 +291,26 @@ CI_REL = ".github/workflows/ci.yml"
 OLD_REL = ".github/workflows/factory.yml"
 
 
+# Each required exam check `<caller> / <job>` binds to the job whose shown name (`name:`,
+# else the job id) is the caller, and that job must call the matching pinned workflow.
+EXAM_CALLERS = (("exam-integrity", "exam-integrity.yml"), ("acceptance", "junit-gate.yml"))
+
+
 def missing_exam_jobs(text: str) -> bool:
-    """True when the workflow text lacks a job calling each pinned reusable exam workflow."""
+    """True when a required exam caller has no job showing its name and calling its workflow."""
     try:
         doc = yaml.safe_load(text)
     except yaml.YAMLError:
         return True
     jobs = doc.get("jobs") if isinstance(doc, dict) else None
-    uses = [
-        str(j.get("uses", "")) for j in (jobs.values() if isinstance(jobs, dict) else [])
+    shown = [
+        (str(j.get("name") or jid), str(j.get("uses", "")))
+        for jid, j in (jobs.items() if isinstance(jobs, dict) else [])
         if isinstance(j, dict)
-    ]  # fmt: skip
+    ]
     return not all(
-        any(u.startswith(f"{USES}/{wf}@") for u in uses)
-        for wf in ("exam-integrity.yml", "junit-gate.yml")
+        any(name == caller and uses.startswith(f"{USES}/{wf}@") for name, uses in shown)
+        for caller, wf in EXAM_CALLERS
     )
 
 

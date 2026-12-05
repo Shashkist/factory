@@ -21,6 +21,31 @@ def test_missing_exam_jobs_detection() -> None:
     assert setup.missing_exam_jobs("- just a list")
 
 
+def _named(jobs: list[tuple[str, str | None, str]]) -> str:
+    out = "name: CI\non: push\njobs:\n"
+    for jid, shown, wf in jobs:
+        out += f"  {jid}:\n" + (f"    name: {shown}\n" if shown else "")
+        out += f"    uses: {setup.USES}/{wf}@{'a' * 40}\n"
+    return out
+
+
+def test_missing_exam_jobs_follows_the_shown_name() -> None:
+    exam, gate = "exam-integrity.yml", "junit-gate.yml"
+    assert setup.missing_exam_jobs(_named([("integrity", None, exam), ("tests", None, gate)]))
+    assert setup.missing_exam_jobs(
+        _named([("exam-integrity", "Exam", exam), ("acceptance", "Tests", gate)])
+    )
+    assert setup.missing_exam_jobs(
+        _named([("exam-integrity", None, gate), ("acceptance", None, exam)])
+    )
+    assert not setup.missing_exam_jobs(
+        _named([("int", "exam-integrity", exam), ("acc", "acceptance", gate)])
+    )
+    assert setup.missing_exam_jobs(
+        _named([("x", "exam-integrity", exam), ("acceptance", "Other", gate)])
+    )
+
+
 def test_kit_notes_for_kept_ci_and_old_factory_yml(tmp_path: Path) -> None:
     wf = tmp_path / ".github" / "workflows"
     wf.mkdir(parents=True)
