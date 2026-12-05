@@ -338,26 +338,34 @@ def _list(args: argparse.Namespace) -> int:
         return 0
     live = [e for e in entries if e.status in ("open", "enforced")]
     own = [e for e in live if e.layer not in ROLES or e.layer == args.role]
-    local_causes = {(e.get("cause") or "").strip().lower() for e in own if e.layer != "factory"}
+    local_causes = {(e.get("cause") or "").strip().lower() for e in own}
     fpath = _factory_path(args)
     bundled: list[Entry] = []
+    twins: list[Entry] = []
     if fpath and not (path.is_file() and fpath.resolve() == path.resolve()):
-        bundled = [
+        found = [e for e in factory_entries(fpath) if e.status in ("open", "enforced")]
+        hidden = {
+            (e.get("cause") or "").strip().lower()
+            for e in found
+            if (e.get("cause") or "").strip().lower() in local_causes
+        }
+        bundled = [e for e in found if (e.get("cause") or "").strip().lower() not in hidden]
+        # a local twin of a hidden bundled entry stands in the factory group, so the cap keeps it
+        twins = [
             e
-            for e in factory_entries(fpath)
-            if e.status in ("open", "enforced")
-            and (e.get("cause") or "").strip().lower() not in local_causes
+            for e in own
+            if e.layer != "factory" and (e.get("cause") or "").strip().lower() in hidden
         ]
 
     def order(e: Entry) -> tuple[bool, int, int]:
         return (e.status != "open", -e.count, e.number)
 
     groups = [
-        [e for e in own if e.layer == "factory"] + bundled,
-        [e for e in own if e.layer == args.role and args.role in ROLES],
-        [e for e in own if e.layer not in ROLES and e.layer != "factory"],
+        [e for e in own if e.layer == "factory"] + bundled + twins,
+        [e for e in own if e.layer == args.role and args.role in ROLES and e not in twins],
+        [e for e in own if e.layer not in ROLES and e.layer != "factory" and e not in twins],
     ]
-    shown = [(e, g is groups[0]) for g in groups for e in sorted(g, key=order)]
+    shown = [(e, g is groups[0] and e not in twins) for g in groups for e in sorted(g, key=order)]
     for e, factory in shown[: args.cap]:
         print(line_of(e, factory))
     if len(shown) > args.cap:
