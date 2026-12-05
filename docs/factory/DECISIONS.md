@@ -1742,3 +1742,15 @@ Decides: #231
 6. With no `changes_check`, a rollup entry with an empty name and no context never excuses a skip.
 7. A newer factory-tools is installed before a new profile key is added to the base branch: a profile the gate cannot read holds every PR (`docs/profile.md`).
 **Revert.** Revert the #231 code commits (the substring match, the working-directory `ship.ci` read for the round count and the nameless-entry excuse return); the wording in 2 and 7 is text only.
+
+**D89 amendment 1 (follow-ups of the review of #240, #245).**
+Decides: #245
+
+**Decision.**
+1. When no listed run of the `ship.ci` workflow has the PR's head SHA (`headRefOid`), the CI rounds cannot be told: the gate holds with `ci rounds cannot be read` instead of counting 0 rounds (a `ship.ci` no run carries, runs of another workflow only, or runs of the branch all on other SHAs).
+2. A runs answer that decodes no page (empty or only white space) holds with the same reason.
+3. The decisions path (`--decisions`) is read as a repository-relative POSIX path: `./docs/...`, backslashes and an absolute path inside the working directory all mean `docs/factory/DECISIONS.md`. A path outside the working directory is still read for its decision entries as before, but it matches no repository file, so a commit touching only the repository's decisions file is not decisions-only for the counter and counts as a round. There is no separate HOLD for an outside path: the older gate exams (#102, #154, #174, #188) pass an absolute `--decisions` outside the working directory and expect MERGE, and they stay as strict as they are (stricter, never looser).
+4. Runs on SHAs that are no longer in the PR's commit list (after a force-push) are not counted; this fits the no-force-push rule and item 4 of D89.
+5. The #214 exam's docstring said a decisions-only commit with its own run is a round; corrected in the #245 exam commit to match item 3 of D89.
+**Alternatives.** Hold on an outside decisions path (the first #245 exam): rejected, it contradicts the older exams. Take the path from the profile's `owner_files.decisions`: left for later; the option keeps working.
+**Revert.** Revert the #245 code commit; items 1 and 2 then count 0 rounds again, item 3 compares the literal path.
