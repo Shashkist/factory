@@ -109,6 +109,7 @@ class World:
         created: float | None = None,
         completed: float | None = None,
         head_repo: str | None = None,
+        started: float | None = None,
     ) -> None:
         """Add a run; each added run is created one minute after the one before.
 
@@ -116,7 +117,9 @@ class World:
         `created` and `completed` are minutes after 10:00 and override the clock; a run
         otherwise completes half a minute after it was created. `head_repo` is the repository
         the run's head commit lives in (default: the repository the run is on); a fork's run
-        names the fork, as `head_repository.full_name` does in the REST API.
+        names the fork, as `head_repository.full_name` does in the REST API. `started` (minutes
+        after 10:00) sets `run_started_at`, which a re-run moves while `created_at` stays; with
+        no `started` the REST reply carries no `run_started_at` at all (older exams).
         """
         self.clock += 1
         made = self.clock if created is None else created
@@ -137,6 +140,8 @@ class World:
             run["name"] = run_name
         if head_repo is not None:
             run["head_repo"] = head_repo
+        if started is not None:
+            run["started"] = stamp(started)
         self.state["repos"][repo]["runs"].append(run)
 
     def workflows_listed(self, *names: str) -> None:
