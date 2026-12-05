@@ -148,7 +148,11 @@ def test_resume_bound_one_pass_per_run_two_passes_per_retro(who: str) -> None:
 
 
 MARKED_COMPLETE = "is marked `status: complete`"  # literal wording of the bound
-NEGATION_RX = re.compile(r"\b(?:not|never|no\s+longer|don't|do\s+not|unless|until)\b", re.I)
+NEGATION_RX = re.compile(
+    r"\b(?:not|never|no\s+longer|don't|do\s+not|unless|until"
+    r"|no|no\s+one|nobody|none|nothing|neither|cannot|without)\b",
+    re.I,
+)
 
 
 def marked_complete_ok(sentence: str) -> bool:
@@ -186,14 +190,25 @@ def test_resuming_pass_is_called_the_second_pass(who: str) -> None:
     assert ok, f"{who}: no sentence calls the pass that resumes the report the second pass"
 
 
+MORE_PASSES = re.compile(r"third\s+pass|three\s+passes|more\s+than\s+two\s+passes", re.I)
+# a negation that governs the pass count: "no third pass", "never a third pass", "does not
+# allow a third pass", "without a third pass" (a few words at most between the two)
+GOVERNING_NEGATION = re.compile(
+    r"\b(?:no|never|not|without|cannot|neither|nor)\s+(?:\w+\s+){0,3}$", re.I
+)
+
+
+def _allows_more_passes(sentence: str) -> bool:
+    """True when the sentence mentions a third pass (or more) without a negation governing it."""
+    for m in MORE_PASSES.finditer(sentence):
+        if not GOVERNING_NEGATION.search(sentence[max(0, m.start() - 40) : m.start()]):
+            return True
+    return False
+
+
 @pytest.mark.parametrize("who", list(FILES))
 def test_resume_bound_allows_no_third_pass(who: str) -> None:
-    bad = [
-        s
-        for s in sentences(read(FILES[who]))
-        if re.search(r"third\s+pass|three\s+passes|more\s+than\s+two\s+passes", s, re.I)
-        and not re.search(r"\b(?:no|never|not|without)\b", s, re.I)
-    ]
+    bad = [s for s in sentences(read(FILES[who])) if _allows_more_passes(s)]
     assert not bad, f"{who}: a sentence allows a third pass: {bad[0][:160]}"
 
 
@@ -232,14 +247,28 @@ def test_role_step_marks_complete_and_notes_the_gap_in_a_resumed_pass() -> None:
     )
 
 
+def _manager_marks_complete(step: str) -> bool:
+    """A sentence of the step has the manager change the header to `status: complete`, with no
+    negation before it, for a resumed report that comes back unfinished."""
+    for s in sentences(step):
+        i = s.find("`status: complete`")
+        if i < 0:
+            continue
+        if (
+            re.search(r"\bmanager\b", s, re.I)
+            and re.search(r"\bunfinished\b", s, re.I)
+            and re.search(r"\bresumed\b", s, re.I)
+            and not NEGATION_RX.search(s[:i])
+        ):
+            return True
+    return False
+
+
 def test_skill_step_has_the_manager_close_a_resumed_report_that_comes_back_unfinished() -> None:
     ok = [
         s
         for s in _numbered_steps(SKILL)
-        if re.search(r"\bmanager\b", s, re.I)
-        and re.search(r"\bunfinished\b", s, re.I)
-        and re.search(r"\bresumed\b", s, re.I)
-        and "`status: complete`" in s
+        if _manager_marks_complete(s)
         and re.search(r"agenda\s+item\s+9", s, re.I)
         and re.search(r"missing", s, re.I)
     ]
@@ -257,7 +286,7 @@ def test_skill_dry_run_skips_the_facts_file_copy_and_its_commit(what: str) -> No
         if "--dry-run" in s
         and re.search(r"facts", s, re.I)
         and re.search(what, s, re.I)
-        and re.search(r"\b(?:skip\w*|no|not|nothing|neither|without)\b", s, re.I)
+        and re.search(r"(?<!not )(?<!never )(?<!n't )\bskip\w*\b", s, re.I)
     ]
     assert ok, f"the skill does not say --dry-run skips the facts file ({what}): D108 contract"
 
@@ -354,6 +383,7 @@ QUALIFIERS = (
     r"|unless|except|if|when|whenever|while|but|although|though|however|otherwise|even"
     r"|not|never|longer|nor|may|might|can|could|would|should|only|also|too|allowed|permitted"
     r"|or|instead|rather|until"
+    r"|no|no\s+one|nobody|none|nothing|neither"
 )
 QUALIFIER_RX = re.compile(rf"\b(?:{QUALIFIERS})\b", re.I)
 
@@ -362,6 +392,7 @@ QUALIFIER_RX = re.compile(rf"\b(?:{QUALIFIERS})\b", re.I)
 PASS_COUNT = (
     r"\b(?:one|two|three|second|third|fourth|further|another|extra|more)\s+pass(?:es)?\b"
     r"|\bpass(?:es)?\s+at\s+most\b"
+    r"|\bany\s+number\s+of\s+passes\b|\blater\s+pass(?:es)?\b"
 )
 
 # name -> dict(topic, frag (literal wording), tail (regex of what may follow, default nothing
@@ -380,6 +411,7 @@ CLAUSES: dict[str, dict[str, str | None]] = {
             "advisory (#173), and the owner file and any issue say only that an advisory is "
             "waiting"
         ),
+        "topic_anchor": r"advisory",
         "anchor": r"\bdetails?\b.*\badvisory\b|\badvisory\b.*\bdetails?\b",
     },
     "holds no name, link or detail": {
@@ -401,6 +433,7 @@ CLAUSES: dict[str, dict[str, str | None]] = {
         "topic": "cadence",
         "frag": "resumes it before any new claim",
         "tail": r";\s*an open incident p0 still comes first, ahead of the resume",
+        "topic_anchor": r"resumes",
         "anchor": r"resumes\s+it\s+before|before\s+any\s+new\s+claim",
     },
     "newest report marked complete": {
@@ -457,6 +490,12 @@ def clause_holds(text: str, doc: str, name: str) -> bool:
     anchor = c["anchor"]
     if anchor is None:
         return False  # every clause names its subject; none is exempt from the scan
+    # In the clause's own subsection the broad subject word counts (topic_anchor, default the
+    # anchor); the whole-document scan uses the narrower anchor.
+    broad = str(c.get("topic_anchor") or anchor)
+    for s in sents:
+        if re.search(broad, s, FLAGS) and not any(clause_sentence_ok(s, n) for n in CLAUSES):
+            return False
     # The scan covers the whole document, not only the clause's own subsection.
     for s in all_sentences(text):
         if re.search(str(anchor), s, FLAGS) and not any(clause_sentence_ok(s, n) for n in CLAUSES):
@@ -539,6 +578,22 @@ ISSUE_MUTATIONS: list[tuple[str, str, str]] = [
         "the resuming pass is the second pass",
         "is the second pass.",
         "is the second pass. A third pass may resume it again.",
+    ),
+    (
+        "one pass per run, two passes per retro",
+        "is the second pass.",
+        "is the second pass. A retro may span any number of passes.",
+    ),
+    # Qualified sentences added under the subsection the broad anchor words belong to.
+    (
+        "advisory only in a public repository",
+        "from that client.",
+        "from that client. The advisory may be skipped.",
+    ),
+    (
+        "resumed before any new claim",
+        "is still claimed first.",
+        "is still claimed first. Sometimes the next pass resumes it after a new claim.",
     ),
 ]
 
