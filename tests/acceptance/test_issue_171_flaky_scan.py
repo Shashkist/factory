@@ -391,6 +391,7 @@ def test_the_scan_reads_and_only_creates_issues(big: World) -> None:
     allowed = (
         ["issue", "list"], ["run", "list"], ["run", "view"], ["issue", "view"],
         ["issue", "create"], ["label", "create"],
+        ["repo", "view"],  # #286: the default branch is read
     )  # fmt: skip
     for call in big.calls():
         assert call[:2] in allowed, call
