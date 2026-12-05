@@ -53,13 +53,13 @@ def serving(answer):
 
 def test_the_base_branch_profile_is_read_with_an_encoded_ref():
     gh, calls = serving(b64("methodology: '0.1'\nheavy_check: d\nchanges_check: c\n"))
-    assert merge_gate._profile_rules(None, gh, "rel/1 x") == ("d", "c", "CI", [])
+    assert merge_gate._profile_rules(None, gh, "rel/1 x")[:4] == ("d", "c", "CI", [])
     assert calls == [["api", "repos/{owner}/{repo}/contents/.factory/factory.yaml?ref=rel%2F1%20x"]]
 
 
 def test_a_profile_not_found_is_no_rule():
     gh, _ = serving(RuntimeError("gh api failed: gh: Not Found (HTTP 404)"))
-    assert merge_gate._profile_rules(None, gh, "main") == (None, None, "CI", [])
+    assert merge_gate._profile_rules(None, gh, "main")[:4] == (None, None, "CI", [])
 
 
 def test_other_profile_failures_hold_mentioning_the_profile():
@@ -75,7 +75,7 @@ def test_the_profile_flag_makes_no_remote_call(tmp_path):
     gh, calls = serving(RuntimeError("boom"))
     f = tmp_path / "p.yaml"
     f.write_text("methodology: '0.1'\nheavy_check: d\n", encoding="utf-8")
-    assert merge_gate._profile_rules(str(f), gh, "main") == ("d", None, "CI", [])
+    assert merge_gate._profile_rules(str(f), gh, "main")[:4] == ("d", None, "CI", [])
     assert not calls
     assert merge_gate._profile_rules(str(tmp_path / "none.yaml"), gh, "main")[3]
 
