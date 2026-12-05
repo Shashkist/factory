@@ -209,7 +209,7 @@ def workflows(branch: str, exam: list[str], test: str, pin: str, tag: str) -> di
         return f"uses: {USES}/{name}@{pin} # {tag}"
 
     q = json.dumps(branch)
-    factory = f"""name: Factory
+    factory = f"""name: CI
 on:
   pull_request:
   push:
@@ -237,7 +237,7 @@ jobs:
     incident = f"""name: Factory incident
 on:
   workflow_run:
-    workflows: ["Factory"]
+    workflows: ["CI"]
     types: [completed]
 
 jobs:
@@ -253,7 +253,7 @@ jobs:
       conclusion: ${{{{ {run_ctx}.conclusion }}}}
 """
     return {
-        ".github/workflows/factory.yml": factory,
+        ".github/workflows/ci.yml": factory,
         ".github/workflows/factory-incident.yml": incident,
     }
 
@@ -322,14 +322,14 @@ def write_kit(wt: Path, branch: str, pin: str, tag: str, test_command: str | Non
     wanted = {".factory/DECISIONS.md": DECISIONS, ".factory/OWNER.md": OWNER}
     test = test_command if test_command is not None else exam_command(wt)
     wanted.update(workflows(branch, exam, test, pin, tag))
-    kept = wt / ".github" / "workflows" / "factory.yml"
+    kept = wt / ".github" / "workflows" / "ci.yml"
     if kept.exists():
         try:
             doc = yaml.safe_load(kept.read_text("utf-8"))
         except (yaml.YAMLError, UnicodeDecodeError):
             doc = None
         found_name = doc.get("name") if isinstance(doc, dict) else None
-        if found_name != "Factory":
+        if found_name != "CI":
             what = (
                 "cannot be read as a workflow"
                 if not isinstance(doc, dict)
@@ -338,9 +338,9 @@ def write_kit(wt: Path, branch: str, pin: str, tag: str, test_command: str | Non
                 else f"is named {found_name!r}"
             )
             print(
-                f"warning: kept .github/workflows/factory.yml {what}, not 'Factory': the "
-                "generated factory-incident.yml listens on workflows: [\"Factory\"], so it will "
-                "not fire; rename the workflow to Factory.",
+                f"warning: kept .github/workflows/ci.yml {what}, not 'CI': the "
+                "generated factory-incident.yml listens on workflows: [\"CI\"], so it will "
+                "not fire; rename the workflow to CI.",
                 file=sys.stderr,
             )
     for rel, text in wanted.items():
