@@ -912,6 +912,7 @@ def _ci_run_shas(run: claims.Run, repo: str | None, branch: str, workflow: str) 
     text = run(["api", "--paginate", path])
     decoder = json.JSONDecoder()
     shas: set[str] = set()
+    pages = 0
     pos = 0
     while pos < len(text):
         if text[pos].isspace():
@@ -921,12 +922,27 @@ def _ci_run_shas(run: claims.Run, repo: str | None, branch: str, workflow: str) 
         runs = page.get("workflow_runs") if isinstance(page, dict) else None
         if not isinstance(runs, list) or not all(isinstance(r, dict) for r in runs):
             raise ValueError("the answer is not a list of workflow runs")
+        pages += 1
         shas |= {
             str(r["head_sha"]).lower()
             for r in runs
             if r.get("name") == workflow and r.get("head_sha")
         }
+    if not pages:
+        raise ValueError("the answer holds no page of workflow runs")
     return shas
+
+
+def _decisions_path(path: str) -> str | None:
+    """The decisions path as a repository-relative POSIX path; None when it is outside the root."""
+    raw = path.replace("\\", "/")
+    root = Path.cwd().resolve()
+    p = Path(raw)
+    try:
+        rel = (p if p.is_absolute() else root / p).resolve().relative_to(root)
+    except ValueError:
+        return None
+    return rel.as_posix()
 
 
 def _count_rounds(commits: list[tuple[str, bool, bool]], shas: set[str]) -> int:
@@ -999,6 +1015,10 @@ def _commit_reasons(
     except _READ_ERRORS as e:
         reasons.append(f"ci rounds cannot be read: {_read_error(e)}")
     else:
+        head = str(pr.get("headRefOid") or "").lower()
+        if head and head not in shas:
+            wf = ci_workflow or _ci_workflow()
+            reasons.append(f"ci rounds cannot be read: no {wf} run for head {head[:7]}")
         ci_rounds = _count_rounds(kinds, shas)
         if ci_rounds > MAX_CI_ROUNDS:
             reasons.append(f"ci round {ci_rounds} is over the limit of {MAX_CI_ROUNDS}")
@@ -1051,6 +1071,8 @@ def decide(
     appended to `notes`.
     """
     gh = claims.scoped(run, repo)
+    # An outside path is still read for entries but matches no repository file.
+    decisions_file = _decisions_path(decisions) or "<outside>"
     fields = (
         "number,author,body,headRefName,headRefOid,isCrossRepository,commits,statusCheckRollup,comments,"
         "url,closingIssuesReferences,baseRefName"
@@ -1072,7 +1094,7 @@ def decide(
         reasons.append("cross-repository pull request")
 
     verdicts = _verdicts(pr.get("comments") or [], author)
-    covered = _covering(pr, run, repo, decisions)
+    covered = _covering(pr, run, repo, decisions_file)
     for_head = [v for v in verdicts if any(o.startswith(v[2]) for o in covered)]
     if not for_head or for_head[-1][1] != "APPROVE":
         reasons.append(f"no APPROVE verdict for head {head[:7]}")
@@ -1126,7 +1148,7 @@ def decide(
     names: list[str] = []
     reasons += _count_reasons(pr, run, repo)
     reasons += _commit_reasons(
-        pr, run, repo, exam_paths, ci_paths, decisions=decisions, seen=names, ci_workflow=ci
+        pr, run, repo, exam_paths, ci_paths, decisions=decisions_file, seen=names, ci_workflow=ci
     )
     if heavy:
         reasons += _heavy_reasons(
