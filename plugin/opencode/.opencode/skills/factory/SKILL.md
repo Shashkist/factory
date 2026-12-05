@@ -33,7 +33,7 @@ Work in an isolated worktree or checkout of your own, never in a checkout other 
 factory-tools methodology render        # the project facts for this pass
 git fetch -q && git status --short
 cat <the state file>                     # the project's state document, named in its CLAUDE.md
-factory-tools lessons list --orient      # the open and enforced lessons: rules to obey this pass
+factory-tools lessons list --orient --role manager      # the open and enforced lessons: rules to obey this pass
 gh issue list -R <repo> --state open --limit 100 --json number,title,labels
 gh pr list -R <repo> --state open
 gh run list -R <repo> --limit 8
@@ -94,7 +94,7 @@ For every open question: the spec says, then the decisions file says, then resea
 
 ## 5 - Exam, build, check (make, check, fix)
 
-Every role you dispatch (`exam-writer`, `implementer`, `reviewer`, and the others) gets, in its brief, the output of `factory-tools lessons list --orient --role <role>`: the factory lessons, the project lessons and that role's own lessons, so each agent starts from the rules that apply to it.
+Each of the four dispatched roles that take `--role` (`exam-writer`, `implementer`, `reviewer`, `retro`) gets, in its brief, the output of `factory-tools lessons list --orient --role <role>` (the retro dispatch passes `--role retro`): the factory lessons, the project lessons and that role's own lessons, so each agent starts from the rules that apply to it. The researcher gets plain `factory-tools lessons list --orient`.
 
 1. The exam comes before code. Dispatch the `exam-writer` agent with the issue and the spec sections. It commits acceptance tests under the exam globs of the repository the issue belongs to (the ones printed under "This project", or from that repository's own rendered profile).
 2. Dispatch the `implementer` agent (worktree) with the issue, the exam and the relevant rules. It makes everything pass locally.
