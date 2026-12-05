@@ -7,6 +7,7 @@ default branch; ``wait-budget`` says wait or stop from the clock.
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import math
 import re
@@ -37,10 +38,16 @@ def _api(gh: Gh, path: str) -> Any:
     return json.loads(gh(["api", "repos/{owner}/{repo}" + (f"/{path}" if path else "")]))
 
 
-def _runs(gh: Gh, workflow_id: Any, branch: str) -> Iterator[dict[str, Any]]:
-    """The runs of one workflow on ``branch``, newest first, page by page and only on demand."""
+def _runs(
+    gh: Gh, workflow_id: Any, branch: str | None, event: str | None = None
+) -> Iterator[dict[str, Any]]:
+    """The runs of one workflow on ``branch`` (every branch when None), newest first.
+
+    Read page by page and only on demand; ``event`` narrows them to one trigger.
+    """
     for page in range(1, MAX_PAGES + 1):
-        query = f"branch={branch}&per_page={PAGE}&page={page}"
+        query = (f"branch={branch}&" if branch else "") + (f"event={event}&" if event else "")
+        query += f"per_page={PAGE}&page={page}"
         runs = _api(gh, f"actions/workflows/{workflow_id}/runs?{query}")["workflow_runs"]
         yield from runs
         if len(runs) < PAGE:
@@ -185,6 +192,44 @@ def _counts(
     return _last_ci_is_newest(ci_runs, run, branch, repo)
 
 
+def _started(run: dict[str, Any]) -> datetime:
+    """#275: when the run last ran: a re-run moves ``run_started_at``, never ``created_at``."""
+    return _parse(run.get("run_started_at") or run["updated_at"])
+
+
+def _may_have_deployed_older(
+    run: dict[str, Any], done: dict[str, Any], sha: str, branch: str, repo: str | None,
+    gh: Gh, known: dict[str, bool],
+) -> bool:
+    """#275: ``run`` is newer than ``done`` (the run that decided) and may have deployed older code.
+
+    A dispatch naming an older, diverged or unreadable commit counts when it is unfinished, or
+    ran after ``done`` began (finished, failed or cancelled), on any branch. A completed run
+    that is not a dispatch counts when it is on the default branch, ran after ``done`` began and
+    its head is not ``sha`` or a descendant (a re-run of an older Deploy).
+    """
+    if run.get("id") == done.get("id") or not _ours(run, repo):
+        return False
+    if run.get("event") == "workflow_dispatch":
+        if run.get("status") == "completed" and _started(run) <= _started(done):
+            return False
+        return not _dispatch_counts(run, sha, gh)
+    if (
+        run.get("head_branch") != branch or run.get("event") in _PR_EVENTS
+        or run.get("status") != "completed"
+        or (run.get("conclusion") != "success" and run.get("conclusion") not in _RED)
+        or _started(run) <= _started(done)
+    ):
+        return False
+    head = str(run["head_sha"])
+    if head not in known:
+        try:
+            known[head] = head == sha or _compare(gh, sha, head) in _AHEAD
+        except RuntimeError:
+            known[head] = False
+    return not known[head]
+
+
 def decide(
     runs: Iterable[dict[str, Any]],
     sha: str,
@@ -193,6 +238,7 @@ def decide(
     not_before: datetime = EARLIEST,
     repo: str | None = None,
     ci_runs: Iterable[dict[str, Any]] | None = None,
+    rivals: Iterable[dict[str, Any]] | None = None,
 ) -> tuple[str, str | None]:
     """The verdict of one workflow for ``sha`` and the completion time of its deciding green run.
 
@@ -205,7 +251,9 @@ def decide(
     when the newest of them created before it was green at ``sha`` or later by its creation, and
     a Deploy titled ``Deploy <full sha>`` counts when the title names that CI run's head or a
     descendant, and only then (#253); an untitled one counts when the CI that completed last by
-    then is the newest created for its head (#180: a stale rerun's Deploy).
+    then is the newest created for its head (#180: a stale rerun's Deploy). With ``rivals``
+    (every run that may have deployed, any branch), a green answer needs none of them to be
+    newer than the deciding run and to have possibly deployed older code (#275).
     """
     for run in runs:
         if run.get("head_branch") != branch or run.get("status") != "completed":
@@ -236,8 +284,13 @@ def decide(
             and not _counts(ci_runs, run, sha, branch, repo, gh)
         ):
             continue
-        green = run["conclusion"] == "success"
-        return (GREEN, run["updated_at"]) if green else (RED, None)
+        if run["conclusion"] != "success":
+            return RED, None
+        if rivals is not None:
+            known: dict[str, bool] = {}
+            if any(_may_have_deployed_older(r, run, sha, branch, repo, gh, known) for r in rivals):
+                return PENDING, None
+        return GREEN, run["updated_at"]
     return PENDING, None
 
 
@@ -268,8 +321,10 @@ def status(
     per["ci"], done = decide(ci_runs, sha, branch, gh, repo=repo)
     if deploy:
         floor = _parse(done) if done else NEVER
-        deploys = _runs(gh, ids[deploy], branch)
-        per["deploy"], _ = decide(deploys, sha, branch, gh, floor, repo, ci_runs)
+        deploys = _Memo(_runs(gh, ids[deploy], branch))
+        dispatched = _runs(gh, ids[deploy], None, "workflow_dispatch")  # #275: every branch
+        rivals = itertools.chain(deploys, dispatched)
+        per["deploy"], _ = decide(deploys, sha, branch, gh, floor, repo, ci_runs, rivals)
     return overall(list(per.values())), per
 
 
