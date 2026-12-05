@@ -12,7 +12,10 @@ merge_gate_world.py, as the #214 exam does. The contract is D89 with its #245 am
 * Item 3: the decisions path is read as a repository-relative POSIX path: `./docs/...`,
   backslashes and an absolute path inside the working directory all mean
   docs/factory/DECISIONS.md, so a decisions-only commit still never counts as a round. A path
-  outside the working directory holds, with a reason that names the decisions path.
+  outside the repository (D89 amendment) is still read for its decision entries but matches no
+  repository file: a commit that touches only docs/factory/DECISIONS.md is then not
+  decisions-only and counts as a round (stricter, never a HOLD of its own; older gate exams pass
+  an absolute path outside the working directory and still merge).
 
 Item 4 (runs on SHAs that left the PR's commit list are not counted) is documentation only.
 The counter cases keep today's behaviour: a head with a run merges, and a decisions-only commit
@@ -30,7 +33,6 @@ from merge_gate_world import (
     assert_single_hold,
     ci_run,
     code_commits,
-    holds,
 )
 
 DECISIONS_FILE = "docs/factory/DECISIONS.md"
@@ -190,28 +192,23 @@ def test_item3_counter_another_file_is_not_the_decisions_file(make):
     assert_single_hold(gh.run("--decisions", "./docs/other.md"), LIMIT_MESSAGE)
 
 
-def _five_rounds(make) -> Gate:
-    return _branch(make, 5, [0, 1, 2, 3, 4])
-
-
-def _names_the_decisions_path(result: tuple[int, list[str]]) -> None:
-    code, lines = result
-    assert code == 1, result
-    assert any("decisions" in ln.lower() for ln in holds(lines)), result
-    assert "MERGE" not in lines, result
-
-
-def test_item3_a_path_outside_the_repository_holds_naming_the_decisions_path(make):
-    gh = _five_rounds(make)
+def test_item3_a_path_outside_the_repository_matches_no_file_so_the_commit_is_a_round(make):
+    gh = _decision_between(make)
     outside = str(gh.base.resolve() / "elsewhere" / "DECISIONS.md")
-    _names_the_decisions_path(gh.run("--decisions", outside))
+    assert_single_hold(gh.run("--decisions", outside), LIMIT_MESSAGE)
 
 
-def test_item3_a_sibling_directory_sharing_the_root_prefix_is_outside(make):
-    gh = _five_rounds(make)
+def test_item3_a_sibling_directory_sharing_the_root_prefix_matches_no_file(make):
+    gh = _decision_between(make)
     sibling = str(gh.base.resolve() / "work-other" / "docs" / "factory" / "DECISIONS.md")
-    _names_the_decisions_path(gh.run("--decisions", sibling))
+    assert_single_hold(gh.run("--decisions", sibling), LIMIT_MESSAGE)
 
 
-def test_item3_a_relative_path_that_leaves_the_repository_holds(make):
-    _names_the_decisions_path(_five_rounds(make).run("--decisions", "../DECISIONS.md"))
+def test_item3_a_relative_path_that_leaves_the_repository_matches_no_file(make):
+    gh = _decision_between(make)
+    assert_single_hold(gh.run("--decisions", "../DECISIONS.md"), LIMIT_MESSAGE)
+
+
+def test_item3_counter_the_same_branch_with_the_plain_path_merges(make):
+    gh = _decision_between(make)
+    assert gh.run("--decisions", DECISIONS_FILE) == (0, ["MERGE"])
