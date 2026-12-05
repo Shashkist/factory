@@ -1921,6 +1921,10 @@ in force · factory · 2026-12-06 · revertible
 **Alternatives.** Keep one string and require `--decisions` inside the repository (breaks L11's way of running the gate from factory main); read the profile at the head (a PR could redirect the gate); prefer the verdict at the newest covered commit (stricter, but a behaviour change no case asked for).
 **Revert.** Revert the #294 squash commit: the gate goes back to the hard-coded path and the shared string.
 
+**Amendment 1 (2026-12-06, PR #420 CI run 47580038092).** Item 5's last sentence was wrong: `test_item3_counter_another_file_is_not_the_decisions_file` cannot stay unchanged. It passes `--decisions ./docs/other.md` (inside the repository) and expects a push touching only `docs/factory/DECISIONS.md` to be a round; under item 1 the repository path is the profile's (here the default `docs/factory/DECISIONS.md`), so that push is decisions-only and not a round, and the code answers MERGE (the only failure among 6586 cases). Its intent, "normalising must not widen the match", is kept by flipping what the push touches: with `--decisions ./docs/other.md`, a push touching only `docs/other.md` is still a round (the `--decisions` value never becomes the repository path), and a push touching only `docs/factory/DECISIONS.md` is not. This fourth loosened case is named here; the exam-writer corrects it in an exam-only commit on a rebuilt `f/294-gate-d98-followups-4` (the code commit 5b0ceb2 is already on `-3`, so the correction cannot follow it there, L1), replacing #420. A fresh reviewer verifies the rebuilt branch (exam order, the corrected case, the code unchanged from the round 2 head) as round 3.
+
+Decides: #294 round 3
+
 ## D132 · #301: live steps fail closed on the visibility answer; older progress exams get a fake `gh` that answers PUBLIC
 in force · factory · 2026-12-06 · revertible
 
