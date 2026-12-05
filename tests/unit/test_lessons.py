@@ -48,7 +48,7 @@ def test_recurrence_reopens_and_counts(tmp_path: Path) -> None:
     f.write_text(TEXT.replace("status: open", "status: retired"), encoding="utf-8")
     args = argparse.Namespace(
         file=str(f), cause="a", link=["#9"], title="", what="", root_cause="", rule="r",
-        enforced_by="e", date="",
+        enforced_by="e", date="", layer="project", about=None, factory_file=None,
     )
     assert lessons._add(args) == 0
     e = lessons.entries_of(lessons.parse(f.read_text(encoding="utf-8")))[0]
@@ -58,7 +58,8 @@ def test_recurrence_reopens_and_counts(tmp_path: Path) -> None:
 def _args(f: Path, **kw: object) -> argparse.Namespace:
     base: dict[str, object] = dict(
         file=str(f), cause="a", link=["#9"], title="T", what="w", root_cause="r", rule="r",
-        enforced_by="prose only", date="2026-01-01",
+        enforced_by="prose only", date="2026-01-01", layer="project", about=None,
+        factory_file=None,
     )
     base.update(kw)
     return argparse.Namespace(**base)
@@ -83,7 +84,7 @@ def test_invalid_profile_is_an_error(
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".factory").mkdir()
     (tmp_path / ".factory" / "factory.yaml").write_text("{{ not yaml", encoding="utf-8")
-    ns = argparse.Namespace(file=None, orient=False, cap=15)
+    ns = argparse.Namespace(file=None, orient=False, cap=15, role=None, factory_file=None)
     assert lessons._check(ns) == 2
     assert lessons._list(ns) == 2
     assert "lessons: .factory/factory.yaml: " in capsys.readouterr().out
@@ -296,7 +297,7 @@ def test_list_warns_on_an_unclosed_fence(
 ) -> None:
     f = tmp_path / "L.md"
     f.write_text("# T\n\n## How\n\n```\n## L1 · r\n", encoding="utf-8")
-    ns = argparse.Namespace(file=str(f), orient=orient, cap=5)
+    ns = argparse.Namespace(file=str(f), orient=orient, cap=5, role=None, factory_file=None)
     assert lessons._list(ns) == 0
     assert "unclosed code fence" in capsys.readouterr().err
 
@@ -312,6 +313,9 @@ def _add_args(tmp_path: Path, **over: object) -> argparse.Namespace:
         "enforced_by": "prose only",
         "link": ["#1"],
         "date": "2026-01-01",
+        "layer": "project",
+        "about": None,
+        "factory_file": None,
     }
     base.update(over)
     return argparse.Namespace(**base)

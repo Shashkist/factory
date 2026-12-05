@@ -18,7 +18,10 @@ from typing import Any
 from factory_tools import profile
 
 STATUSES = ("open", "enforced", "verified", "retired")
+ROLES = ("manager", "exam-writer", "implementer", "reviewer", "retro")
+LAYERS = ("factory", "project", *ROLES)
 PROSE = "prose only"
+BUNDLED = Path(__file__).with_name("factory_lessons.md")
 DEFAULT_CAP = 15
 _HEADING = re.compile(r"^## L(\d+)\b")
 _KEY = re.compile(r"^([a-z][a-z ]*?):[ \t]*(.*)$")
@@ -75,6 +78,16 @@ class Entry:
         while at > 1 and not self.lines[at - 1].strip():
             at -= 1
         self.lines.insert(at, f"{key}: {value}")
+
+    @property
+    def title(self) -> str:
+        return self.lines[0].partition(" · ")[2].strip()
+
+    @property
+    def layer(self) -> str:
+        """The ``layer`` value; an entry without the line is ``project``."""
+        value = self.get("layer")
+        return "project" if value is None else value
 
     @property
     def status(self) -> str:
@@ -192,6 +205,8 @@ def problems(entries: list[Entry]) -> list[str]:
             found.append(f"L{n}: unknown status {e.status!r}")
         if e.count < 1:
             found.append(f"L{n}: count must be a positive integer")
+        if e.layer not in LAYERS:
+            found.append(f"L{n}: unknown layer {e.layer!r} (one of {', '.join(LAYERS)})")
         cause = e.get("cause") or ""
         if not _SLUG.match(cause):
             found.append(f"L{n}: cause must be a kebab-case slug")
@@ -238,9 +253,44 @@ def _locate(args: argparse.Namespace) -> Path | None:
         return None
 
 
-def line_of(e: Entry) -> str:
+def overlap(a: str, b: str) -> bool:
+    """Layers overlap when one is factory, both are equal, or project meets a role."""
+    return "factory" in (a, b) or a == b or (a == "project" and b in ROLES) or (
+        b == "project" and a in ROLES
+    )
+
+
+_OPPOSITE_PREFIXES = ("never ", "do not ", "don't ")
+
+
+def normalise_rule(rule: str) -> str:
+    return " ".join(rule.lower().split()).rstrip(".,;:!? ")
+
+
+def opposite(a: str, b: str) -> bool:
+    """One normalised rule is the other with ``never``/``do not``/``don't`` in front, or with
+    ``always`` replaced by ``never``."""
+    a, b = normalise_rule(a), normalise_rule(b)
+    for x, y in ((a, b), (b, a)):
+        if any(x == p + y for p in _OPPOSITE_PREFIXES):
+            return True
+        if x.startswith("always ") and y == "never " + x[len("always ") :]:
+            return True
+    return False
+
+
+def factory_entries(path: Path) -> list[Entry]:
+    """The ``layer: factory`` entries of a ledger file (none when it is missing)."""
+    if not path.is_file():
+        return []
+    found = entries_of(parse(path.read_text(encoding="utf-8-sig")))
+    return [e for e in found if e.layer == "factory"]
+
+
+def line_of(e: Entry, factory: bool = False) -> str:
+    mark = " [factory]" if factory else ""
     return (
-        f"L{e.number} [{e.status}] {e.get('rule')} "
+        f"L{e.number}{mark} [{e.status}] {e.get('rule')} "
         f"(enforced by: {e.get('enforced by')}; seen {e.get('count')}x)"
     )
 
@@ -273,13 +323,35 @@ def _list(args: argparse.Namespace) -> int:
         for e in entries:
             print(line_of(e))
         return 0
-    shown = [e for e in entries if e.status in ("open", "enforced")]
-    shown.sort(key=lambda e: (e.status != "open", -e.count, e.number))
-    for e in shown[: args.cap]:
-        print(line_of(e))
+    own = [e for e in entries if e.layer not in ROLES or e.layer == args.role]
+    shown = [(e, e.layer == "factory") for e in own]
+    fpath = Path(args.factory_file or BUNDLED)
+    if not (path.is_file() and fpath.resolve() == path.resolve()):
+        shown += [(e, True) for e in factory_entries(fpath)]
+    shown = [t for t in shown if t[0].status in ("open", "enforced")]
+    shown.sort(key=lambda t: (t[0].status != "open", -t[0].count, t[0].number))
+    for e, factory in shown[: args.cap]:
+        print(line_of(e, factory))
     if len(shown) > args.cap:
         print(f"... {len(shown) - args.cap} more: factory-tools lessons list")
     return 0
+
+
+def _conflict(
+    args: argparse.Namespace, cause: str, entries: list[Entry], factory_file: Path
+) -> str | None:
+    """The id of an overlapping live entry of another cause that this lesson contradicts."""
+    others = [(e, "") for e in entries] + [(e, " [factory]") for e in factory_entries(factory_file)]
+    for e, mark in others:
+        if e.status not in ("open", "enforced", "verified"):
+            continue
+        if (e.get("cause") or "").strip().lower() == cause or not overlap(args.layer, e.layer):
+            continue
+        if args.about and e.get("about") == args.about:
+            return f"L{e.number}{mark} (same about {args.about!r})"
+        if opposite(args.rule, e.get("rule") or ""):
+            return f"L{e.number}{mark} (opposite rule)"
+    return None
 
 
 def _add(args: argparse.Namespace) -> int:
@@ -294,6 +366,8 @@ def _add(args: argparse.Namespace) -> int:
         "enforced-by": args.enforced_by,
         "root-cause": args.root_cause,
         "date": args.date or datetime.date.today().isoformat(),
+        "layer": args.layer,
+        "about": args.about or "",
     }
     for name, value in [*values.items(), *(("link", x) for x in args.link)]:
         if "".join(value.splitlines()) != value:
@@ -302,6 +376,12 @@ def _add(args: argparse.Namespace) -> int:
     cause = args.cause.strip().lower()
     if not _SLUG.match(cause):
         print(f"lessons: --cause must be a kebab-case slug (a-z, 0-9, hyphens), got {args.cause!r}")
+        return 2
+    if args.layer not in LAYERS:
+        print(f"lessons: --layer must be one of {', '.join(LAYERS)}, got {args.layer!r}")
+        return 2
+    if args.about is not None and not _SLUG.match(args.about):
+        print(f"lessons: --about must be a kebab-case slug, got {args.about!r}")
         return 2
     bad = [x for x in args.link if "," in x or not _LINK.match(x.strip())]
     if bad:
@@ -321,6 +401,11 @@ def _add(args: argparse.Namespace) -> int:
             if not values[name].strip():
                 print(f"lessons: --{name} must not be blank")
                 return 2
+    if known is None:
+        other = _conflict(args, cause, entries, Path(args.factory_file or BUNDLED))
+        if other:
+            print(f"lessons: refused, conflicts with {other}")
+            return 2
     links = [x.strip() for x in args.link]
     if known is not None:
         known.set("count", str(known.count + 1))
@@ -344,6 +429,8 @@ def _add(args: argparse.Namespace) -> int:
             ("enforced by", args.enforced_by),
             ("status", status),
             ("count", "1"),
+            ("layer", args.layer),
+            *([("about", args.about)] if args.about else []),
         ]
         head = f"## L{n} · {args.title}"
         insert_entry(blocks, Entry(n, [head, *(f"{k}: {v}" for k, v in fields)]))
@@ -368,6 +455,7 @@ def add_commands(groups: Any) -> None:
     g = groups.add_parser("lessons", help="the lessons ledger")
     cmds = g.add_subparsers(dest="command", required=True)
     file_help = "the ledger (default: beside the decisions file)"
+    factory_help = "the factory ledger (default: the one bundled with the tools)"
 
     p = cmds.add_parser("check", help="validate the ledger")
     p.add_argument("--file", help=file_help)
@@ -375,6 +463,8 @@ def add_commands(groups: Any) -> None:
     p = cmds.add_parser("list", help="one line per lesson")
     p.add_argument("--file", help=file_help)
     p.add_argument("--orient", action="store_true", help="open and enforced lessons, capped")
+    p.add_argument("--role", choices=ROLES, help="with --orient: add this role's lessons")
+    p.add_argument("--factory-file", help=factory_help)
     p.add_argument("--cap", type=_positive, default=DEFAULT_CAP)
     p.set_defaults(func=_list)
     p = cmds.add_parser("add", help="add a lesson, or count a recurrence of its cause")
@@ -387,4 +477,7 @@ def add_commands(groups: Any) -> None:
     p.add_argument("--enforced-by", required=True)
     p.add_argument("--link", action="append", required=True)
     p.add_argument("--date", help="YYYY-MM-DD (default: today)")
+    p.add_argument("--layer", default="project", help=f"one of {', '.join(LAYERS)}")
+    p.add_argument("--about", help="a kebab-case subject key; two live lessons may not share one")
+    p.add_argument("--factory-file", help=factory_help)
     p.set_defaults(func=_add)
