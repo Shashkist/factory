@@ -192,20 +192,58 @@ def test_item3_counter_another_file_is_not_the_decisions_file(make):
     assert_single_hold(gh.run("--decisions", "./docs/other.md"), LIMIT_MESSAGE)
 
 
-def test_item3_a_path_outside_the_repository_matches_no_file_so_the_commit_is_a_round(make):
+@pytest.fixture
+def make_control(tmp_path: Path):
+    """A second, separate world for the control half of a case."""
+    control = tmp_path / "control"
+    control.mkdir()
+
+    def build(**over):
+        return Gate(control, **over)
+
+    return build
+
+
+def _decision_between_touching(make, touched: str) -> Gate:
+    """Like _decision_between, but the commit between the code commits touches only `touched`."""
+    gh = _decision_between(make)
+    decision = format(200, "040x")
+    gh.files[decision] = [touched]
+    return gh
+
+
+# D131 item 5: `--decisions` only names the file read for D-entries; the repository path a
+# decisions-only commit must touch is the base profile's owner_files.decisions (default
+# docs/factory/DECISIONS.md). An outside `--decisions` therefore does not make that push a round.
+
+
+def test_item3_a_path_outside_the_repository_is_only_the_file_read_so_the_commit_is_not_a_round(
+    make, make_control
+):
     gh = _decision_between(make)
     outside = str(gh.base.resolve() / "elsewhere" / "DECISIONS.md")
+    assert gh.run("--decisions", outside) == (0, ["MERGE"])
+    # control: a push that touches any other file is still a round
+    gh = _decision_between_touching(make_control, "docs/other.md")
     assert_single_hold(gh.run("--decisions", outside), LIMIT_MESSAGE)
 
 
-def test_item3_a_sibling_directory_sharing_the_root_prefix_matches_no_file(make):
+def test_item3_a_sibling_directory_sharing_the_root_prefix_is_only_the_file_read(
+    make, make_control
+):
     gh = _decision_between(make)
     sibling = str(gh.base.resolve() / "work-other" / "docs" / "factory" / "DECISIONS.md")
+    assert gh.run("--decisions", sibling) == (0, ["MERGE"])
+    # control: a push that touches any other file is still a round
+    gh = _decision_between_touching(make_control, "docs/other.md")
     assert_single_hold(gh.run("--decisions", sibling), LIMIT_MESSAGE)
 
 
-def test_item3_a_relative_path_that_leaves_the_repository_matches_no_file(make):
+def test_item3_a_relative_path_that_leaves_the_repository_is_only_the_file_read(make, make_control):
     gh = _decision_between(make)
+    assert gh.run("--decisions", "../DECISIONS.md") == (0, ["MERGE"])
+    # control: a push that touches any other file is still a round
+    gh = _decision_between_touching(make_control, "docs/other.md")
     assert_single_hold(gh.run("--decisions", "../DECISIONS.md"), LIMIT_MESSAGE)
 
 
