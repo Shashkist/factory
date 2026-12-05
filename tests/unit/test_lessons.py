@@ -299,3 +299,57 @@ def test_list_warns_on_an_unclosed_fence(
     ns = argparse.Namespace(file=str(f), orient=orient, cap=5)
     assert lessons._list(ns) == 0
     assert "unclosed code fence" in capsys.readouterr().err
+
+
+def _add_args(tmp_path: Path, **over: object) -> argparse.Namespace:
+    base: dict[str, object] = {
+        "file": str(tmp_path / "L.md"),
+        "cause": "slug-a",
+        "title": "T",
+        "what": "w",
+        "root_cause": "r",
+        "rule": "rule",
+        "enforced_by": "prose only",
+        "link": ["#1"],
+        "date": "2026-01-01",
+    }
+    base.update(over)
+    return argparse.Namespace(**base)
+
+
+def test_write_text_encodes_before_touching_the_file(tmp_path: Path) -> None:
+    f = tmp_path / "L.md"
+    f.write_bytes(b"keep\n")
+    with pytest.raises(UnicodeEncodeError):
+        lessons.write_text(f, "bad \udcff")
+    assert f.read_bytes() == b"keep\n"
+    assert [p.name for p in tmp_path.iterdir()] == ["L.md"]
+
+
+def test_write_text_uses_lf_and_leaves_no_temp_file(tmp_path: Path) -> None:
+    f = tmp_path / "sub" / "L.md"
+    lessons.write_text(f, "a\nb\n")
+    assert f.read_bytes() == b"a\nb\n"
+    assert [p.name for p in f.parent.iterdir()] == ["L.md"]
+
+
+def test_add_unencodable_fails_without_creating_a_ledger(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert lessons._add(_add_args(tmp_path, what="x \udcff")) == 2
+    assert not (tmp_path / "L.md").exists()
+    assert "UTF-8" in capsys.readouterr().out
+
+
+def test_recurrence_accepts_blank_rule_and_new_cause_does_not(tmp_path: Path) -> None:
+    assert lessons._add(_add_args(tmp_path)) == 0
+    assert lessons._add(_add_args(tmp_path, rule=" ", enforced_by="")) == 0
+    assert lessons._add(_add_args(tmp_path, cause="other", rule=" ")) == 2
+
+
+def test_recurrence_trims_and_merges_links_in_order(tmp_path: Path) -> None:
+    f = tmp_path / "L.md"
+    assert lessons._add(_add_args(tmp_path, link=["#1", "#2"])) == 0
+    assert lessons._add(_add_args(tmp_path, link=[" #2 ", " #4", "#3 ", "#4"])) == 0
+    entry = lessons.entries_of(lessons.parse(f.read_text(encoding="utf-8")))[0]
+    assert entry.get("links") == "#1, #2, #4, #3"
