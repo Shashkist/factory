@@ -670,3 +670,15 @@ factory-tools runner status [--os windows|macos|linux]
 ```
 
 Prints `installed` or `not installed` and exits 0; a second line `pass running (pid N)` follows when a pass holds the lock. The skill `run` runs one pass right now.
+
+## `factory-tools plan`
+
+### `factory-tools plan check`
+
+Checks a design and the plan made from it, offline (it never calls `gh`).
+
+```
+factory-tools plan check [--design PATH] [--issues PATH]
+```
+
+`--design` defaults to `docs/design.md`. A claim is a list item (`-`, `*` or `1.`) outside fenced code; it must carry `[source: X]` with X one of `user`, `assumption`, `README`, `code map`, `spec §<n>` or `file <path>`, else the line `<design>:<line>: untagged claim: <text>` is printed. A requirement is a list item starting `R<n>:`. With `--issues`, a JSON file holding a list of `{number, title, body}` (what `gh issue list --json number,title,body` prints), each issue cites requirements on one body line `Design: R1, R3`; the output adds `issue #<n> cites no design section`, `issue #<n> cites unknown requirement R<k>` and `uncovered requirement R<n>` (coverage is the union of the cited ids). Exit 0 when clean, 1 with one line per gap, 2 with one line when the design (or issues) file cannot be read.
