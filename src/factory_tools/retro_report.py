@@ -492,6 +492,32 @@ def run_promote(args: Any) -> int:
     return 0
 
 
+def run_lessons(args: Any) -> int:
+    by_layer: dict[str, list[lessons.Entry]] = {}
+    for path in args.ledger:
+        try:
+            text = Path(path).read_text("utf-8-sig")
+        except (OSError, UnicodeDecodeError) as exc:
+            return _usage(f"retro report lessons: cannot read {path}: {exc}")
+        for e in lessons.entries_of(lessons.parse(text)):
+            try:
+                new = date.fromisoformat(e.get("date") or "") >= args.since
+            except ValueError:
+                new = False
+            if new:
+                by_layer.setdefault(e.layer, []).append(e)
+    unknown = [e for k, v in by_layer.items() if k not in lessons.LAYERS for e in v]
+    groups = [(k, by_layer.get(k, [])) for k in lessons.LAYERS] + [("unknown", unknown)]
+    for layer, found in groups:
+        if found:
+            print(f"## {layer}")
+            for e in found:
+                print(f"L{e.number} {e.title}")
+    if not by_layer:
+        print("no new lessons")
+    return 0
+
+
 def add_parsers(cmds: Any) -> None:
     r = cmds.add_parser("report", help="the retro report: init a skeleton, check a finished one")
     sub = r.add_subparsers(dest="report_command", required=True)
@@ -506,6 +532,10 @@ def add_parsers(cmds: Any) -> None:
     c = sub.add_parser("check", help="exit 0 when the report is valid, 1 when not")
     c.add_argument("file")
     c.set_defaults(func=run_check)
+    ls = sub.add_parser("lessons", help="the lessons dated since a day, grouped by layer")
+    ls.add_argument("--ledger", action="append", required=True, help="a ledger, repeatable")
+    ls.add_argument("--since", type=retro._iso_date, required=True, help="YYYY-MM-DD")
+    ls.set_defaults(func=run_lessons)
     a = cmds.add_parser("actions", help="open the action issues (at most 7), list the rest")
     a.add_argument("--repo", required=True, help="owner/name, the default repository")
     a.add_argument("--candidates", required=True, help="JSON list of candidate actions")
