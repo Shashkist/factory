@@ -47,6 +47,8 @@ Run as: python fake_gh_merge_gate.py <gh args>, with FAKE_GH_STATE pointing at a
   {"total_count", "workflow_runs": [...]} with the same runs as GitHub names them (`id`,
   `head_sha`, `head_branch`, `name`, `status`, `conclusion`, `event`). A repository entry
   `ci_runs_error` (text) makes both fail with that text. Without `ci_runs` they answer 404.
+  A repository entry `ci_runs_raw` (text, #245) makes the `api` form answer exactly that text
+  (an empty answer, say) instead of the listing; absent, nothing changes.
 * `api repos/<o>/<r>/pulls/<n>` returns {"number": n, "commits": <count>} (#191): the number of
   commits the pull request really has, from the repository entry `pulls` (`{"9": {"commits":
   105}}`; without it, the number of commits `pr view` lists). Unlike `pr view --json commits`,
@@ -221,6 +223,10 @@ elif group == "api":
                 fail(state["ci_runs_error"])
             if "ci_runs" not in state:
                 fail("404 no runs")
+            if "ci_runs_raw" in state:
+                save()
+                sys.stdout.write(state["ci_runs_raw"])
+                sys.exit(0)
             query = path.split("?", 1)[1] if "?" in path else ""
             want = next((q[7:] for q in query.split("&") if q.startswith("branch=")), None)
             save()
