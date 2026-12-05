@@ -27,10 +27,10 @@ def test_node_exam_globs_the_extensions_found(tmp_path: Path) -> None:
     folder.mkdir(parents=True)
     assert setup.exam_command(tmp_path).endswith("tests/acceptance/*.test.mjs")
     (folder / "a.test.js").write_text("", "utf-8")
-    assert setup.exam_command(tmp_path).endswith("tests/acceptance/*.test.js")
+    assert setup.exam_command(tmp_path).endswith("'tests/acceptance/**/*.test.js'")
     (folder / "b.test.mjs").write_text("", "utf-8")
     assert setup.exam_command(tmp_path).endswith(
-        "tests/acceptance/*.test.mjs tests/acceptance/*.test.js"
+        "'tests/acceptance/**/*.test.mjs' 'tests/acceptance/**/*.test.js'"
     )
 
 
@@ -104,3 +104,34 @@ def test_kept_workflow_warnings_name_the_consequence(
         setup.write_kit(tmp_path, "main", "0" * 40, "v0", "true")
         err = capsys.readouterr().err
         assert expect in err and "factory-incident.yml" in err and "None" not in err
+
+
+def test_node_exam_finds_cjs_and_nested_files(tmp_path: Path) -> None:
+    (tmp_path / "package.json").write_text("{}", "utf-8")
+    nested = tmp_path / "tests" / "acceptance" / "sub"
+    nested.mkdir(parents=True)
+    (nested / "x.test.cjs").write_text("", "utf-8")
+    assert setup.exam_command(tmp_path).endswith("'tests/acceptance/**/*.test.cjs'")
+
+
+def test_cross_repository_pr_is_not_ours(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import json
+
+    seen: list[tuple[str, ...]] = []
+
+    def fake_run(root: Path, *argv: str, **kw: object) -> object:
+        seen.append(argv)
+        out = json.dumps(
+            [{"number": 1, "url": "u", "headRefName": setup.HEAD, "state": "OPEN",
+              "isCrossRepository": True}]
+        )
+        if argv[:3] == ("gh", "pr", "list"):
+            return type("R", (), {"stdout": out})()
+        raise RuntimeError("past the PR list")
+
+    monkeypatch.setattr(setup, "run", fake_run)
+    repo = {"defaultBranchRef": {"name": "main"}, "nameWithOwner": "o/r"}
+    monkeypatch.setattr(setup, "prerequisites", lambda p: (p, repo))
+    with pytest.raises(RuntimeError):
+        setup.setup(tmp_path, "a" * 40, "v1")
+    assert "isCrossRepository" in seen[0][-1]
