@@ -16,7 +16,7 @@ import yaml
 from factory_tools.sense import BUILTIN_IDS
 
 DEFAULT_PATH = ".factory/factory.yaml"
-ROLES = {"manager", "exam-writer", "implementer", "reviewer", "researcher"}
+ROLES = {"manager", "exam-writer", "implementer", "reviewer", "researcher", "retro"}
 _ABSOLUTE = re.compile(r"^([/\\]|[A-Za-z]:)")
 
 

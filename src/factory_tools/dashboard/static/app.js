@@ -321,7 +321,7 @@ var LIVE_IDLE_OFFLINE_MS = 35 * 60 * 1000;   // the runner polls every 30 min wh
 var LIVE_QUIET = { idle: 1, paused: 1, budget: 1 };
 var LIVE_LOG_MAX = 60;
 var LIVE_ROLE_ICONS = Object.assign(Object.create(null), { manager: "🧭", "exam-writer": "📝", implementer: "🔨",
-  reviewer: "🔍", researcher: "🔬", scribe: "✍️", agent: "🤖" });
+  reviewer: "🔍", researcher: "🔬", retro: "🔁", scribe: "✍️", agent: "🤖" });
 var LIVE_ENDED = Object.assign(Object.create(null), { done: 1, failed: 1, stopped: 1, ended: 1 });
 var lastLive = null;
 var lastRaw = null;
@@ -446,7 +446,7 @@ var snapPrs = null;
 var laneOpen = Object.create(null);   // issue -> station the viewer expanded (kept across polls)
 var LANE_DETAILS = 3;   // sub-step details a lane shows
 var LANE_MARK = { done: "✓", active: "●", failed: "✗", waiting: "⏸", pending: "" };
-var ROLE_STATION = { researcher: "plan", planner: "plan", "exam-writer": "exam", implementer: "build", reviewer: "check" };
+var ROLE_STATION = { researcher: "plan", planner: "plan", retro: "plan", "exam-writer": "exam", implementer: "build", reviewer: "check" };
 var foldOpen = Object.create(null);   // collapsible section -> open, kept across polls
 
 function crewRef(title, d) {   // "#12" is the host's issue; "factory#1" names a repository present in the snapshot
