@@ -106,6 +106,21 @@ def graph_of(text: str) -> Graph | None:
         return None
 
 
+def uses_of(text: str) -> dict[str, str]:
+    """The ``uses:`` of each calling job of a workflow file (empty when it does not parse)."""
+    try:
+        return {
+            str(jid): str(j["uses"])
+            for jid, j in yaml.safe_load(text)["jobs"].items()
+            if j.get("uses")
+        }
+    except (yaml.YAMLError, AttributeError, KeyError, TypeError):
+        return {}
+
+
+Called = Callable[[str], tuple[bool, Graph | None]]  # calling job id -> (calls one, its graph)
+
+
 def _shown(template: str) -> re.Pattern[str]:
     """A job's ``name:`` as a pattern: each ``${{ ... }}`` matches any text, the rest is literal;
     a matrix ``(...)`` or a called workflow ``/ ...`` may follow."""
@@ -135,12 +150,15 @@ def _repeats(
     job: dict[str, Any],
     run_jobs: list[dict[str, Any]],
     graph: Callable[[], Graph | None] = lambda: None,
+    called: Called = lambda jid: (False, None),
 ) -> bool:
     """A failure that only repeats another job's: a job it (transitively) ``needs`` failed in the
     same attempt, judged per pair of failed jobs over their candidate workflow jobs: a repeat when
     every candidate needs every candidate of the other, not when none needs any. Without the
     workflow file, when the candidates disagree, or when either side maps to no job, the timing
-    stands in: the other failed and completed before this one started."""
+    stands in: the other failed and completed before this one started. Two inner jobs of one
+    called workflow (both ``<calling job> / <inner job>``) are judged the same way over the
+    ``needs`` of the called file, or by the timing when that file cannot be read."""
     if job.get("conclusion") != "failure":
         return False
     others = [o for o in run_jobs if o is not job and o.get("conclusion") == "failure"]
@@ -153,14 +171,40 @@ def _repeats(
     reach = {c: _needed(c, g) for c in mine}
     for o in others:
         theirs = _ids(o.get("name"), g)
-        if not mine or not theirs:
-            verdict: bool | None = None
+        same = len(mine) == 1 and mine == theirs
+        inner = _inner(job, o, next(iter(mine)), called) if same else _OUTER
+        verdict: bool | None
+        if inner is not _OUTER:
+            verdict = inner
+        elif not mine or not theirs:
+            verdict = None
         else:
             hits = [b in r for r in reach.values() for b in theirs]
             verdict = True if all(hits) else False if not any(hits) else None
         if verdict if verdict is not None else _timed(job, o):
             return True
     return False
+
+
+_OUTER: Any = object()  # the pair is not two inner jobs of one called workflow
+
+
+def _inner(job: dict[str, Any], other: dict[str, Any], jid: str, called: Called) -> Any:
+    """The verdict of two failed inner jobs of the called workflow ``jid``: True, False, None
+    (undecided: timing), or ``_OUTER`` when they are not inner jobs of a called workflow."""
+    names = [str(x.get("name")).partition(" / ") for x in (job, other)]
+    if not all(sep for _, sep, _ in names):
+        return _OUTER
+    is_called, g = called(jid)
+    if not is_called:
+        return _OUTER
+    if g is None:
+        return None
+    mine, theirs = (_ids(n[2], g) for n in names)
+    if not mine or not theirs:
+        return None
+    hits = [b in _needed(a, g) for a in mine for b in theirs]
+    return True if all(hits) else False if not any(hits) else None
 
 
 def _needed(start: str, graph: Graph) -> set[str]:
@@ -208,6 +252,7 @@ def find_flakes(
     deploy: str = DEPLOY,
     default_branch: str = MAIN,
     graph: Callable[[dict[str, Any]], Graph | None] = lambda r: None,
+    called: Callable[[dict[str, Any], str], tuple[bool, Graph | None]] = lambda r, j: (False, None),
 ) -> dict[str, list[Flake]]:
     """Per test name, its flakes: a job failed, then passed in a later run (or attempt) of the
     same SHA and event. ``jobs`` is keyed by (run id, attempt). A failure that only repeats another
@@ -224,7 +269,8 @@ def find_flakes(
                 (r, j.get("conclusion"))
                 for r in rs
                 for j in of(r)
-                if j.get("name") == name and not _repeats(j, of(r), partial(graph, r))
+                if j.get("name") == name
+                and not _repeats(j, of(r), partial(graph, r), partial(called, r))
             ]
             fail = next((i for i, (_, c) in enumerate(seq) if c == "failure"), None)
             if fail is None:
@@ -381,11 +427,22 @@ def scan(
         (k[0], k[1]): v for k, v in zip(keys, retro_collect._side_by_side(view, keys), strict=True)
     }
     paths: dict[int, str] = {}
-    files: dict[tuple[str, str], Graph | None] = {}
+    texts: dict[tuple[str, str, str], str | None] = {}
     unread: set[int] = set()
 
-    def graph(run: dict[str, Any]) -> Graph | None:
-        """The jobs and ``needs`` of the run's workflow file at its head SHA; None when unread."""
+    def read(repo_: str, path: str, ref: str) -> str | None:
+        """A workflow file's text, read once per (repository, path, ref); None when unreadable."""
+        key = (repo_, path, ref)
+        if key not in texts:
+            try:
+                got = gh("api", f"repos/{repo_}/contents/{quote(path)}?ref={ref}")
+                texts[key] = base64.b64decode(got["content"]).decode("utf-8")
+            except (retro.NoVerdict, KeyError, TypeError, ValueError):
+                texts[key] = None
+        return texts[key]
+
+    def source(run: dict[str, Any]) -> str | None:
+        """The text of the run's workflow file at its head SHA; None when unread."""
         rid, sha = int(run["databaseId"]), str(run.get("headSha"))
         if rid in unread:
             return None
@@ -396,16 +453,29 @@ def scan(
         except (retro.NoVerdict, KeyError, TypeError, ValueError):
             unread.add(rid)
             return None
-        key = (paths[rid], sha)
-        if key not in files:
-            try:
-                got = gh("api", f"repos/{repo}/contents/{quote(paths[rid])}?ref={sha}")
-                files[key] = graph_of(base64.b64decode(got["content"]).decode("utf-8"))
-            except (retro.NoVerdict, KeyError, TypeError, ValueError):
-                files[key] = None
-        return files[key]
+        return read(repo, paths[rid], sha)
 
-    found = find_flakes(groups, jobs, deploy, default, graph)
+    def graph(run: dict[str, Any]) -> Graph | None:
+        """The jobs and ``needs`` of the run's workflow file at its head SHA; None when unread."""
+        text = source(run)
+        return None if text is None else graph_of(text)
+
+    def called(run: dict[str, Any], jid: str) -> tuple[bool, Graph | None]:
+        """Whether calling job ``jid`` calls a workflow, and that file's graph (None: unread)."""
+        text = source(run)
+        use = None if text is None else uses_of(text).get(jid)
+        if use is None:
+            return False, None
+        target, _, ref = use.partition("@")
+        if target.startswith("./"):
+            where, path, ref = repo, target[2:], str(run.get("headSha"))
+        else:
+            owner, name, *rest = target.split("/")
+            where, path = f"{owner}/{name}", "/".join(rest)
+        called_text = read(where, path, ref)
+        return True, None if called_text is None else graph_of(called_text)
+
+    found = find_flakes(groups, jobs, deploy, default, graph, called)
     incidents = gh(
         "issue", "list", "-R", repo, "--state", "closed", "--label", "type:incident",
         "--label", "flake", "--limit", LIMIT, "--json", "number,body,closedAt",
