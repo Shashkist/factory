@@ -276,6 +276,11 @@ class Gate:
         self.file_page: int = 300
         self.pr_view_cap: int | None = None
         self.page_errors: dict[str, int] = {}
+        # #294: the parents a commit answer carries. By default every commit of the pull request
+        # is linear (its parent is the commit before it in the list; the first one has an
+        # unrelated parent). `parents` changes it per commit: a list of shas, or None to leave
+        # the `parents` key out of that commit's answer.
+        self.parents: dict[str, list[str] | None] = {}
 
     def serve_profile(self, text: Any, ref: str | None = None, repo: str = "*") -> None:
         """Serve `.factory/factory.yaml` at `ref` (default: the PR's base branch) of `repo`."""
@@ -383,6 +388,11 @@ class Gate:
             repo["pr_view_cap"] = self.pr_view_cap
         if self.page_errors:
             repo["page_errors"] = self.page_errors
+        listed = [c["oid"] for c in pr.get("commits") or []]
+        linear: dict[str, list[str] | None] = {
+            o: [listed[i - 1] if i else "0" * 40] for i, o in enumerate(listed)
+        }
+        repo["parents"] = {**linear, **self.parents}
         repos = {HERE: repo, OTHER: repo}
         repos.setdefault(self.wf_repo, repo)
         keys = {self.pr_repo.lower(), HERE.lower(), OTHER.lower()}
