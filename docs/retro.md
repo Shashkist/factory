@@ -37,6 +37,8 @@ Always the same nine items, in this order:
 8. Docs and design drift.
 9. Improvements to the factory itself.
 
+Flaky scan scope. The scan counts a job that failed and then passed on the same commit. An incident issue counts as one more flake when it carries the labels `type:incident` and `flake` and a line `Test: <workflow> / <job>` in its body, and it was closed inside the window; an incident that links the red run (`/actions/runs/<id>`) of a flake already counted is not counted twice. A flake inside a job (a test-level flake, from the JUnit reports CI uploads) is out of scope: the scan does not read JUnit files. A quarantine that outlives 2 complete retros comes back as a retro action candidate in the scan's `--json` (`retro_actions`).
+
 ## Outputs
 
 - A report at `<folder of the decisions file>/retros/<date>.md`. For this repository and Learning Factory that is `docs/factory/retros/`; for a default client it is `.factory/retros/`. A second report on the same day gets `-2`, then `-3`. The header says `status: complete` or `status: unfinished`.
