@@ -1202,6 +1202,9 @@ in force · factory · 2026-12-02 · revertible
 
 **Amendment 5 (#280 review round 1).** (1) Every issue created for a retro is listed in its report: the lookup that adopts an open `from:retro` issue with the candidate's title runs before the Watched skip, so a create that errored after GitHub made the issue (a timeout) is adopted and listed on the rerun, not left under Watched. (2) A badly typed candidate field exits 2: `title`, `priority`, `kind`, `body` (when present) and `repo` must be strings, refused before any `gh` call. (3) Cheap items: candidate titles are stripped before matching and creating, and a report that cannot be written exits 1 with one stderr line, not a traceback. The #277 paragraph is numbered 3 because #233 already holds amendment 2 (the issue said 2).
 
+**Amendment 6 (#280 review round 3).** Decides: #280 round 3
+Round 2 (the last allowed round) found the type rule open for `public_title` and `public_body`. Every candidate field that reaches a `gh` call or the report must be a string when present, checked in one place before any `gh` call (exit 2). Open-issue titles are stripped before matching, as candidate titles are. Why a third round: the fix extends the same rule to every field and a fresh reviewer checks it; alternatives: merge with the gap (a list posted as an issue title in a public repository) or a new issue. Revert: the #280 squash commit.
+
 ## D96 · #277 (#170) rebased onto #278 after its last-round APPROVE: round 3 re-approves the rebase (D95)
 in force · factory · 2026-12-02 · revertible
 
