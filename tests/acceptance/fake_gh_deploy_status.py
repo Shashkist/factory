@@ -12,7 +12,8 @@ Run as: python fake_gh_deploy_status.py <gh args>, with FAKE_GH_STATE pointing a
                    "conclusion": "success", "sha": "<sha>", "branch": "main",
                    "event": "push", "created": "2026-11-29T10:00:00Z",
                    "updated": "2026-11-29T10:00:30Z",
-                   "head_repo": "someone/fork"}]}}}   # head_repo: optional, default the repository
+                   "head_repo": "someone/fork",    # head_repo: optional, default the repository
+                   "started": "2026-11-29T10:40:00Z"}]}}}  # started: optional run_started_at
 
 A run's `workflow` is the WORKFLOW's name. Its `name` is the RUN name, as in the REST API; it
 defaults to the workflow name and may differ (`run-name: Deploy <sha>`).
@@ -128,7 +129,7 @@ CANON = {"name": ""}
 
 def rest_run(state: dict, r: dict) -> dict:
     name = r.get("name") or r["workflow"]
-    return {
+    out = {
         "id": r["id"], "workflow_id": workflows_of(state)[r["workflow"]], "name": name,
         "display_title": r.get("name") or r["title"], "status": r["status"],
         "conclusion": r["conclusion"], "head_sha": r["sha"], "head_branch": r["branch"],
@@ -136,6 +137,9 @@ def rest_run(state: dict, r: dict) -> dict:
         "updated_at": r.get("updated") or r["created"],
         "head_repository": {"full_name": r.get("head_repo") or CANON["name"]},
     }
+    if r.get("started"):  # optional: a re-run moves run_started_at, created_at stays
+        out["run_started_at"] = r["started"]
+    return out
 
 
 def run_page(state: dict, runs: list[dict], query: str) -> list[dict]:
