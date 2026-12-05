@@ -38,8 +38,8 @@ repository, a bare remote and the fake `gh` of the #131 exam)
 4. A kept `.github/workflows/ci.yml` whose `name:` is not `CI`. Setup still exits 0 and
    leaves that file alone, and prints a line (stdout or stderr) that contains "warn" (any case),
    the workflow path `.github/workflows/ci.yml`, the name found and the name `CI`: the
-   profile's required check names (`acceptance / gate`) would not match. With `name: CI`
-   kept, no output line contains "warn".
+   generated `factory-incident.yml` listens on `CI`, so it would not fire for a differently
+   named workflow. With `name: CI` kept, no output line contains "warn".
 """
 
 import re
