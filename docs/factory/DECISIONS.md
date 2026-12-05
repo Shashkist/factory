@@ -1758,3 +1758,11 @@ Decides: #245
 6. Item 1 contradicted two older exam cases whose runs listing had no run of the profile's workflow on the head: #223 `test_the_workflow_name_comes_from_ship_ci_of_the_profile` and `test_the_run_path_is_the_base_file_found_by_name_not_ci_yml` (`ship.ci: Build`, only `CI` runs listed). Their fixture now also lists a `Build` run on the head, as in reality (the Build workflow's docker leg is in their rollup). No assertion changed, and no case is weaker.
 **Alternatives.** Hold on an outside decisions path (the first #245 exam): rejected, it contradicts the older exams. Take the path from the profile's `owner_files.decisions`: left for later; the option keeps working.
 **Revert.** Revert the #245 code commit; items 1 and 2 then count 0 rounds again, item 3 compares the literal path. The #223 fixture runs of item 6 can stay (they pass either way).
+
+## D125 · #375: setup writes the CI workflow as ci.yml named CI
+in force · 2026-12-05 · revertible
+
+**Context.** `factory-tools setup` wrote the repository's CI as `.github/workflows/factory.yml` (workflow `Factory`), while the merge gate reads `.github/workflows/ci.yml` (`CI_FILE`, D29 binding) and the profile default is `ship.ci: CI`. The gate therefore held every PR on a freshly set-up repository (#140 trial b, oc-trial-b#5).
+**Decision.** Setup writes `.github/workflows/ci.yml` with `name: CI`, and the `factory-incident.yml` it writes listens on `CI`. The gate's `CI_FILE` and D29 binding stay untouched. A kept `ci.yml` whose name is not `CI` gives one warning line naming the file and `CI`. The older setup exams (#131, #161, #162, #187, #374) are corrected to the new file and workflow name in an exam-only commit; no assertion is loosened.
+**Alternatives.** The gate takes the workflow file from the profile (`ship.ci`) with `ci.yml` as the default: rejected for now, it widens the D29 binding and needs a file-from-name lookup; a follow-up can add it if repositories need another file name.
+**Revert.** Revert the #375 code commit and the exam correction together; repositories already set up keep whichever file they have.
