@@ -1,3 +1,4 @@
+import base64
 import json
 from datetime import date
 from pathlib import Path
@@ -162,8 +163,8 @@ def test_the_default_branch_replaces_main_for_blocking() -> None:
     assert not flaky.find_flakes(groups, jobs)["CI / test"][0].blocked
 
 
-def test_the_default_branch_is_read_and_falls_back_to_main(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_the_default_branch_is_read_and_an_unread_one_is_no_verdict(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
         flaky.retro_collect, "_gh", lambda *a: {"defaultBranchRef": {"name": "trunk"}}
@@ -176,8 +177,8 @@ def test_the_default_branch_is_read_and_falls_back_to_main(
         raise flaky.retro.NoVerdict("down")
 
     monkeypatch.setattr(flaky.retro_collect, "_gh", boom)
-    assert flaky._default_branch("o/n") == "main"
-    assert "default branch unread" in capsys.readouterr().err
+    with pytest.raises(flaky.retro.NoVerdict):
+        flaky._default_branch("o/n")
 
 
 def test_the_scan_searches_open_issues_by_title_and_skips_an_incident_of_a_counted_run(
@@ -249,3 +250,136 @@ def test_a_quarantine_needs_the_marker_the_key_complete_retros_and_a_flaky_title
     assert flaky.aged_quarantines([quarantine_issue()], "m", tmp_path / "missing") == []
     same_day = quarantine_issue("2026-10-03T09:00:00Z")
     assert flaky.aged_quarantines([same_day], "m", folder) == []
+
+
+def test_the_quarantine_age_ignores_future_reports_and_counts_one_retro_a_day(
+    tmp_path: Path,
+) -> None:
+    folder = retros(tmp_path / "r", "2026-10-02", "2026-10-02-2", "2026-12-20")
+    today = date(2026, 12, 1)
+    assert flaky.aged_quarantines([quarantine_issue()], "m", folder, today) == []
+    folder = retros(tmp_path / "r2", "2026-10-02", "2026-10-03", "2026-12-20")
+    assert len(flaky.aged_quarantines([quarantine_issue()], "m", folder, today)) == 1
+
+
+WORKFLOW = """
+jobs:
+  manager: {}
+  docker: {}
+  image-term:
+    needs: docker
+  gate:
+    needs: [image-term]
+"""
+
+
+def test_a_gate_is_a_repeat_only_when_it_needs_a_failed_job() -> None:
+    g = flaky.graph_of(WORKFLOW)
+    assert g is not None
+    first = [
+        timed("manager", "failure", "10:00", "10:01"),
+        timed("docker", "success", "10:02", "10:10"),
+        timed("image-term", "failure", "10:11", "10:12"),
+    ]
+    assert not flaky._repeats(first[2], first, lambda: g)
+    both = first[:1] + [timed("docker", "failure", "10:02", "10:10")] + first[2:]
+    assert flaky._repeats(both[2], both, lambda: g)  # needs docker, which failed
+    chain = [
+        timed("docker", "failure", "10:02", "10:10"),
+        timed("gate", "failure", "10:20", "10:21"),
+    ]
+    assert flaky._repeats(chain[1], chain, lambda: g)  # transitively
+    assert not flaky._repeats(chain[0], chain, lambda: g)
+
+
+def test_the_needs_decide_in_find_flakes_and_a_missing_file_falls_back_to_timing() -> None:
+    runs = [run(1, "CI", "x", "t1"), run(2, "CI", "x", "t2")]
+    groups = flaky.candidate_groups(runs)
+    first = [
+        timed("manager", "failure", "10:00", "10:01"),
+        timed("docker", "success", "10:02", "10:10"),
+        timed("image-term", "failure", "10:11", "10:12"),
+    ]
+    green = [timed(n, "success", "11:00", "11:01") for n in ("manager", "docker", "image-term")]
+    jobs = {(1, 1): first, (2, 1): green}
+    g = flaky.graph_of(WORKFLOW)
+    assert set(flaky.find_flakes(groups, jobs, graph=lambda r: g)) == {
+        "CI / manager",
+        "CI / image-term",
+    }
+    assert set(flaky.find_flakes(groups, jobs)) == {"CI / manager"}  # timing: no file
+    assert flaky.graph_of("jobs: [") is None and flaky.graph_of("a: 1") is None
+
+
+def test_a_dispatch_deploy_is_grouped_by_the_sha_in_its_title() -> None:
+    disp = {"event": "workflow_dispatch"}
+    d = [
+        run(1, "Deploy", "z", "t1") | disp | {"displayTitle": "Deploy aaaaaaa"},
+        run(2, "Deploy", "z", "t2") | disp | {"displayTitle": "Deploy bbbbbbb"},
+    ]
+    assert flaky.candidate_groups(d) == {}
+    d[1]["displayTitle"] = "Deploy aaaaaaa"
+    assert list(flaky.candidate_groups(d)) == [("Deploy", "aaaaaaa", "workflow_dispatch")]
+    assert flaky._sha(d[0] | {"displayTitle": "manual run abc1234"}) == "z"
+
+
+def test_an_incident_is_skipped_only_for_the_test_that_counted_its_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runs = [
+        run(100, "CI", "a", "2026-11-22T10:00:00Z") | {"event": "push"},
+        run(101, "CI", "a", "2026-11-22T11:00:00Z") | {"event": "push"},
+    ]
+    inc = {
+        "number": 9,
+        "closedAt": "2026-11-23T00:00:00Z",
+        "body": "x /actions/runs/100\nTest: CI / B",
+    }
+
+    def gh(*a: str) -> Any:
+        if a[:2] == ("repo", "view"):
+            return {"defaultBranchRef": {"name": "main"}}
+        if a[:2] == ("run", "list"):
+            return runs
+        if a[:2] == ("run", "view"):
+            return {"jobs": job("failure" if a[2] == "100" else "success", "A")}
+        return [inc] if "closed" in a else []
+
+    monkeypatch.setattr(flaky.retro_collect, "_gh", gh)
+    out = flaky.scan("o/n", date(2026, 11, 20), date(2026, 12, 1), None, True)
+    assert {t["test"]: t["flakes"] for t in out["tests"]} == {"CI / A": 1, "CI / B": 1}
+
+
+def test_the_scan_reads_needs_from_the_workflow_file_at_the_run_sha(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runs = [
+        run(1, "CI", "x", "2026-11-22T10:00:00Z") | {"event": "push"},
+        run(2, "CI", "x", "2026-11-22T11:00:00Z") | {"event": "push"},
+    ]
+    first = [
+        timed("manager", "failure", "10:00", "10:01"),
+        timed("docker", "success", "10:02", "10:10"),
+        timed("image-term", "failure", "10:11", "10:12"),
+    ]
+    green = [timed(n, "success", "11:00", "11:01") for n in ("manager", "docker", "image-term")]
+    reads: list[tuple[str, ...]] = []
+
+    def gh(*a: str) -> Any:
+        reads.append(a)
+        if a[:2] == ("repo", "view"):
+            return {"defaultBranchRef": {"name": "main"}}
+        if a[:2] == ("run", "list"):
+            return runs
+        if a[:2] == ("run", "view"):
+            return {"jobs": first if a[2] == "1" else green}
+        if a[0] == "api" and a[1].endswith("/actions/runs/1"):
+            return {"path": ".github/workflows/ci.yml"}
+        if a[0] == "api" and "/contents/.github/workflows/ci.yml?ref=x" in a[1]:
+            return {"content": base64.b64encode(WORKFLOW.encode()).decode()}
+        return []
+
+    monkeypatch.setattr(flaky.retro_collect, "_gh", gh)
+    out = flaky.scan("o/n", date(2026, 11, 20), date(2026, 12, 1), None, True)
+    assert [t["test"] for t in out["tests"]] == ["CI / image-term", "CI / manager"]
+    assert sum(1 for c in reads if c[0] == "api" and "/contents/" in c[1]) == 1
