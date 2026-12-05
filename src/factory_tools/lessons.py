@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import os
 import re
 import sys
 from dataclasses import dataclass, field
@@ -126,6 +127,21 @@ def render(blocks: list[Block]) -> str:
     for b in blocks:
         out.extend(b.lines if isinstance(b, Entry) else b)
     return "\n".join(out) + "\n"
+
+
+def write_text(path: Path, text: str) -> None:
+    """Encode first (strict), then replace the file through a temp file in the same folder.
+
+    Raises ``UnicodeEncodeError`` before anything on disk is touched. Bytes keep ``\n`` on Windows.
+    """
+    data = text.encode("utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def insert_entry(blocks: list[Block], entry: Entry) -> None:
@@ -283,10 +299,6 @@ def _add(args: argparse.Namespace) -> int:
         if "".join(value.splitlines()) != value:
             print(f"lessons: --{name} must be a single line")
             return 2
-    for name in ("rule", "enforced-by"):
-        if not values[name].strip():
-            print(f"lessons: --{name} must not be blank")
-            return 2
     cause = args.cause.strip().lower()
     if not _SLUG.match(cause):
         print(f"lessons: --cause must be a kebab-case slug (a-z, 0-9, hyphens), got {args.cause!r}")
@@ -304,10 +316,16 @@ def _add(args: argparse.Namespace) -> int:
         return 2
     entries = entries_of(blocks)
     known = next((e for e in entries if (e.get("cause") or "").strip().lower() == cause), None)
+    if known is None:
+        for name in ("rule", "enforced-by"):
+            if not values[name].strip():
+                print(f"lessons: --{name} must not be blank")
+                return 2
+    links = [x.strip() for x in args.link]
     if known is not None:
         known.set("count", str(known.count + 1))
         old = [x.strip() for x in (known.get("links") or "").split(",") if x.strip()]
-        new = [x for x in dict.fromkeys(args.link) if x not in old]
+        new = [x for x in dict.fromkeys(links) if x not in old]
         known.set("cause", cause)
         known.set("links", ", ".join(old + new))
         if known.status in ("verified", "retired"):
@@ -321,7 +339,7 @@ def _add(args: argparse.Namespace) -> int:
             ("cause", cause),
             ("root cause", args.root_cause),
             ("what happened", args.what),
-            ("links", ", ".join(args.link)),
+            ("links", ", ".join(dict.fromkeys(links))),
             ("rule", args.rule),
             ("enforced by", args.enforced_by),
             ("status", status),
@@ -330,8 +348,11 @@ def _add(args: argparse.Namespace) -> int:
         head = f"## L{n} · {args.title}"
         insert_entry(blocks, Entry(n, [head, *(f"{k}: {v}" for k, v in fields)]))
         message = f"L{n} added ({status})"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render(blocks), encoding="utf-8")
+    try:
+        write_text(path, render(blocks))
+    except UnicodeEncodeError:
+        print("lessons: a value cannot be encoded as UTF-8; the ledger is unchanged")
+        return 2
     print(message)
     return 0
 
