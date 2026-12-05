@@ -226,20 +226,25 @@ def parse_candidates(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
         return [], ["the candidates file is not a JSON list"]
     bad, good = [], []
     for i, c in enumerate(raw):
-        title = str(c.get("title", "")).strip() if isinstance(c, dict) else ""
+        raw_title = c.get("title", "") if isinstance(c, dict) else ""
+        title = raw_title.strip() if isinstance(raw_title, str) else ""
         name = title or f"candidate {i + 1}"
         if not title:
-            bad.append(f"{name}: no title")
-        elif c.get("priority") not in RANK:
+            bad.append(f"{name}: " + ("no title" if not raw_title else "title is not a string"))
+        elif not isinstance(c.get("priority"), str) or c["priority"] not in RANK:
             bad.append(f"{name}: priority is not p0, p1 or p2")
         elif not isinstance(c.get("verify_by"), str) or not _VERIFY.fullmatch(c["verify_by"]):
             bad.append(f"{name}: verify_by is not '<metric> <op> <value>'")
-        elif c.get("kind") is not None and c["kind"] not in KINDS:
+        elif c.get("kind") is not None and (
+            not isinstance(c["kind"], str) or c["kind"] not in KINDS
+        ):
             bad.append(f"{name}: kind is not methodology or code")
+        elif c.get("body") is not None and not isinstance(c["body"], str):
+            bad.append(f"{name}: body is not a string")
         elif c.get("repo") is not None and not isinstance(c["repo"], str):
             bad.append(f"{name}: repo is not a string")
         else:
-            good.append(c)
+            good.append({**c, "title": title})
     return sorted(good, key=lambda c: RANK[c["priority"]]), bad
 
 
@@ -410,6 +415,14 @@ def _watch_line(c: dict[str, Any], repo: str) -> str:
 
 def run_actions(args: Any) -> int:
     try:
+        return _run_actions(args)
+    except OSError as exc:  # a report that cannot be written
+        print(f"retro actions: cannot write the report: {exc}", file=sys.stderr)
+        return 1
+
+
+def _run_actions(args: Any) -> int:
+    try:
         raw = json.loads(Path(args.candidates).read_text(encoding="utf-8"))
         report = Path(args.report)
         text = report.read_text(encoding="utf-8")
@@ -451,8 +464,6 @@ def run_actions(args: Any) -> int:
             if repo.lower() not in (args.repo.lower(), FACTORY_REPO.lower()):
                 print(f"retro actions: refused {repo}: not the reviewed repo", file=sys.stderr)
                 continue
-            if _watch_line(c, repo) in watched_before:
-                continue
             if repo not in known:
                 out = _gh(
                     "issue", "list", "-R", repo, "--label", LABEL, "--limit", "1000",
@@ -468,6 +479,8 @@ def run_actions(args: Any) -> int:
                 if isinstance(number, int) and (repo.lower(), number) not in listed:
                     listed.add((repo.lower(), number))
                     adopt.append((repo, c, number))
+            elif _watch_line(c, repo) in watched_before:
+                known[repo][title] = None
             else:
                 known[repo][title] = None
                 todo.append((repo, c, title, text_sent))
