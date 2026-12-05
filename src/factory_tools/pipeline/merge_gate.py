@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import json
+import posixpath
 import re
 import urllib.parse
 from collections.abc import Callable, Hashable
@@ -343,8 +344,8 @@ def _base_workflow(gh: claims.Run, base: str, ci: str) -> tuple[set[str], str | 
 
 def _profile_rules(
     path: str | None, gh: claims.Run, base: str
-) -> tuple[str | None, str | None, str, list[str]]:
-    """The heavy_check, changes_check and ship.ci keys, and a HOLD reason for an unusable profile.
+) -> tuple[str | None, str | None, str, list[str], str]:
+    """The heavy_check, changes_check, ship.ci and owner_files.decisions keys, and HOLD reasons.
 
     `--profile PATH` wins: that file only. Without it the profile is the one of the gate's
     repository at the PR's base branch (D83); not found means no rule, any other failure holds.
@@ -355,14 +356,14 @@ def _profile_rules(
     else:
         remote = _remote_profile(gh, base)
         if remote is None:
-            return None, None, CI_DEFAULT, []
+            return None, None, CI_DEFAULT, [], DECISIONS
         if isinstance(remote, str):
-            return None, None, CI_DEFAULT, [remote]
+            return None, None, CI_DEFAULT, [remote], DECISIONS
         prof, problems = remote
     if prof is None:
         why = problems[0].message if problems else "invalid"
-        return None, None, CI_DEFAULT, [f"the profile cannot be used: {why}"]
-    return prof.heavy_check, prof.changes_check, prof.ship.ci, []
+        return None, None, CI_DEFAULT, [f"the profile cannot be used: {why}"], DECISIONS
+    return prof.heavy_check, prof.changes_check, prof.ship.ci, [], prof.owner_files.decisions
 
 
 def _remote_profile(gh: claims.Run, base: str) -> Any:
@@ -777,30 +778,90 @@ def _re_approved(
     return 0 <= at[0] < at[1]
 
 
-def _covering(pr: dict[str, Any], run: claims.Run, repo: str | None, decisions: str) -> list[str]:
-    """The head and the commits before it back to the first one that is not decisions-only."""
-    oids = [c["oid"].lower() for c in pr.get("commits") or []]
-    covered = [str(pr["headRefOid"]).lower()]
-    for oid in reversed(oids):
-        if oid != covered[-1]:
-            continue
+def _cached_files(
+    cache: dict[str, Any] | None, run: claims.Run, repo: str | None, oid: str
+) -> dict[str, Any]:
+    """`_commit_files`, fetched once per commit when a cache is given (errors are kept too)."""
+    if cache is None:
+        return _commit_files(run, repo, oid)
+    key = oid.lower()
+    if key not in cache:
         try:
-            info = _commit_files(run, repo, oid)
-        except _READ_ERRORS:
-            break  # unread files are not decisions-only; _commit_reasons holds on it
-        files = info.get("files", [])
-        names = [n for f in files for n in (f["filename"], f.get("previous_filename")) if n]
-        if not names or any(n != decisions for n in names):
-            break
-        i = oids.index(oid)
-        if i == 0:
-            break
-        # A merge commit lists its files against the first parent only, and a commit whose
-        # parent is not the one before it in the list has other history behind it.
-        parents = info.get("parents")
-        if parents is not None and (
-            len(parents) != 1 or str(parents[0].get("sha", "")).lower() != oids[i - 1]
-        ):
+            cache[key] = _commit_files(run, repo, oid)
+        except _READ_ERRORS as e:
+            cache[key] = e
+    got = cache[key]
+    if isinstance(got, Exception):
+        raise got
+    return dict(got)
+
+
+def _classify(
+    pr: dict[str, Any],
+    run: claims.Run,
+    repo: str | None,
+    exam_paths: list[str] | None,
+    decisions: str,
+    cache: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Each commit of the PR, fetched once and classified once (D131 item 2).
+
+    A record holds `oid`, `names` (file names with previous names), `error` (the read error, or
+    None), `exam_only` and `decisions_only`. Decisions-only needs the commit to touch only the
+    repository path of the decisions file, to have exactly one parent, and that parent to be
+    the commit before it in the list (the first commit has no one to compare with). A commit
+    answer with no `parents` key, a merge commit, an empty commit and a rename into the
+    file are never decisions-only.
+    """
+    records: list[dict[str, Any]] = []
+    prev: str | None = None
+    for commit in pr.get("commits") or []:
+        oid = commit["oid"]
+        rec: dict[str, Any] = {
+            "oid": oid, "names": [], "error": None, "exam_only": False, "decisions_only": False,
+        }
+        try:
+            info = _cached_files(cache, run, repo, oid)
+        except _READ_ERRORS as e:
+            rec["error"] = e
+        else:
+            pairs = [(f["filename"], f.get("previous_filename")) for f in info.get("files", [])]
+            names = [n for pair in pairs for n in pair if n]
+            parents = info.get("parents")
+            linear = (
+                parents is not None
+                and len(parents) == 1
+                and (prev is None or str(parents[0].get("sha", "")).lower() == prev)
+            )
+            rec["names"] = names
+            rec["exam_only"] = bool(names) and all(_is_exam(n, exam_paths) for n in names)
+            rec["decisions_only"] = bool(names) and all(n == decisions for n in names) and linear
+        records.append(rec)
+        prev = oid.lower()
+    return records
+
+
+def _covering(
+    pr: dict[str, Any],
+    run: claims.Run,
+    repo: str | None,
+    decisions: str,
+    records: list[dict[str, Any]] | None = None,
+) -> list[str]:
+    """The head and the commits before it back to the first one that is not decisions-only.
+
+    `records` is the one classification of the PR's commits (`_classify`); without it the
+    commits are classified here, against the repository path `decisions`.
+    """
+    if records is None:
+        records = _classify(pr, run, repo, None, decisions, {})
+    oids = [r["oid"].lower() for r in records]
+    covered = [str(pr["headRefOid"]).lower()]
+    for i in range(len(oids) - 1, 0, -1):
+        if oids[i] != covered[-1]:
+            continue
+        # An unread commit is not decisions-only; _commit_reasons holds on it.
+        if not records[i]["decisions_only"]:
             break
         covered.append(oids[i - 1])
     return covered
@@ -933,16 +994,9 @@ def _ci_run_shas(run: claims.Run, repo: str | None, branch: str, workflow: str) 
     return shas
 
 
-def _decisions_path(path: str) -> str | None:
-    """The decisions path as a repository-relative POSIX path; None when it is outside the root."""
-    raw = path.replace("\\", "/")
-    root = Path.cwd().resolve()
-    p = Path(raw)
-    try:
-        rel = (p if p.is_absolute() else root / p).resolve().relative_to(root)
-    except ValueError:
-        return None
-    return rel.as_posix()
+def _decisions_path(path: str) -> str:
+    """The path as a repository-relative POSIX path (`./`, `x/..` and backslashes resolved)."""
+    return posixpath.normpath(path.replace("\\", "/"))
 
 
 def _count_rounds(commits: list[tuple[str, bool, bool]], shas: set[str]) -> int:
@@ -975,37 +1029,35 @@ def _commit_reasons(
     exam_paths: list[str] | None = None,
     ci_paths: list[str] | None = None,
     ci_workflow: str | None = None,
-    decisions: str | None = DECISIONS,
+    decisions: str = DECISIONS,
     seen: list[str] | None = None,
+    records: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     """Exam-with-code mixing per commit, CI rounds, and (with globs given) exam with CI surface.
 
     A CI round is a CI run on a distinct head SHA whose commit is not exam-only, with a commit
-    that is neither exam-only nor decisions-only since the previous run (D89).
+    that is neither exam-only nor decisions-only since the previous run (D89). `records` is the
+    one classification of the PR's commits (`_classify`); without it the commits are classified
+    here, against the repository path `decisions`.
     """
+    if records is None:
+        records = _classify(pr, run, repo, exam_paths, decisions, {})
     reasons = []
     kinds: list[tuple[str, bool, bool]] = []
     all_names: list[str] = []
-    for commit in pr.get("commits") or []:
-        oid = commit["oid"]
-        try:
-            files = _commit_files(run, repo, oid)
-        except _READ_ERRORS as e:
-            reasons.append(f"commit {oid[:7]} files cannot be read: {_read_error(e)}")
+    for rec in records:
+        oid = rec["oid"]
+        if rec["error"] is not None:
+            reasons.append(f"commit {oid[:7]} files cannot be read: {_read_error(rec['error'])}")
             kinds.append((oid, False, False))
             continue
-        pairs = [(f["filename"], f.get("previous_filename")) for f in files.get("files", [])]
-        names = [n for pair in pairs for n in pair if n]
+        names = rec["names"]
         all_names += names
         if any(_is_exam(n, exam_paths) for n in names) and any(
             _is_code(n, exam_paths) for n in names
         ):
             reasons.append(f"commit {oid[:7]} changes tests/acceptance together with code")
-        kinds.append((
-            oid,
-            bool(names) and all(_is_exam(n, exam_paths) for n in names),
-            bool(names) and all(n == decisions for n in names),
-        ))
+        kinds.append((oid, rec["exam_only"], rec["decisions_only"]))
     if seen is not None:
         seen += all_names
     wf = ci_workflow or _ci_workflow()
@@ -1059,7 +1111,7 @@ def decide(
     workflows_repo: str = WORKFLOWS_REPO,
     exam_paths: list[str] | None = None,
     ci_paths: list[str] | None = None,
-    decisions: str = DECISIONS,
+    decisions: str | None = None,
     notes: list[str] | None = None,
     profile: str | None = None,
 ) -> list[str]:
@@ -1069,8 +1121,6 @@ def decide(
     appended to `notes`.
     """
     gh = claims.scoped(run, repo)
-    # The normalised path (None when outside the root: it matches no repository file) is used
-    # only by the CI round counter; the verdict coverage reads the path as given.
     fields = (
         "number,author,body,headRefName,headRefOid,isCrossRepository,commits,statusCheckRollup,comments,"
         "url,closingIssuesReferences,baseRefName"
@@ -1080,7 +1130,12 @@ def decide(
     author = author or pr["author"]["login"]
     reads = _Reads(gh, repo, workflows_repo, head)
     base = str(pr.get("baseRefName") or "main")
-    heavy, changes, ci, broken = _profile_rules(profile, gh, base)
+    heavy, changes, ci, broken, from_profile = _profile_rules(profile, gh, base)
+    # The repository path of the decisions file is the base profile's, normalised once; the file
+    # the D-entries are read from is `--decisions` when given (D131).
+    repo_decisions = _decisions_path(from_profile)
+    read_decisions = decisions if decisions is not None else repo_decisions
+    records = _classify(pr, run, repo, exam_paths, repo_decisions, {})
     rollup = pr.get("statusCheckRollup") or []
     if heavy:
         rollup = [_with_run_path(c, heavy, reads) for c in rollup]
@@ -1092,7 +1147,7 @@ def decide(
         reasons.append("cross-repository pull request")
 
     verdicts = _verdicts(pr.get("comments") or [], author)
-    covered = _covering(pr, run, repo, decisions)
+    covered = _covering(pr, run, repo, repo_decisions, records)
     for_head = [v for v in verdicts if any(o.startswith(v[2]) for o in covered)]
     if not for_head or for_head[-1][1] != "APPROVE":
         reasons.append(f"no APPROVE verdict for head {head[:7]}")
@@ -1106,7 +1161,7 @@ def decide(
         refs |= {int(r["number"]) for r in pr.get("closingIssuesReferences") or []}
         refs |= closes_numbers(pr.get("body") or "")
         numbers = sorted({v[0] for v in extra})
-        decided = _decided_rounds(_d_entries(decisions), refs, numbers)
+        decided = _decided_rounds(_d_entries(read_decisions), refs, numbers)
         for k in numbers:
             if k not in decided:
                 reasons.append(
@@ -1146,8 +1201,7 @@ def decide(
     names: list[str] = []
     reasons += _count_reasons(pr, run, repo)
     reasons += _commit_reasons(
-        pr, run, repo, exam_paths, ci_paths, decisions=_decisions_path(decisions), seen=names,
-        ci_workflow=ci,
+        pr, run, repo, exam_paths, ci_paths, seen=names, ci_workflow=ci, records=records,
     )
     if heavy:
         reasons += _heavy_reasons(
