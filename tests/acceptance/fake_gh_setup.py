@@ -61,7 +61,21 @@ s["calls"].append(args)
 
 def pr_json(p: dict) -> dict:
     keys = ("number", "url", "headRefName", "baseRefName", "state", "title", "body")
-    return {k: p[k] for k in keys}
+    out = {k: p[k] for k in keys}
+    for k in ("isCrossRepository", "headRepositoryOwner"):  # #256: present only when stored
+        if k in p:
+            out[k] = p[k]
+    return out
+
+
+def listed(p: dict) -> dict:
+    """`pr list` row. With state key `strict_json` true only the `--json` fields come back, as
+    with the real gh (#256); otherwise the full row, as before."""
+    row = pr_json(p)
+    fields = opt("--json")
+    if s.get("strict_json") and fields:
+        return {k: row[k] for k in fields.split(",") if k in row}
+    return row
 
 
 if args[:2] == ["auth", "status"]:
@@ -103,7 +117,7 @@ elif args[:2] == ["pr", "list"]:
     want = (opt("--state") or "open").lower()
     head = opt("--head")
     out = [
-        pr_json(p)
+        listed(p)
         for p in s["prs"]
         if (want == "all" or p["state"].lower() == want)
         and (head is None or p["headRefName"] == head)
@@ -131,6 +145,8 @@ elif args[:2] == ["pr", "create"]:
             "body": body(),
         }
     )
+    if s.get("strict_json"):  # #256: a PR made through this repository is not cross-repository
+        s["prs"][-1].update({"isCrossRepository": False, "headRepositoryOwner": {"login": "acme"}})
     save(s)
     print(f"{URL}/pull/{n}")
 else:
