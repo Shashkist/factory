@@ -19,8 +19,13 @@ every label must be on the issue; --limit default 30), `run list` (newest first;
 default 20, a smaller limit than the matches truncates as GitHub does; --created takes `>=D`, `>D`,
 `<=D`, `<D`, `A..B` or `D`, D a date or a datetime, applied to createdAt; a run is listed once,
 with its latest attempt only), `run view ID [--attempt N] --json jobs` ({"jobs": [...]}; no
---attempt: the latest attempt), `issue view N`. --json, --jq and --search are ignored, every field
-is printed
+--attempt: the latest attempt), `issue view N`. --json and --jq are ignored (every field is
+printed; with `"honor_json_fields": true` in the state, `run list` prints only the fields --json
+names), --search understands `in:title "text"` terms (a
+case-insensitive substring of the title, applied before --limit) and ignores the rest; `repo view`
+(`-R owner/name` or `owner/name`) answers `{"defaultBranchRef": {"name": <default_branch>}}`,
+default_branch from the repo record, `main` when it has none; `--jq .defaultBranchRef.name` prints
+the bare name. Every field is printed
 (`labels` as [{"name": ...}]). Writes that succeed: `issue create` (--title, --body or --body-file
 (`-` reads stdin), --label repeated; the issue is stored, its URL printed), `label create`,
 `issue comment|edit` (recorded only). Anything else fails. Every call is recorded in `calls`;
@@ -30,6 +35,7 @@ calls are serialised by a lock file, so concurrent invocations are safe.
 import atexit
 import json
 import os
+import re
 import sys
 import time
 
@@ -90,6 +96,8 @@ def save() -> None:
 
 save()
 scope = values("--repo", "-R")
+if not scope and args[:2] == ["repo", "view"]:
+    scope = [a for a in args[2:] if "/" in a and not a.startswith("-")][:1]
 if not scope:
     fail("no repository: every call must name one with -R", 3)
 name = next((k for k in s["repos"] if k.lower() == scope[-1].lower()), None)
@@ -144,7 +152,16 @@ if cmd == ["issue", "list"]:
         if (want == "all" or i["state"].lower() == want)
         and all(lb in i.get("labels", []) for lb in labels)
     ]
+    for spec in values("--search", "-S"):  # only `in:title "text"` terms are understood
+        for term in re.findall(r'in:title\s+"([^"]*)"', spec):
+            recs = [i for i in recs if term.lower() in i["title"].lower()]
     print(json.dumps([public(i) for i in recs[:limit]]))
+elif cmd == ["repo", "view"]:
+    ref = {"name": repo.get("default_branch", "main")}
+    if "--jq" in args and args[args.index("--jq") + 1] == ".defaultBranchRef.name":
+        print(ref["name"])
+    else:
+        print(json.dumps({"defaultBranchRef": ref}))
 elif cmd == ["issue", "view"]:
     nums = [a for a in args[2:] if a.isdigit()]
     rec = next((r for r in repo["issues"] if nums and str(r["number"]) == nums[0]), None)
@@ -158,6 +175,9 @@ elif cmd == ["run", "list"]:
     for spec in values("--created"):
         recs = [r for r in recs if in_created(r["createdAt"], spec)]
     recs.sort(key=lambda r: (r["createdAt"], r["databaseId"]), reverse=True)
+    if s.get("honor_json_fields") and values("--json"):  # as gh does: only the fields asked for
+        keep = values("--json")[-1].split(",")
+        recs = [{k: v for k, v in r.items() if k in keep} for r in recs[:limit]]
     print(json.dumps(recs[:limit]))
 elif cmd == ["run", "view"]:
     nums = positional(args[2:])
