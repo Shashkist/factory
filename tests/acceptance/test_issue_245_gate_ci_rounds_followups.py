@@ -186,10 +186,16 @@ def test_item3_counter_the_default_path_still_merges(make):
     assert _decision_between(make).run() == (0, ["MERGE"])
 
 
-def test_item3_counter_another_file_is_not_the_decisions_file(make):
-    # normalising must not widen the match: with another decisions file the commit is a round
-    gh = _decision_between(make)
+def test_item3_counter_another_decisions_value_never_becomes_the_repository_path(
+    make, make_control
+):
+    # normalising must not widen the match (D131 amendment 1): with an inside
+    # `--decisions ./docs/other.md`, a push touching only that file is still a round
+    gh = _decision_between_touching(make, "docs/other.md")
     assert_single_hold(gh.run("--decisions", "./docs/other.md"), LIMIT_MESSAGE)
+    # and a push touching only the profile's (default) decisions path is not a round
+    gh = _decision_between(make_control)
+    assert gh.run("--decisions", "./docs/other.md") == (0, ["MERGE"])
 
 
 @pytest.fixture
