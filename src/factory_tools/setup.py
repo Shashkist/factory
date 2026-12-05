@@ -68,7 +68,7 @@ JS_EXAM = (
     "node --test --test-reporter=junit --test-reporter-destination=acceptance.xml "
     "tests/acceptance/*.test.mjs"
 )
-JS_EXTENSIONS = ("mjs", "js")
+JS_EXTENSIONS = ("mjs", "cjs", "js")
 CLAUDE_SECTION = f"""{BEGIN}
 ## Factory
 
@@ -194,9 +194,10 @@ def exam_command(root: Path) -> str:
     if (root / "package.json").is_file() and not py.is_file():
         npm_ci = "npm ci && " if (root / "package-lock.json").is_file() else ""
         folder = root / "tests" / "acceptance"
-        found = [e for e in JS_EXTENSIONS if any(folder.glob(f"*.test.{e}"))]
-        exts = found or ["mjs"]
-        globs = " ".join(f"tests/acceptance/*.test.{e}" for e in exts)
+        found = [e for e in JS_EXTENSIONS if any(folder.rglob(f"*.test.{e}"))]
+        if not found:
+            return npm_ci + JS_EXAM
+        globs = " ".join(f"'tests/acceptance/**/*.test.{e}'" for e in found)
         return npm_ci + JS_EXAM.replace("tests/acceptance/*.test.mjs", globs)
     if py.is_file():
         if "project" not in read_pyproject(py):
@@ -463,8 +464,10 @@ def setup(path: Path, pin: str, tag: str, test_command: str | None = None) -> st
     branch = repo["defaultBranchRef"]["name"]
     slug = str(repo["nameWithOwner"])
     listed = run(root, "gh", "pr", "list", "-R", slug, "--head", HEAD, "--state", "open", "--json",
-                 "number,url,headRefName,state").stdout  # fmt: skip
+                 "number,url,headRefName,state,isCrossRepository").stdout  # fmt: skip
     for pr in json.loads(listed):
+        if pr.get("isCrossRepository") is True:
+            continue  # a fork's PR from its own `factory/setup` branch is not ours
         if pr["headRefName"] == HEAD and pr["state"].upper() == "OPEN":
             return str(pr["url"])
     base = fetch_default(root, branch)
