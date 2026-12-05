@@ -557,6 +557,42 @@ The profile key `docs_check` (default `report`) decides the exit code: `report` 
 
 Report mode never fails: an existence check that raises (a name over the file system limit, an embedded NUL) counts as missing; unencodable characters in the output are replaced, whatever the console encoding; a closed pipe (`| head`) ends the output quietly; any unexpected error prints one line on stderr and exits 0. File names from git are decoded as UTF-8, so Hebrew or non-UTF-8 names are checked like any other. A Markdown file, link, script or module path reached through a symlink, or resolving outside the root (`../`, a drive or an absolute path), is skipped and never stat'ed. Control characters in a target are escaped, so a finding is always one line.
 
+## `factory-tools sense`
+
+Write-time sensors: deterministic checks on files, offline, no model (D127). The sensors are listed in `docs/methodology.md`; the profile key `sensors` (`docs/profile.md`) adds project ones.
+
+```
+factory-tools sense [--kind issue|pr] PATH [PATH...]
+factory-tools sense --hook
+factory-tools sense --staged
+```
+
+One line per finding on stdout: `<path>:<line>: <sensor id> <advisory|blocking>: <message>` (the path as given, line 0 for a whole-file finding). `--kind` forces the issue or PR body sensor on any file name. The profile is `.factory/factory.yaml` in the current folder, when it exists.
+
+- `--hook`: reads one Claude Code PostToolUse event as JSON on stdin (`tool_input.file_path` or `tool_input.filePath`). Blocking findings go to stderr and exit 2 (the tool result tells the model); advisory findings go to stdout, exit 0. No file path, empty or non-JSON input, or a path that does not exist exits 0 silently. A bad profile prints the problem on stderr and exits 4 (does not block).
+- `--staged`: in a git repository, the staged exam files together with any staged file outside `docs/` and outside the exam give one blocking `exam-and-code` finding (path `(staged)`). Outside a git repository: exit 4.
+
+Exit 0: no findings or only advisory ones. Exit 2: any blocking finding. Exit 4: a missing file or a bad profile (one line per problem, no traceback), also when other paths had findings.
+
+### Wiring the hook by hand
+
+The hook is not installed by the plugin. A member adds a synchronous PostToolUse command hook to the project's Claude Code settings:
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [{"type": "command", "command": "factory-tools sense --hook"}]
+      }
+    ]
+  }
+}
+```
+
+Keep it synchronous: an asynchronous hook cannot block. Each write then costs one process start (seconds on Windows, D42), which is why it is not on by default.
+
 ## `factory-tools signals`
 
 ### `factory-tools signals poll`

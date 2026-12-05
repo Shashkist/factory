@@ -172,6 +172,23 @@ Optional. Whether `factory-tools docs check` fails on findings: `report` (the de
 docs_check: report
 ```
 
+### `sensors`
+
+Optional. A list of project write-time sensors (D127) that `factory-tools sense` runs beside its built-in ones. Each entry is a mapping with exactly these keys, any other key is an error:
+
+- `id`: lower case letters, digits and hyphens; it must not be a built-in sensor id (`issue-body`, `pr-body`, `private-text`, `decision-revert`, `exam-and-code`).
+- `pattern`: a glob of the files it checks (`*.md` matches by file name, a pattern with `/` matches the path).
+- `mode`: `advisory` (printed, exit 0) or `blocking` (exit 2).
+- `forbid`: a regular expression; one finding per line that matches it. Or `require`: a regular expression; one whole-file finding when no line matches it. Exactly one of the two.
+
+A problem is reported as `sensors[<i>]...` and makes `sense` exit 4. Default: `[]`.
+
+```yaml
+sensors:
+  - {id: no-todo, pattern: "docs/*.md", mode: advisory, forbid: "TODO"}
+  - {id: has-title, pattern: "docs/*.md", mode: blocking, require: "^# "}
+```
+
 ## `research_hints`
 
 List of strings: places to look when a design question needs research. Default: `[]`.

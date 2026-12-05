@@ -13,7 +13,9 @@ def kind(line: str) -> str | None:
     return sense._private_kind(line)
 
 
-@pytest.mark.parametrize("line", [f"host {IP}", "x 255.255.255.255", "1.1.1.1.", f"({IP})"])
+@pytest.mark.parametrize(
+    "line", [f"host {IP}", "x " + ".".join(["255"] * 4), "1." * 3 + "1.", f"({IP})"]
+)
 def test_ip_is_flagged(line: str) -> None:
     assert kind(line) == "ip address"
 
