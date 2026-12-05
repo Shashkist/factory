@@ -177,11 +177,11 @@ docs_check: report
 Optional. A list of project write-time sensors (D127) that `factory-tools sense` runs beside its built-in ones. Each entry is a mapping with exactly these keys, any other key is an error:
 
 - `id`: lower case letters, digits and hyphens; it must not be a built-in sensor id (`issue-body`, `pr-body`, `private-text`, `decision-revert`, `exam-and-code`).
-- `pattern`: a glob of the files it checks (`*.md` matches by file name, a pattern with `/` matches the path).
+- `pattern`: a glob of the files it checks (`*.md` matches by file name only; a pattern with `/` is matched against the whole path, as given or relative to the working directory, also after any leading folders, and there `*` matches `/` too).
 - `mode`: `advisory` (printed, exit 0) or `blocking` (exit 2).
 - `forbid`: a regular expression; one finding per line that matches it. Or `require`: a regular expression; one whole-file finding when no line matches it. Exactly one of the two.
 
-A problem is reported as `sensors[<i>]...` and makes `sense` exit 4. Default: `[]`.
+Ids must be unique. A problem is reported as `sensors[<i>]...` and makes `sense` exit 4. A catastrophic regular expression (one that backtracks without end) is not stopped by the hook watchdog's soft limit: keep `forbid` and `require` patterns simple. Default: `[]`.
 
 ```yaml
 sensors:
