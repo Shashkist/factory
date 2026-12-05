@@ -1791,6 +1791,7 @@ in force · factory · 2026-12-05 · revertible
 6. The manager skill puts `factory-tools lessons list --orient --role <role>` in the brief of every dispatched role; orient keeps `lessons list --orient`.
 7. Exam assumptions: `lessons add` takes `--factory-file` too (so the conflict check can be pointed at a test ledger), and the bundled file holds at least one factory lesson. The issue's "the retro decides the layer" is served by `retro report lessons`; the retro skill and agent text are left to a follow-up, because PR #392 changes those files.
 8. Beyond the exam: a local `layer: factory` entry is listed too, marked `[factory]`; `--about` must be a kebab-case slug; an entry whose layer is unknown stays visible in `--orient` (it is only hidden when it belongs to another role).
+9. The bundled ledger is the default factory ledger only when `--file` is not given. With an explicit `--file` and no `--factory-file` there is no factory ledger, because the older #167 exam pins the exact `--orient` output of an explicit `--file` (its cap and `... N more` cases fail with one more line), and those cases stay as strict as they are. The default ledger of a project (no `--file`), which is what the roles run, always includes the bundled lessons.
 
 **Why.** A lesson that applies to the method, to one project or to one role should reach the agents it applies to, and a new rule must not silently contradict a live one. The check is plain string comparison, so it is cheap, repeatable and testable.
 
