@@ -1,0 +1,18 @@
+# Learning_factory's ci.yml shape: the exam is a call of the factory's junit-gate as `manager-exam`.
+name: CI
+on:
+  push:
+  pull_request:
+jobs:
+  manager:
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest -q --ignore=tests/acceptance
+  manager-exam:
+    uses: Shashkist/factory/.github/workflows/junit-gate.yml@4f0a202ca66dd19a84acfc90d6a398add260cb7f
+    with:
+      timeout-minutes: 25
+      junit-file: labs/manager/acceptance.xml
+      test-command: |
+        set -euo pipefail
+        uv run pytest tests/acceptance -q --junitxml=labs/manager/acceptance.xml

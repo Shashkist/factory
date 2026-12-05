@@ -1,0 +1,11 @@
+name: CI
+on:
+  push:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        py: ["3.11", "3.12"]
+    steps:
+      - run: uv run pytest -q
