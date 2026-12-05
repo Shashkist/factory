@@ -140,6 +140,33 @@ function renderTabs(s) {
   });
 }
 
+// The retro Health row: numbers and arrows only (no link, title or reference), so a private repository can show it.
+var HEALTH_TILES = [
+  ["rounds", "Review rounds per PR", ""], ["red", "Red CI on main", "%"], ["timeouts", "Pass timeouts", ""],
+  ["flakes", "Flakes", ""], ["lead", "Lead time per issue", " h"], ["actions", "Open retro actions", ""],
+  ["lopen", "Lessons open", ""], ["lenf", "Lessons enforced", ""]
+];
+var ARROWS = { up: "↑", down: "↓", flat: "→" };
+
+function renderRetroHealth(h) {
+  var box = document.getElementById("retro-health");
+  var sec = document.getElementById("retro-health-card");
+  box.textContent = "";
+  sec.hidden = !h;
+  if (!h) return;
+  var tiles = h.tiles || {};
+  HEALTH_TILES.forEach(function (def) {
+    var t = tiles[def[0]] || {};
+    var has = t.value !== null && t.value !== undefined;
+    var d = el("div", "", "tile");
+    d.appendChild(el("div", def[1], "muted"));
+    d.appendChild(el("b", has ? Number(t.value) + def[2] : "–"));
+    d.appendChild(document.createTextNode(" "));
+    d.appendChild(el("span", ARROWS[t.trend] || "–", "trend"));
+    box.appendChild(d);
+  });
+}
+
 function render(s) {
   snap = s;
   lastGenerated = s.generated_at;
@@ -218,6 +245,8 @@ function render(s) {
       v === undefined || v === null ? "empty" : ""));
     health.appendChild(li);
   });
+
+  renderRetroHealth(cur.health);
 
   // throughput
   var t = cur.throughput;

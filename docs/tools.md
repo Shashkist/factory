@@ -325,6 +325,10 @@ Reads `repo: owner/name` and `ship: main-ci|deploy-smoke` from the issue body, c
 
 Visibility is also checked at build time: for each name the list calls public, the build runs `gh repo view <name> --json visibility` once. The check fails closed: a failed call, output that is not JSON, and a `visibility` that is null, empty or anything but `PUBLIC` (any case) all make the repository private. Only valid JSON without a `visibility` key leaves the list in charge. A name is private in every spelling (`A/B`, `a/b`) when any entry of it is private. One parser reads the list for the dashboard and for progress events (which read `docs/factory/repos.yaml` when `$LF_REPOS_FILE` is unset). A list of just `[]` counts as read: it marks nothing private, so crew titles stay; only a missing, oversized or non-list file counts as not read and blanks them.
 
+### Retro Health row on the dashboard
+
+For each repository the build reads the newest two `retros/<date>.facts.json` files committed beside the retro reports (`docs/factory/retros/` in the repository; with `--fixtures`, `<fixtures>/<owner>__<name>/retros/`) and shows a "Retro health" row of eight tiles: review rounds per PR, red CI on main, pass timeouts, flakes, lead time per issue, open retro actions, lessons open and lessons enforced. Each tile shows the newest value and an arrow (up, down or flat) against the previous retro, or an en dash with one retro or when a number is missing (a facts file without the `lessons` key, a run count of 0). A repository with no facts has no row. A private repository shows the same numbers, read only with `FACTORY_PRIVATE_READ_TOKEN`, and nothing else of its facts. The values are defined in D128.
+
 ### `factory-tools repos disconnect`
 
 Removes the entry (and its heading comment) in a pull request cut from the fetched default branch. The clone is left in place. The default repository is refused.

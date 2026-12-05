@@ -22,6 +22,7 @@ from typing import Any, cast
 
 import yaml
 
+from factory_tools.dashboard.health import health
 from factory_tools.progress import repo_rows
 
 CLAIM_MARKER = "<!-- pulsesign-issue-claim"
@@ -283,6 +284,40 @@ class Source:
             print(f"warning: {name} of {self.repo} not read: {err}", file=sys.stderr)
             return ""
 
+    def retro_facts(self) -> list[dict[str, Any]]:
+        """The two newest committed retro facts (`retros/<date>.facts.json`), oldest first.
+        A private repository is read only with the token; an unreadable file is skipped."""
+        if not self.readable:
+            return []
+        try:
+            if self.fixtures:
+                folder = self.fixtures / "retros"
+                found_files = folder.glob("*.facts.json") if folder.is_dir() else []
+                names = sorted(p.name for p in found_files)
+                texts = [read_text(folder / n) for n in names[-2:]]
+            else:
+                base = f"repos/{self.repo}/contents/docs/factory/retros"
+                listing = gh_json(["api", base], self.token or None)
+                names = sorted(
+                    str(e["name"]) for e in listing
+                    if str(e.get("name", "")).endswith(".facts.json")
+                )
+                texts = [gh_run(["api", f"{base}/{n}", "-H", "Accept: application/vnd.github.raw"],
+                                self.token or None) for n in names[-2:]]
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError) as err:
+            print(f"warning: retro facts of {self.repo} not read: {type(err).__name__}",
+                  file=sys.stderr)
+            return []
+        found = []
+        for text in texts:
+            try:
+                data = json.loads(text)
+            except ValueError:
+                continue
+            if isinstance(data, dict):
+                found.append(data)
+        return found
+
     def comments(self, number: int) -> list[dict[str, Any]]:
         if self.fixtures:
             data = self._fixture(f"comments-{number}.json")
@@ -388,6 +423,7 @@ def build(sources: list[Source], now: datetime) -> dict[str, Any]:
                 "issues": count_issues([]),
                 "claim": None,
                 "throughput": throughput([], now),
+                "health": health(src.retro_facts()),
             }
             continue
         counts = count_issues(issues)
@@ -396,6 +432,7 @@ def build(sources: list[Source], now: datetime) -> dict[str, Any]:
             "issues": counts,
             "claim": own and {k: v for k, v in own.items() if k != "repo"},
             "throughput": throughput(issues, now),
+            "health": health(src.retro_facts()),
         }
         add_counts(totals, counts)
         all_issues += issues
