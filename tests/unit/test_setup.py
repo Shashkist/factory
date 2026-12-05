@@ -62,14 +62,14 @@ def test_labels_reuse_the_repos_list_and_add_the_phase() -> None:
 def test_the_body_names_the_expected_exam_integrity_failure_only_with_a_starter() -> None:
     starter = "tests/acceptance/test_factory_ready.py"
     with_starter = setup.body(
-        [".github/workflows/factory.yml", starter],
+        [".github/workflows/ci.yml", starter],
         "a" * 40,
         "v0",
         [],
         starter,
     )
     with_profile = setup.body(
-        [".factory/factory.yaml", ".github/workflows/factory.yml", starter],
+        [".factory/factory.yaml", ".github/workflows/ci.yml", starter],
         "a" * 40,
         "v0",
         [],
@@ -105,7 +105,7 @@ def test_labels_are_listed_and_created_in_the_named_repository(
 
 def test_exam_integrity_job_carries_the_permissions_its_workflow_declares() -> None:
     wf = setup.workflows("main", ["tests/acceptance/**"], "x", "0" * 40, "v1")
-    text = wf[".github/workflows/factory.yml"]
+    text = wf[".github/workflows/ci.yml"]
     doc = yaml.safe_load(text)
     assert doc["permissions"] == {"contents": "read"}
     assert doc["jobs"]["exam-integrity"]["permissions"] == {
