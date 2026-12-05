@@ -870,7 +870,10 @@ def test_sense_on_a_normal_file_takes_under_a_second_without_network(
     got_issue = mod.sense_file(tmp_path / q)
     elapsed = time.perf_counter() - start
     assert [f.line for f in got if f.sensor == "private-text"] == [101]
-    assert got_issue == []
+    leak_line = ISSUE_OK.count("
+") + 101
+    assert [(f.sensor, f.line) for f in got_issue] == [("private-text", leak_line)]
+    assert not [f for f in got_issue if f.sensor == "issue-body"]
     assert elapsed < 1.0, f"two senses took {elapsed:.2f} s"
 
 
