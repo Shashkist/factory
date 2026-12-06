@@ -5,10 +5,11 @@ from typing import Any
 
 import pytest
 
-from factory_tools.pipeline.merge_gate import _replaced_verdicts, replaces_refs
+from factory_tools.pipeline.merge_gate import _replaced_verdicts, closed_issues, replaces_refs
 
 SHA = "a1b2c3d"
 URL = "https://github.com/o/r/pull/9"
+HERE = ("o/r", 5)
 
 
 @pytest.mark.parametrize(
@@ -62,7 +63,7 @@ def read(prs: dict[str, Any], body: str):
         return json.dumps(prs[args[2]])
 
     ignored: list[str] = []
-    got = _replaced_verdicts({"body": body, "url": URL}, gh, "me", {5}, ignored)
+    got = _replaced_verdicts({"body": body, "url": URL}, gh, "me", {HERE}, ignored)
     return got, ignored, calls
 
 
@@ -114,10 +115,43 @@ def test_an_answer_that_is_not_json_holds() -> None:
     def gh(args: list[str]) -> str:
         return "not json"
 
-    _, reasons = _replaced_verdicts({"body": "Replaces #4", "url": URL}, gh, "me", {5}, [])
+    _, reasons = _replaced_verdicts({"body": "Replaces #4", "url": URL}, gh, "me", {HERE}, [])
     assert len(reasons) == 1 and "#4" in reasons[0]
 
 
 def test_without_a_replaces_line_nothing_is_read() -> None:
     (verdicts, reasons), ignored, calls = read({}, "Closes #5")
     assert (verdicts, reasons, ignored, calls) == ([], [], [], [])
+
+
+def elsewhere(n: int = 5) -> dict[str, Any]:
+    return {"number": n, "repository": {"name": "other", "owner": {"login": "Acme"}}}
+
+
+def test_an_issue_of_another_repository_with_the_same_number_does_not_match() -> None:
+    over = {"closingIssuesReferences": [elsewhere()], "body": "Closes Acme/other#5"}
+    (verdicts, reasons), ignored, _ = read({"11": old("1", [verdict(1)], **over)}, "Replaces #11")
+    assert verdicts == [] and reasons == []
+    assert len(ignored) == 1 and "acme/other#5" in ignored[0]
+
+
+def test_closed_issues_reads_references_and_qualified_body_lines() -> None:
+    pr = {
+        "closingIssuesReferences": [elsewhere(), {"number": 6}, {"number": 7, "url": "https://github.com/X/y/issues/7"}],
+        "body": "Closes #8\nCloses O/R#9\nCloses Z/z#10\nCloses #11 now",
+    }
+    assert closed_issues(pr, "o/r") == {
+        ("acme/other", 5), ("o/r", 6), ("x/y", 7), ("o/r", 8), ("o/r", 9), ("z/z", 10),
+    }
+
+
+def test_the_same_pr_named_bare_and_qualified_is_read_once() -> None:
+    prs = {"11": old("1", [verdict(1), verdict(2)])}
+    (verdicts, _), _, calls = read(prs, "Replaces #11\nReplaces o/r#11")
+    assert [v[0] for v in verdicts] == [1, 2] and len(calls) == 1
+
+
+def test_a_malformed_closing_reference_holds_naming_the_pr() -> None:
+    prs = {"11": old("1", [verdict(1)], closingIssuesReferences=[{"url": "x"}])}
+    (verdicts, reasons), _, _ = read(prs, "Replaces #11")
+    assert verdicts == [] and len(reasons) == 1 and "#11 cannot be read" in reasons[0]

@@ -821,16 +821,48 @@ def _covering(pr: dict[str, Any], run: claims.Run, repo: str | None, decisions: 
     return covered
 
 
+_CLOSES_Q = re.compile(r"^\s*closes\s+(?:([\w.-]+/[\w.-]+))?#(\d+)\s*$", re.IGNORECASE)
+
+
+def _here(pr: dict[str, Any]) -> str:
+    """The `owner/name` (lower case) of a PR from its URL, "" when it has none."""
+    own = re.search(r"github\.com/([^/\s]+/[^/\s]+)$", (pr.get("url") or "").split("/pull/")[0])
+    return own.group(1).lower() if own else ""
+
+
+def closed_issues(pr: dict[str, Any], here: str) -> set[tuple[str, int]]:
+    """(owner/name lower case, number) of the issues a PR closes: references and body lines.
+
+    An entry with no repository counts as `here`, the repository of the PR.
+    """
+    found: set[tuple[str, int]] = set()
+    for r in pr.get("closingIssuesReferences") or []:
+        repo = r.get("repository") or {}
+        name = f"{(repo.get('owner') or {}).get('login') or ''}/{repo.get('name') or ''}"
+        if name == "/":
+            name = (r.get("url") or "").split("/issues/")[0].removeprefix("https://github.com/")
+        found.add((name.lower() if name else here, int(r["number"])))
+    for line in (pr.get("body") or "").split("\n"):
+        m = _CLOSES_Q.match(line.rstrip("\r"))
+        if m:
+            found.add(((m.group(1) or here).lower(), int(m.group(2))))
+    return found
+
+
 def _replaced_verdicts(
-    pr: dict[str, Any], gh: claims.Run, author: str, issues: set[int], ignored: list[str]
+    pr: dict[str, Any],
+    gh: claims.Run,
+    author: str,
+    issues: set[tuple[str, int]],
+    ignored: list[str],
 ) -> tuple[list[tuple[int, str, str, str]], list[str]]:
     """The author's verdicts on the PRs named by `Replaces #n`, and the HOLD reasons.
 
     Only a closed, unmerged PR of this repository that closes one of `issues` counts (D134);
     any other reference adds one line to `ignored`. The PRs come in `createdAt` order.
     """
-    own = re.search(r"github\.com/([^/\s]+/[^/\s]+)$", (pr.get("url") or "").split("/pull/")[0])
-    here = own.group(1).lower() if own else ""
+    here = _here(pr)
+    seen: set[int] = set()
     found: list[tuple[str, int, list[tuple[int, str, str, str]]]] = []
     reasons: list[str] = []
     for repo, n in replaces_refs(pr.get("body") or ""):
@@ -838,10 +870,14 @@ def _replaced_verdicts(
         if repo and repo.lower() != here:
             ignored.append(f"Replaces {shown} ignored: it is in another repository")
             continue
+        if n in seen:
+            continue
+        seen.add(n)
         try:
             old = json.loads(gh(["pr", "view", str(n), "--json", _OLD_FIELDS]))
             if not isinstance(old, dict):
                 raise ValueError("not a pull request")
+            closes = closed_issues(old, here)
         except _READ_ERRORS as e:
             reasons.append(f"replaced PR #{n} cannot be read: {_read_error(e)}")
             continue
@@ -850,13 +886,13 @@ def _replaced_verdicts(
         elif old.get("state") != "CLOSED":
             ignored.append(f"Replaces {shown} ignored: that PR is open, not closed")
         else:
-            closes = {int(r["number"]) for r in old.get("closingIssuesReferences") or []}
-            closes |= closes_numbers(old.get("body") or "")
             if closes & issues:
                 said = _verdicts(old.get("comments") or [], author)
                 found.append((old.get("createdAt") or "", n, said))
             else:
-                names = ", ".join(f"#{i}" for i in sorted(closes)) or "no issue"
+                names = ", ".join(
+                    f"#{i}" if r == here else f"{r}#{i}" for r, i in sorted(closes)
+                ) or "no issue"
                 ignored.append(
                     f"Replaces {shown} ignored: it closes {names}, not the issue this PR closes"
                 )
@@ -1152,8 +1188,7 @@ def decide(
         reasons.append("cross-repository pull request")
 
     own = _verdicts(pr.get("comments") or [], author)
-    issues = {int(r["number"]) for r in pr.get("closingIssuesReferences") or []}
-    issues |= closes_numbers(pr.get("body") or "")
+    issues = closed_issues(pr, _here(pr))
     earlier, unread = _replaced_verdicts(
         pr, gh, author, issues, ignored if ignored is not None else []
     )
@@ -1170,8 +1205,7 @@ def decide(
         ):
             reasons.append("the latest verdict is not an APPROVE at the head, past the limit")
         refs = {int(pr["number"])}
-        refs |= {int(r["number"]) for r in pr.get("closingIssuesReferences") or []}
-        refs |= closes_numbers(pr.get("body") or "")
+        refs |= {i for r, i in issues if r == _here(pr)}
         numbers = sorted({v[0] for v in extra})
         decided = _decided_rounds(_d_entries(decisions), refs, numbers)
         for k in numbers:
