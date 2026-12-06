@@ -33,7 +33,7 @@ WORKFLOWS = ("CI", "Deploy", "Smoke")
 GH_TIMEOUT = 60  # seconds, per gh call
 TOKEN_VAR = "FACTORY_PRIVATE_READ_TOKEN"  # read token for private repositories
 MAP_VAR = "FACTORY_APP_TOKENS"  # JSON map owner -> GitHub App installation token (D138)
-SECRET_VARS = (TOKEN_VAR, MAP_VAR, "FACTORY_APP_PRIVATE_KEY")  # never in a gh child's environment
+SECRET_VARS = visibility.SECRET_VARS  # never in a gh child's environment
 SLUG_RE = re.compile(r"[A-Za-z0-9-]+")
 
 
@@ -198,7 +198,7 @@ def app_tokens() -> dict[str, str]:
     raw = os.environ.get(MAP_VAR, "").strip()
     try:
         data = json.loads(raw) if raw else {}
-    except ValueError:
+    except (ValueError, RecursionError):  # a deeply nested map is as malformed as any other
         data = None
     if not isinstance(data, dict):
         print(f"warning: {MAP_VAR} is not a JSON object, installations ignored", file=sys.stderr)
@@ -206,10 +206,12 @@ def app_tokens() -> dict[str, str]:
     return {str(k).lower(): v.strip() for k, v in data.items() if isinstance(v, str) and v.strip()}
 
 
-def private_token(repo: str = "") -> str:
-    """The owner's installation token wins over the legacy read token."""
+def private_token(repo: str, tokens: dict[str, str] | None = None) -> str:
+    """The owner's installation token wins over the legacy read token. `tokens` is the map
+    already read by `app_tokens()` (the build reads it once); without it the map is read here."""
     owner = repo.split("/", 1)[0].lower()
-    return app_tokens().get(owner) or os.environ.get(TOKEN_VAR, "").strip()
+    known = app_tokens() if tokens is None else tokens
+    return known.get(owner) or os.environ.get(TOKEN_VAR, "").strip()
 
 
 def gh_run(args: list[str], token: str | None = None) -> str:
@@ -236,11 +238,12 @@ def gh_json(args: list[str], token: str | None = None) -> Any:
 class Source:
     """Where the raw GitHub data comes from: recorded fixtures or the gh CLI."""
 
-    def __init__(self, fixtures: Path | None, repo: str = "", private: bool = False) -> None:
+    def __init__(self, fixtures: Path | None, repo: str = "", private: bool = False,
+                 tokens: dict[str, str] | None = None) -> None:
         self.fixtures = fixtures / repo.replace("/", "__") if fixtures else None
         self.repo = repo
         self.private = private
-        self.token = private_token(repo) if private else ""
+        self.token = private_token(repo, tokens) if private else ""
         if private and not self.token:
             print(f"warning: private repository {repo} not read: no installation token for owner",
                   file=sys.stderr)
@@ -558,7 +561,8 @@ def main(argv: list[str] | None = None) -> int:
     entries = read_entries(Path(args.repos))
     if fixtures is None:
         entries = check_visibility(entries)
-    sources = [Source(fixtures, r, p) for r, p in entries]
+    tokens = app_tokens()  # once per build, so a malformed map warns once
+    sources = [Source(fixtures, r, p, tokens) for r, p in entries]
     snap = build(sources, now)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)

@@ -325,7 +325,7 @@ factory-tools repos connect 12 --repo Shashkist/factory --clone-root ..
 
 Reads `repo: owner/name` and `ship: main-ci|deploy-smoke` from the issue body, clones the repository next to the checkout (or reuses the clone), adds an entry to the list in a pull request cut from the fetched default branch (never forced), opens a starter-profile pull request on the new repository when its default branch has no `.factory/factory.yaml`, creates the factory labels and closes the issue. The entry records `visibility: public` or `private` (lower case, from `gh repo view`). A private repository is connected like a public one, and the public dashboard shows only its name and two counts (open, in progress); a private repository's CI minutes are limited by GitHub's plan. A missing or read-only repository, an existing branch of the same name, or a clone folder that belongs to another repository is refused with a comment and the issue stays open.
 
-For a private repository, authorize it once so the dashboard can read its two counts: on the dashboard click Authorize repository (shown when the App is configured), install the read-only App on the owner's account and choose the repository. Until then its tab says "n/a". The App can be removed at any time in the owner's GitHub settings, under Applications. No token is needed from you.
+For a private repository, authorize it once so the dashboard can read its two counts: on the dashboard click Authorize repository (shown when the App is configured), install the read-only App on the owner's account and choose the repository. Until then its tab says "n/a", and it stays "n/a" for an owner the factory has no minting step for yet (the factory's owner adds it, see the workflow example below). The App can be removed at any time in the owner's GitHub settings, under Applications. No token is needed from you.
 
 ### Private repositories on the dashboard
 
@@ -339,6 +339,8 @@ Only the minting step references `FACTORY_APP_PRIVATE_KEY`; it comes before the 
 steps:
   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
   - id: mint
+    if: ${{ vars.FACTORY_APP_ID != '' }}
+    continue-on-error: true
     uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
     with:
       app-id: ${{ vars.FACTORY_APP_ID }}
@@ -354,6 +356,8 @@ steps:
       FACTORY_APP_SLUG: ${{ vars.FACTORY_APP_SLUG }}
       FACTORY_APP_TOKENS: ${{ format('{{"acme":"{0}"}}', steps.mint.outputs.token) }}
 ```
+
+Absence is a supported state: the minting step is skipped when `FACTORY_APP_ID` is unset, and `continue-on-error` lets the job go on when minting fails (the App is not installed for that owner, or the key is missing). Either way `steps.mint.outputs.token` is empty, the map holds an empty token, and the build shows "private repository, n/a" with a warning for that owner's repositories. (At the pinned v3.4.0 the `app-id` input, which is what `FACTORY_APP_ID` holds, is marked deprecated in favour of `client-id`, which wants the App's client ID instead; switching means a variable holding the client ID.) The example has one minting step per owner. A guest who only installs the App on their own account does not add one: until the factory's owner adds a minting step for that owner (one more step with its `owner:`, merged into the map), that owner's repositories stay "n/a".
 
 Without the App variables nothing changes: the `FACTORY_PRIVATE_READ_TOKEN` path above, and "n/a" without it.
 

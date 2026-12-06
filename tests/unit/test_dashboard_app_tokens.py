@@ -60,3 +60,39 @@ def test_page_writes_the_link_only_for_a_safe_slug():
     assert "apps/my-app-1/installations/new" in out and "only for private repositories" in out
     for bad in ("", " ", "a.b", 'x"y', "a/b"):
         assert page(html, bad) == html
+
+
+def test_deeply_nested_map_warns_instead_of_crashing(monkeypatch, capsys):
+    monkeypatch.setenv(snapshot.MAP_VAR, "[" * 20000)  # under the 32767 limit of a Windows variable
+    assert app_tokens() == {}
+    assert "not a JSON object" in capsys.readouterr().err
+
+
+def test_malformed_map_warns_once_per_build(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv(snapshot.MAP_VAR, "{bad")
+    tokens = app_tokens()
+    for repo in ("a/one", "b/two", "c/three"):
+        Source(tmp_path, repo, True, tokens)
+    assert capsys.readouterr().err.count("is not a JSON object") == 1
+
+
+def test_visibility_gh_child_drops_every_secret(monkeypatch):
+    from factory_tools import visibility
+
+    seen = {}
+
+    class P:
+        returncode, stdout, stderr = 0, "{}", ""
+
+    def fake(cmd, **kw):
+        seen.update(kw["env"])
+        return P()
+
+    assert set(visibility.SECRET_VARS) == {
+        "FACTORY_APP_TOKENS", "FACTORY_PRIVATE_READ_TOKEN", "FACTORY_APP_PRIVATE_KEY"}
+    assert snapshot.SECRET_VARS == visibility.SECRET_VARS
+    for k in visibility.SECRET_VARS:
+        monkeypatch.setenv(k, "x")
+    monkeypatch.setattr(visibility.subprocess, "run", fake)
+    visibility.gh_json(["repo", "view", "o/n"])
+    assert seen and not set(visibility.SECRET_VARS) & set(seen)
