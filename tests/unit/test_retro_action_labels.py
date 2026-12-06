@@ -1,0 +1,86 @@
+"""Unit tests for the labels `retro actions` puts on an opened issue (#282)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from factory_tools import pick
+from factory_tools import retro_report as rr
+
+CAND = {"title": "t", "priority": "p1", "verify_by": "a <= 1"}
+
+
+def test_own_repo_gets_ready_and_type_defaults() -> None:
+    assert rr._issue_labels(CAND, True, {}) == [
+        "from:retro", "priority:p1", "status:ready", "type:feature",
+    ]  # fmt: skip
+
+
+def test_other_repo_keeps_only_retro_and_priority() -> None:
+    assert rr._issue_labels(CAND, False, {}) == ["from:retro", "priority:p1"]
+
+
+def test_type_is_looked_up_in_the_profile_map() -> None:
+    names = {"ready": "go", "bug": "kind/bug"}
+    got = rr._issue_labels({**CAND, "type": "bug"}, True, names)
+    assert got[2:] == ["go", "kind/bug"]
+    assert rr._issue_labels({**CAND, "type": "chore"}, True, names)[3] == "type:chore"
+
+
+def test_a_type_prefix_is_not_doubled() -> None:
+    assert rr._issue_labels({**CAND, "type": "type:bug"}, True, {})[3] == "type:bug"
+
+
+def test_names_come_from_the_lenient_reader(tmp_path: Path) -> None:
+    prof = tmp_path / "factory.yaml"
+    prof.write_text(
+        "labels: {ready: ready-to-build, feature: kind/feature}\nlimits: {ci_rounds: 0}\n",
+        encoding="utf-8",
+    )
+    names = pick.read_labels(prof)
+    assert rr._issue_labels(CAND, True, names)[2:] == ["ready-to-build", "kind/feature"]
+    assert pick.read_labels(tmp_path / "missing.yaml") == {}
+
+
+def test_type_must_be_a_string() -> None:
+    _, bad = rr.parse_candidates([{**CAND, "type": 3}])
+    assert bad == ["t: type is not a string"]
+    assert rr.parse_candidates([{**CAND, "type": None}])[1] == []
+
+
+def test_missing_label_is_dropped_with_one_warning(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def fake(*args: str, stdin: str | None = None) -> str:
+        calls.append(args)
+        if "x" in args:
+            raise RuntimeError("gh issue failed: could not add label: 'x' not found")
+        return "https://github.com/o/n/issues/1"
+
+    monkeypatch.setattr(rr, "_gh", fake)
+    out: Any = rr._create_issue("o/n", "t", ["a", "x"], "b")
+    assert out.endswith("/1") and len(calls) == 2
+    assert capsys.readouterr().err.count("warning") == 1
+
+
+def test_missing_retro_label_stays_a_failed_create(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake(*args: str, stdin: str | None = None) -> str:
+        raise RuntimeError("gh issue failed: could not add label: 'from:retro' not found")
+
+    monkeypatch.setattr(rr, "_gh", fake)
+    with pytest.raises(RuntimeError):
+        rr._create_issue("o/n", "t", ["from:retro", "status:ready"], "b")
+
+
+def test_other_errors_raise_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake(*args: str, stdin: str | None = None) -> str:
+        raise RuntimeError("gh issue failed: HTTP 502")
+
+    monkeypatch.setattr(rr, "_gh", fake)
+    with pytest.raises(RuntimeError):
+        rr._create_issue("o/n", "t", ["a"], "b")

@@ -16,7 +16,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from factory_tools import lessons, retro
+from factory_tools import lessons, pick, retro
 from factory_tools import profile as profile_mod
 
 TITLES = (
@@ -221,7 +221,7 @@ def _gh(*args: str, stdin: str | None = None) -> str:
 
 
 # Optional candidate fields that reach a gh call or the report: strings when present.
-_TEXT_FIELDS = ("body", "repo", "public_title", "public_body")
+_TEXT_FIELDS = ("body", "repo", "type", "public_title", "public_body")
 
 
 def parse_candidates(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
@@ -251,6 +251,35 @@ def parse_candidates(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
         else:
             good.append({**c, "title": title})
     return sorted(good, key=lambda c: RANK[c["priority"]]), bad
+
+
+_MISSING_LABEL = re.compile(r"could not add label: '(.*)' not found")
+
+
+def _issue_labels(c: dict[str, Any], own: bool, names: dict[str, str]) -> list[str]:
+    """The labels of an opened issue: ready and type only in the own repository. `names` is
+    the lenient `labels` map of the profile (as `pick` reads it)."""
+    labels = [LABEL, f"priority:{c['priority']}"]
+    if own:
+        kind = str(c.get("type") or "feature").removeprefix("type:") or "feature"
+        labels += [names.get("ready", pick.READY), names.get(kind, f"type:{kind}")]
+    return labels
+
+
+def _create_issue(repo: str, title: str, labels: list[str], body: str) -> str:
+    """`gh issue create`; a label the repo lacks is a warning, the issue is made without it."""
+    while True:
+        args = ["issue", "create", "-R", repo, "--title", title]
+        for lb in labels:
+            args += ["--label", lb]
+        try:
+            return _gh(*args, "--body-file", "-", stdin=body)
+        except RuntimeError as exc:
+            m = _MISSING_LABEL.search(str(exc))
+            if not m or m.group(1) not in labels or m.group(1) == LABEL:
+                raise
+            labels = [lb for lb in labels if lb != m.group(1)]
+            print(f"retro actions: warning: label {m.group(1)} not in {repo}", file=sys.stderr)
 
 
 def _target(c: dict[str, Any], client: str) -> str:
@@ -501,6 +530,8 @@ def _run_actions(args: Any) -> int:
         watched.append("- " + _watch_line(c, repo))
     code = 0
     labelled: set[str] = set()
+    pp = Path(getattr(args, "profile", profile_mod.DEFAULT_PATH))
+    names = pick.read_labels(pp)
     for repo, c, title, text_sent in todo[:room]:
         if args.dry_run:
             print(f"would open {repo} {title}")
@@ -518,10 +549,8 @@ def _run_actions(args: Any) -> int:
                 if "already exists" not in str(exc):
                     print(f"retro actions: warning: {exc}", file=sys.stderr)
         try:
-            url = _gh(
-                "issue", "create", "-R", repo, "--title", title, "--label", LABEL,
-                "--label", f"priority:{c['priority']}", "--body-file", "-", stdin=body,
-            )  # fmt: skip
+            labels = _issue_labels(c, repo.lower() == args.repo.lower(), names)
+            url = _create_issue(repo, title, labels, body)
         except RuntimeError as exc:
             print(f"retro actions: {exc}", file=sys.stderr)
             code = 1
