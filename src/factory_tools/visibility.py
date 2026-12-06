@@ -14,11 +14,13 @@ from collections.abc import Callable
 from typing import Any
 
 GH_TIMEOUT = 10  # seconds: shorter than the publish watchdog (45), so a hung gh fails closed
-TOKEN_VAR = "FACTORY_PRIVATE_READ_TOKEN"  # the dashboard's read token is never used here
+# Never in the environment of any gh child, here or in the dashboard snapshot: the map of
+# installation tokens, the legacy read token and the App's private key.
+SECRET_VARS = ("FACTORY_APP_TOKENS", "FACTORY_PRIVATE_READ_TOKEN", "FACTORY_APP_PRIVATE_KEY")
 
 
 def gh_json(args: list[str]) -> Any:
-    env = {k: v for k, v in os.environ.items() if k != TOKEN_VAR}
+    env = {k: v for k, v in os.environ.items() if k not in SECRET_VARS}
     try:
         proc = subprocess.run(
             ["gh", *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
