@@ -2021,3 +2021,20 @@ Decides: #280 round 4
 **Why.** It needs no force-push and no owner step, and reuses the round 3 review of identical patches; #282 (same file, `retro_report.py`) is unblocked after the merge.
 **Alternatives.** O40 (a), the owner force-pushes the approved head back (an owner step, still open after a day); a full fresh review on a new PR (costs a fourth review of the same code).
 **Revert.** Close the replacement PR and reopen #413; O40 (a) stays possible.
+
+## D136 · The v1 Hub runs on Supabase with no server of its own; guests' laptops do all GitHub work; private repositories are read through a read-only App (owner, 2026-12-06)
+
+in force · factory · 2026-12-06 · revertible
+
+Decides: #434, #435, #436, #437, #438, #439
+
+**Context.** Spec §5.3 and §13 planned the v1 Hub as FastAPI, Postgres and React on the existing server, with a GitHub App that merges. The owner asked whether a server is needed at all, given that each guest's own agent does all GitHub work on the guest's laptop (as in the #140 trial). Today the dashboard reads public repositories with the 15-minute job's own token, a private one only with `FACTORY_PRIVATE_READ_TOKEN` (O2, one owner, expiring), and the live lane is pushed to the production server with a one-file key that cannot be handed to guests.
+**Decision.**
+1. **No Hub server.** The Hub is Supabase (Auth with GitHub and Google, Postgres with row-level security on every table, Edge Functions, scheduled jobs in Postgres) plus the static page. Nothing new runs on the production server. Epic #435.
+2. **Guests' laptops do all GitHub work** with their own logins. Their runners register with a one-time code from the page and report progress and counts with a runner token scoped to their projects (#439). By default the Factory holds no GitHub credential for a guest's repository.
+3. **Private repositories are read through a read-only GitHub App** (Metadata, Issues, Pull requests, Checks; webhook off; installable on any account; it reads nothing until a repository owner installs it). The existing 15-minute snapshot job mints short-lived installation tokens from the App key, held as an Actions secret; the page gets an "Authorize repository" button that opens GitHub's install page (#434, Learning Factory #829). Private repositories still publish counts only (#147). O2 is superseded once #434 ships.
+4. **Not now:** an App with write rights and merges by the App (waits until a repository has more than one member), webhooks.
+**Why.** It keeps the spec's rule that the Factory is not an agent, keeps the owner's other services on the production server untouched, and minimises what the Factory holds (no code, no issue bodies of private repositories, GitHub user ids instead of emails). The read-only App covers guests of any owner, where a fine-grained token covers one.
+**Security.** The App private key is the most valuable new secret: only the owner installs it (O4), only the token-minting step references it, and the build step sees only installation tokens that expire within an hour. The Supabase service key never leaves Supabase; the page uses the public key and row-level security (exam in #437).
+**Alternatives.** The spec's own server (rejected: a server to run next to the owner's services, for logic that fits Edge Functions); the App installed through an Edge Function with webhooks (deferred: more parts for live updates nobody needs yet); a fine-grained token per guest (rejected: each guest would hand the owner a credential).
+**Revert.** Close #435 and its slices and restore spec §5.3 and §13; remove the App variables and secret, which returns the snapshot job to the O2 path.
