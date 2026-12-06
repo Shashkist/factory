@@ -1,0 +1,208 @@
+"""Unit tests of the `Replaces #n` reading of the merge gate (#393, D134); `gh` is faked."""
+
+import json
+from typing import Any
+
+import pytest
+
+from factory_tools.pipeline.merge_gate import _replaced_verdicts, closed_issues, replaces_refs
+
+SHA = "a1b2c3d"
+URL = "https://github.com/o/r/pull/9"
+HERE = ("o/r", 5)
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        ("Replaces #11", [("", 11)]),
+        ("  REPLACES   #11  \nreplaces #12", [("", 11), ("", 12)]),
+        ("Replaces #11\nReplaces #11", [("", 11)]),
+        ("Replaces o/r#11", [("o/r", 11)]),
+        ("Replaces #11 and more", []),
+        ("Replaces #11, #12", []),
+        ("    Replaces #11", []),
+        ("> Replaces #11", []),
+        ("- Replaces #11", []),
+        ("```\nReplaces #11\n```", []),
+        ("<!-- Replaces #11 -->", []),
+        ("Replaces #11a", []),
+    ],
+)
+def test_replaces_refs(body: str, expected: list[tuple[str, int]]) -> None:
+    assert replaces_refs(body) == expected
+
+
+def verdict(k: int, kind: str = "CHANGES", who: str = "me") -> dict[str, Any]:
+    return {
+        "author": {"login": who},
+        "body": f"Review round {k}: {kind} at {SHA}",
+        "createdAt": f"2026-01-01T0{k}:00:00Z",
+    }
+
+
+def old(created: str, comments: list[dict[str, Any]], **over: Any) -> dict[str, Any]:
+    pr = {
+        "state": "CLOSED",
+        "mergedAt": None,
+        "createdAt": created,
+        "body": "Closes #5",
+        "closingIssuesReferences": [{"number": 5}],
+        "comments": comments,
+    }
+    return {**pr, **over}
+
+
+def read(prs: dict[str, Any], body: str):
+    calls: list[list[str]] = []
+
+    def gh(args: list[str]) -> str:
+        calls.append(args)
+        if args[2] not in prs:
+            raise RuntimeError("no pull request " + args[2])
+        return json.dumps(prs[args[2]])
+
+    ignored: list[str] = []
+    got = _replaced_verdicts({"body": body, "url": URL}, gh, "me", {HERE}, ignored)
+    return got, ignored, calls
+
+
+def test_counts_closed_unmerged_same_issue_in_created_order_by_the_author_only() -> None:
+    prs = {
+        "11": old("2026-01-02", [verdict(2), verdict(3, who="other")]),
+        "12": old("2026-01-01", [verdict(1)]),
+    }
+    (verdicts, reasons), ignored, _ = read(prs, "Replaces #11\nReplaces #12")
+    assert [v[0] for v in verdicts] == [1, 2]
+    assert reasons == [] and ignored == []
+
+
+def test_the_pr_closing_through_its_body_line_counts() -> None:
+    prs = {"11": old("1", [verdict(1)], closingIssuesReferences=[])}
+    (verdicts, _), ignored, _ = read(prs, "Replaces #11")
+    assert len(verdicts) == 1 and ignored == []
+
+
+@pytest.mark.parametrize(
+    "over, word",
+    [
+        ({"state": "OPEN"}, "open"),
+        ({"state": "MERGED", "mergedAt": "2026-01-01"}, "merged"),
+        ({"closingIssuesReferences": [{"number": 7}], "body": ""}, "#7"),
+        ({"closingIssuesReferences": [], "body": ""}, "no issue"),
+    ],
+)
+def test_ignored_references_say_why_in_one_line(over: dict[str, Any], word: str) -> None:
+    (verdicts, reasons), ignored, _ = read({"11": old("1", [verdict(1)], **over)}, "Replaces #11")
+    assert verdicts == [] and reasons == []
+    assert len(ignored) == 1 and "#11" in ignored[0] and word in ignored[0]
+
+
+def test_another_repository_is_ignored_unread_and_the_own_one_is_read() -> None:
+    prs = {"11": old("1", [verdict(1)])}
+    (verdicts, _), ignored, calls = read(prs, "Replaces x/y#11\nReplaces O/R#11")
+    assert len(verdicts) == 1
+    assert len(ignored) == 1 and "x/y#11" in ignored[0] and "repository" in ignored[0]
+    assert len(calls) == 1
+
+
+def test_an_unreadable_pr_holds_naming_it() -> None:
+    (verdicts, reasons), _, _ = read({}, "Replaces #99")
+    assert verdicts == [] and len(reasons) == 1 and "#99" in reasons[0]
+
+
+def test_an_answer_that_is_not_json_holds() -> None:
+    def gh(args: list[str]) -> str:
+        return "not json"
+
+    _, reasons = _replaced_verdicts({"body": "Replaces #4", "url": URL}, gh, "me", {HERE}, [])
+    assert len(reasons) == 1 and "#4" in reasons[0]
+
+
+def test_without_a_replaces_line_nothing_is_read() -> None:
+    (verdicts, reasons), ignored, calls = read({}, "Closes #5")
+    assert (verdicts, reasons, ignored, calls) == ([], [], [], [])
+
+
+def elsewhere(n: int = 5) -> dict[str, Any]:
+    return {"number": n, "repository": {"name": "other", "owner": {"login": "Acme"}}}
+
+
+def test_an_issue_of_another_repository_with_the_same_number_does_not_match() -> None:
+    over = {"closingIssuesReferences": [elsewhere()], "body": "Closes Acme/other#5"}
+    (verdicts, reasons), ignored, _ = read({"11": old("1", [verdict(1)], **over)}, "Replaces #11")
+    assert verdicts == [] and reasons == []
+    assert len(ignored) == 1 and "acme/other#5" in ignored[0]
+
+
+def test_closed_issues_reads_references_and_qualified_body_lines() -> None:
+    pr = {
+        "closingIssuesReferences": [elsewhere(), {"number": 6}, {"number": 7, "url": "https://github.com/X/y/issues/7"}],
+        "body": "Closes #8\nCloses O/R#9\nCloses Z/z#10\nCloses #11 now",
+    }
+    assert closed_issues(pr, "o/r") == {
+        ("acme/other", 5), ("o/r", 6), ("x/y", 7), ("o/r", 8), ("o/r", 9), ("z/z", 10),
+    }
+
+
+def test_the_same_pr_named_bare_and_qualified_is_read_once() -> None:
+    prs = {"11": old("1", [verdict(1), verdict(2)])}
+    (verdicts, _), _, calls = read(prs, "Replaces #11\nReplaces o/r#11")
+    assert [v[0] for v in verdicts] == [1, 2] and len(calls) == 1
+
+
+def test_a_malformed_closing_reference_holds_naming_the_pr() -> None:
+    prs = {"11": old("1", [verdict(1)], closingIssuesReferences=[{"url": "x"}])}
+    (verdicts, reasons), _, _ = read(prs, "Replaces #11")
+    assert verdicts == [] and len(reasons) == 1 and "#11 cannot be read" in reasons[0]
+
+
+# ---- D134 amendment 1: an unreadable replaced PR holds only past the review-round limit ----
+
+HEAD = "9" * 40
+OLD = "8" * 40
+
+
+def _decide_unreadable(monkeypatch, tmp_path, rounds):
+    """decide() with `Replaces #7` that gh cannot read; every other rule passes."""
+    from factory_tools.pipeline import merge_gate
+
+    log = tmp_path / "DECISIONS.md"
+    log.write_text("## D1\nDecides: #9 round 3\n", encoding="utf-8")
+    for name in (
+        "_check_reasons", "_binding_reasons", "_commit_reasons", "_claim_reasons", "_count_reasons"
+    ):
+        monkeypatch.setattr(merge_gate, name, lambda *a, **k: [])
+    comments = [
+        {"author": {"login": "me"}, "createdAt": f"2026-01-01T00:00:{i:02d}Z",
+         "body": f"Review round {k}: {kind} at {sha}"}
+        for i, (k, kind, sha) in enumerate(rounds)
+    ]
+    pr = {"number": 9, "author": {"login": "me"}, "body": "Replaces #7", "headRefOid": HEAD,
+          "comments": comments, "closingIssuesReferences": [], "url": URL}
+
+    def run(args: list[str]) -> str:
+        if args[:1] == ["api"] and "/contents/" in args[1]:
+            raise RuntimeError("gh: Not Found (HTTP 404)")
+        if "7" in args:
+            raise RuntimeError("no pull request 7")
+        return json.dumps(pr)
+
+    ignored: list[str] = []
+    got = merge_gate.decide("9", "s", run=run, decisions=str(log), ignored=ignored)
+    return got, ignored
+
+
+def test_an_unreadable_replaced_pr_adds_nothing_within_the_limit(monkeypatch, tmp_path) -> None:
+    got, ignored = _decide_unreadable(
+        monkeypatch, tmp_path, [(1, "CHANGES", OLD), (2, "APPROVE", HEAD)]
+    )
+    assert not any("cannot be read" in r for r in got)
+    assert ignored == []
+
+
+def test_an_unreadable_replaced_pr_holds_past_the_limit(monkeypatch, tmp_path) -> None:
+    got, _ = _decide_unreadable(
+        monkeypatch, tmp_path, [(1, "CHANGES", OLD), (2, "CHANGES", OLD), (3, "APPROVE", HEAD)]
+    )
+    assert any("replaced PR #7 cannot be read" in r for r in got)
