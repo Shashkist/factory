@@ -1989,3 +1989,13 @@ Because PR #426 already has code commits (474727b, f74d54c), the correction goes
 **Why.** The round-limit rule is the only place the replaced verdicts are used; holding on a read failure where the verdicts cannot change the outcome breaks a pinned older behaviour for no safety gain.
 **Alternatives.** Loosen the two #214 cases (rejected: the spec does not require it); treat "not found" as an ignored reference with a note line (rejected: #214 pins exactly `MERGE`, no extra line); read replaced PRs only past the limit (rejected: the #393 criterion 2 case pins the ignored line within the limit too).
 **Revert.** Restore item 5 as written and loosen the two #214 cases by name in a new amendment.
+
+### D132 amendment 2 · #301: merge #428 with the exam gap of round 3, fix it in #430
+
+Decides: #301 round 4
+
+**Context.** Review round 3 on #428 (CHANGES at f610d46) found the code correct and every point of amendment 1 met except one: four acceptance modules that render live steps (`ported/test_issue_551_redaction_gaps`, `test_issue_117_progress_hook_import_path`, `test_issue_140_live`, `test_issue_376_progress_repos_file`) are not in `PUBLIC_VISIBILITY_EXAMS` and call the real `gh repo view <name> --json visibility` (about 60 calls; all 105 cases pass because none asserts on the answer). CI on f610d46 is green (run 47603619273, 6572 tests, 0 failures). Fixing it on the PR needs an exam commit after the code commit, so a `-3` branch, a third replacement PR, another full CI and another round.
+**Decision.** #428 merges with that gap. #430 adds the four modules to the fake (exam-only, callers found by search) and takes the round 3 non-blocking notes a (one overall visibility deadline) and c (lazy import of `visibility` in the hook). A fresh reviewer gives round 4 at the same head: it checks that this amendment and #430 describe the gap exactly and that nothing else blocks.
+**Why.** The gap is in exam hygiene, not in the product: no assertion is weakened, the feature fails closed everywhere it publishes, and the extra calls only cost time on the CI runner. A third rebuild costs a full pass for no change in shipped behaviour.
+**Alternatives.** A `-3` branch with the exam correction before the code (rejected: same code, one more pass); an exam-only commit on top of the code (rejected: exam integrity refuses exam after code).
+**Revert.** Revert the #301 squash commit; or land #430 first and rebuild.
