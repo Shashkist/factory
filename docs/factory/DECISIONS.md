@@ -1929,6 +1929,8 @@ Decides: #294 round 3
 
 Decides: #294 round 4
 
+**Amendment 3 (2026-12-06, the gate on PR #421).** Round 4 APPROVE at 6ff9376 is posted, CI is green, and rounds 3 and 4 are decided; the gate still holds with `review round 3 was not asked for by a CHANGES verdict on this PR`, because the only earlier verdict, round 1 CHANGES at c22e538, sits on the replaced PR #418 (the gap #393 closes), and the round 2 reviewer dispatched on #420 never returned a verdict (none was posted). Copying #418's verdict onto #421 would not help (the gate reads verdicts in comment order, so a copy posted now comes after round 4), and re-posting or deleting verdicts to reorder them would rewrite the review record, so neither is done. **Decision:** #421 stays open, approved, and merges through the gate once #393 (past-limit rounds count the verdicts of the PRs a replacement PR names, `Replaces #n`) is on main: #393 is claimed next when a lane is free, built from main; afterwards #421 is rebased onto it and a fresh reviewer re-approves the rebase with the D95 marker (`Review round 4: APPROVE at <new sha> (rebase of 6ff9376)`), and the gate runs with main's gate code. No round 2 verdict is invented: round 3 was asked for by round 1 CHANGES together with amendment 1 (the corrected exam case); amendment 1 numbered it 3 because a round 2 had been dispatched on #420 and never returned. **Revert:** merge #421 by the gate's rules as they are now (a fresh replacement PR whose own verdicts carry the rounds).
+
 ## D132 · #301: live steps fail closed on the visibility answer; older progress exams get a fake `gh` that answers PUBLIC
 in force · factory · 2026-12-06 · revertible
 
