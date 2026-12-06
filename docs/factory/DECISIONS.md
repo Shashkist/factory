@@ -2067,3 +2067,13 @@ in force · factory · 2026-12-06 · revertible
 **Why.** Minting in the workflow keeps the key out of the Python process and the build step entirely, which is the security rule of D136; a JSON map is one variable for any number of owners; writing the slug at build time keeps the page's CSP at `default-src 'self'` with no extra fetch.
 **Alternatives.** Minting inside `factory_tools` (the key would enter the build process); one variable per owner (unbounded env names); the slug in `snapshot.json` (the page would build the link in script).
 **Revert.** Revert #434's squash commit; the build returns to the O2 path.
+
+## D139 · #282: retro actions label only issues of the run's own repository ready and typed; an issue sent to another repository keeps `from:retro` and its priority only
+
+in force · factory · 2026-12-06 · revertible
+
+**Context.** #282 asks that every issue `retro actions` opens carries the profile's ready label and a type label. Its first exam (8754807) applies that to an issue sent to another repository too (`repo: Shashkist/factory`, `test_c1_an_issue_of_another_repository_carries_the_labels_too`). The older exam `test_issue_178_retro_feedback_round2.py::test_fields_that_are_not_copied_carry_no_client_name_into_the_factory` (6 cases) asserts an issue opened in the factory from a client's retro has exactly `from:retro` and `priority:p1`. The two contradict.
+**Decision.** Keep the older exam as strict as it is. The ready label and the type label (from the run's profile, D-entry names in the #282 exam docstring) go on issues opened in the run's own repository (`--repo`) only. An issue opened in another repository (a candidate `repo` that differs from `--repo`, case-insensitively) keeps exactly `from:retro` and `priority:<p>`: the receiving repository's owner triages it. The exam-writer corrects only the new exam in an exam-only commit before any code: the other-repository case asserts exactly those two labels; every other case stays.
+**Why.** The run's profile describes the run's own repository's label names, not another repository's, and an issue filed into someone else's queue should not enter their pick order unasked. No older exam is loosened.
+**Alternatives.** Loosen the #178 assertion to a subset (rejected: weakens an older exam; the spec does not require it); label cross-repository issues with the other repository's profile (needs a second profile read; not asked).
+**Revert.** Revert the exam correction and the #282 squash commit, and loosen #178 in a named exam commit.
