@@ -32,6 +32,9 @@ DAYS = 14
 WORKFLOWS = ("CI", "Deploy", "Smoke")
 GH_TIMEOUT = 60  # seconds, per gh call
 TOKEN_VAR = "FACTORY_PRIVATE_READ_TOKEN"  # read token for private repositories
+MAP_VAR = "FACTORY_APP_TOKENS"  # JSON map owner -> GitHub App installation token (D138)
+SECRET_VARS = (TOKEN_VAR, MAP_VAR, "FACTORY_APP_PRIVATE_KEY")  # never in a gh child's environment
+SLUG_RE = re.compile(r"[A-Za-z0-9-]+")
 
 
 def parse_time(value: str) -> datetime:
@@ -190,13 +193,28 @@ def read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8") if path.is_file() else ""
 
 
-def private_token() -> str:
-    return os.environ.get(TOKEN_VAR, "").strip()
+def app_tokens() -> dict[str, str]:
+    """Installation tokens by lower-case owner; a missing, blank or malformed map gives none."""
+    raw = os.environ.get(MAP_VAR, "").strip()
+    try:
+        data = json.loads(raw) if raw else {}
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        print(f"warning: {MAP_VAR} is not a JSON object, installations ignored", file=sys.stderr)
+        return {}
+    return {str(k).lower(): v.strip() for k, v in data.items() if isinstance(v, str) and v.strip()}
+
+
+def private_token(repo: str = "") -> str:
+    """The owner's installation token wins over the legacy read token."""
+    owner = repo.split("/", 1)[0].lower()
+    return app_tokens().get(owner) or os.environ.get(TOKEN_VAR, "").strip()
 
 
 def gh_run(args: list[str], token: str | None = None) -> str:
     """Run gh; a `token` becomes GH_TOKEN for this call only (never an argument)."""
-    env = {k: v for k, v in os.environ.items() if k != TOKEN_VAR}
+    env = {k: v for k, v in os.environ.items() if k not in SECRET_VARS}
     if token:
         env["GH_TOKEN"] = token
     try:
@@ -222,7 +240,10 @@ class Source:
         self.fixtures = fixtures / repo.replace("/", "__") if fixtures else None
         self.repo = repo
         self.private = private
-        self.token = private_token() if private else ""
+        self.token = private_token(repo) if private else ""
+        if private and not self.token:
+            print(f"warning: private repository {repo} not read: no installation token for owner",
+                  file=sys.stderr)
         self.readable = not private or bool(self.token)   # a private repository needs the token
 
     def counts(self) -> dict[str, int] | None:
@@ -499,6 +520,30 @@ def build(sources: list[Source], now: datetime) -> dict[str, Any]:
     }
 
 
+AUTHORIZE = (  # (anchor in the static page, markup written after it)
+    (
+        '>Connect repository</button>',
+        '\n    <a class="btn" href="https://github.com/apps/{slug}/installations/new" '
+        'target="_blank" rel="noopener noreferrer">Authorize repository</a>',
+    ),
+    (
+        'Runner: waiting for the first live update...</p>',
+        '\n    <p class="muted">The App is read-only and needed only for private repositories; '
+        "you can remove it in your GitHub settings.</p>",
+    ),
+)
+
+
+def page(html: str, slug: str) -> str:
+    """index.html with the Authorize repository link, only for a safe App slug (else unchanged)."""
+    slug = slug.strip()
+    if SLUG_RE.fullmatch(slug) is None:
+        return html
+    for anchor, markup in AUTHORIZE:
+        html = html.replace(anchor, anchor + markup.format(slug=slug), 1)
+    return html
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="factory_tools.dashboard", description=__doc__)
     sub = ap.add_subparsers(dest="command", required=True)
@@ -521,6 +566,9 @@ def main(argv: list[str] | None = None) -> int:
         json.dumps(snap, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     static = Path(__file__).resolve().parent / "static"
-    for name in ("index.html", "app.js", "styles.css", "theme.js"):
+    for name in ("app.js", "styles.css", "theme.js"):
         shutil.copyfile(static / name, out / name)
+    slug = os.environ.get("FACTORY_APP_SLUG", "")
+    html = (static / "index.html").read_bytes().decode("utf-8")   # bytes: no newline translation
+    (out / "index.html").write_bytes(page(html, slug).encode("utf-8"))
     return 0

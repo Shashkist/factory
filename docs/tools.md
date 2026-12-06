@@ -325,9 +325,37 @@ factory-tools repos connect 12 --repo Shashkist/factory --clone-root ..
 
 Reads `repo: owner/name` and `ship: main-ci|deploy-smoke` from the issue body, clones the repository next to the checkout (or reuses the clone), adds an entry to the list in a pull request cut from the fetched default branch (never forced), opens a starter-profile pull request on the new repository when its default branch has no `.factory/factory.yaml`, creates the factory labels and closes the issue. The entry records `visibility: public` or `private` (lower case, from `gh repo view`). A private repository is connected like a public one, and the public dashboard shows only its name and two counts (open, in progress); a private repository's CI minutes are limited by GitHub's plan. A missing or read-only repository, an existing branch of the same name, or a clone folder that belongs to another repository is refused with a comment and the issue stays open.
 
+For a private repository, authorize it once so the dashboard can read its two counts: on the dashboard click Authorize repository (shown when the App is configured), install the read-only App on the owner's account and choose the repository. Until then its tab says "n/a". The App can be removed at any time in the owner's GitHub settings, under Applications. No token is needed from you.
+
 ### Private repositories on the dashboard
 
 `python -m factory_tools.dashboard build` reads `visibility` per entry of the list (no key means public). For a private repository it publishes only the name and two counts, shown in its tab as "private repository, N open / N in progress". Reading them needs the environment variable `FACTORY_PRIVATE_READ_TOKEN`, a read-only token the owner installs as a secret and the job passes by reference (`${{ secrets.FACTORY_PRIVATE_READ_TOKEN }}`); it is set as `GH_TOKEN` only for `gh` calls that name that repository, and is never an argument, a log line or a published file. Without it (unset, empty or blank) the tab says "private repository, n/a", no call names the repository, and the build still succeeds.
+
+Since #434 (D136, D138) the preferred way is a read-only GitHub App (Metadata, Issues, Pull requests, Checks; webhook off) that each owner installs on chosen repositories. The Actions variables are `FACTORY_APP_ID` and `FACTORY_APP_SLUG`; the private key is the Actions secret `FACTORY_APP_PRIVATE_KEY`. The build reads two environment variables: `FACTORY_APP_SLUG`, written into the built `index.html` as the "Authorize repository" link (`https://github.com/apps/<slug>/installations/new`, new tab; only a slug of ASCII letters, digits and hyphens, otherwise no button), and `FACTORY_APP_TOKENS`, one JSON object that maps an owner login (matched in any case) to that owner's installation token. An owner's installation token wins over `FACTORY_PRIVATE_READ_TOKEN` for that owner's repositories. A private repository with no token for its owner (missing, empty or a malformed map) shows "private repository, n/a", no `gh` call names it, and the build prints one warning on stderr that names the repository and says no installation was found, never a token or any part of the map. No `gh` child process sees `FACTORY_APP_TOKENS`, `FACTORY_PRIVATE_READ_TOKEN` or `FACTORY_APP_PRIVATE_KEY`; one call gets one token, as `GH_TOKEN`.
+
+Only the minting step references `FACTORY_APP_PRIVATE_KEY`; it comes before the build step, and the build step receives the short-lived installation tokens alone (one minting step per owner, merged into the map). Every action is pinned by a full SHA.
+
+```yaml
+steps:
+  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+  - id: mint
+    uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+    with:
+      app-id: ${{ vars.FACTORY_APP_ID }}
+      private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+      owner: acme
+      permission-metadata: read
+      permission-issues: read
+      permission-pull-requests: read
+      permission-checks: read
+  - run: python -m factory_tools.dashboard build --repos docs/factory/repos.yaml --out site
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FACTORY_APP_SLUG: ${{ vars.FACTORY_APP_SLUG }}
+      FACTORY_APP_TOKENS: ${{ format('{{"acme":"{0}"}}', steps.mint.outputs.token) }}
+```
+
+Without the App variables nothing changes: the `FACTORY_PRIVATE_READ_TOKEN` path above, and "n/a" without it.
 
 Visibility is also checked at build time: for each name the list calls public, the build runs `gh repo view <name> --json visibility` once. The check fails closed: a failed call, output that is not JSON, and a `visibility` that is null, empty or anything but `PUBLIC` (any case) all make the repository private. Only a JSON object without a `visibility` key, or exactly `[]`, leaves the list in charge. The live steps and crew labels (`progress render`, `live.json`) follow the same answer, asked once per name per render. A name is private in every spelling (`A/B`, `a/b`) when any entry of it is private. One parser reads the list for the dashboard and for progress events (which read `docs/factory/repos.yaml` when `$LF_REPOS_FILE` is unset). A list of just `[]` counts as read: it marks nothing private, so crew titles stay; only a missing, oversized or non-list file counts as not read and blanks them.
 
