@@ -9,8 +9,11 @@ Interfaces fixed here (D86 amendment 7 should record them):
 - The profile is the one `retro actions` finds at `.factory/factory.yaml` of the working
   directory (the default path of the other commands; a `--profile` option may exist, the exam does
   not use it). No file means the default names.
-- Every issue opened gets exactly these labels: `from:retro`, `priority:<p>`, the ready label
-  (`labels.ready`, default `status:ready`) and one type label.
+- Every issue opened in the run's own repository (`--repo`, any letter case) gets exactly these
+  labels: `from:retro`, `priority:<p>`, the ready label (`labels.ready`, default `status:ready`)
+  and one type label. An issue opened in another repository (a candidate `repo` that differs from
+  `--repo`, case-insensitively) keeps exactly `from:retro` and `priority:<p>`: no ready label, no
+  type label, no warning about a label (D139).
 - The type label is the candidate's `type` key when it has one, else `feature`. A type name is
   looked up in the profile `labels` map (`type: bug` with `labels.bug: kind/bug` gives `kind/bug`);
   a name the map does not hold becomes `type:<name>` (`type: bug` gives `type:bug`). The default
@@ -232,11 +235,21 @@ def test_c1_a_profile_without_a_labels_block_keeps_the_default_names(w: World) -
     assert made(w) == {"Fix a": labels_of("p1", "status:ready", "type:feature")}
 
 
-def test_c1_an_issue_of_another_repository_carries_the_labels_too(w: World) -> None:
+def test_c1_an_issue_sent_to_another_repository_keeps_from_retro_and_priority_only(
+    w: World,
+) -> None:
     c = [one("Fix a"), one("Fix b", "p2", repo=FACTORY, type="bug")]
-    run_ok(w, c, "--visibility", "public")
+    r, _ = run_ok(w, c, "--visibility", "public")
     assert made(w, REPO) == {"Fix a": labels_of("p1", "status:ready", "type:feature")}
-    assert made(w, FACTORY) == {"Fix b": labels_of("p2", "status:ready", "type:bug")}
+    assert made(w, FACTORY) == {"Fix b": sorted(["from:retro", "priority:p2"])}
+    assert r.stderr == ""
+
+
+def test_c1_a_candidate_repo_that_is_the_run_repository_in_other_case_is_labelled(
+    w: World,
+) -> None:
+    run_ok(w, [one("Fix a", repo=REPO.upper())])
+    assert made(w) == {"Fix a": labels_of("p1", "status:ready", "type:feature")}
 
 
 # --------------------------------------- criterion 2: a missing label is a warning, not a failure
