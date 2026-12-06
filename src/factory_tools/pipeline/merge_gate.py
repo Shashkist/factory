@@ -90,6 +90,21 @@ def part_of_numbers(body: str, repo: str | None = None) -> set[int]:
     return {int(m.group(1)) for m in map(pattern.match, _prose_lines(body)) if m}
 
 
+def replaces_refs(body: str) -> list[tuple[str, int]]:
+    """The `Replaces #n` lines of a body as (repository or "", n), once each, in line order.
+
+    A line counts under the `Part of #n` rules: up to three leading spaces, any case, one number
+    and nothing else, outside fenced code and HTML comments; `Replaces <owner>/<repo>#n` names
+    a pull request of another repository unless it is the PR's own.
+    """
+    pattern = re.compile(r"^ {0,3}replaces +(?:([\w.-]+/[\w.-]+))?#(\d+) *$", re.IGNORECASE)
+    found: list[tuple[str, int]] = []
+    for m in map(pattern.match, _prose_lines(body)):
+        if m and (m.group(1) or "", int(m.group(2))) not in found:
+            found.append((m.group(1) or "", int(m.group(2))))
+    return found
+
+
 def claimed_numbers(body: str, repo: str | None = None) -> set[int]:
     """Issue numbers a PR body claims: `Closes #n` lines and line-anchored `Part of #n` lines."""
     return closes_numbers(body) | part_of_numbers(body, repo)
@@ -806,6 +821,48 @@ def _covering(pr: dict[str, Any], run: claims.Run, repo: str | None, decisions: 
     return covered
 
 
+def _replaced_verdicts(
+    pr: dict[str, Any], gh: claims.Run, author: str, issues: set[int], ignored: list[str]
+) -> tuple[list[tuple[int, str, str, str]], list[str]]:
+    """The author's verdicts on the PRs named by `Replaces #n`, and the HOLD reasons.
+
+    Only a closed, unmerged PR of this repository that closes one of `issues` counts (D134);
+    any other reference adds one line to `ignored`. The PRs come in `createdAt` order.
+    """
+    own = re.search(r"github\.com/([^/\s]+/[^/\s]+)$", (pr.get("url") or "").split("/pull/")[0])
+    here = own.group(1).lower() if own else ""
+    found: list[tuple[str, int, list[tuple[int, str, str, str]]]] = []
+    reasons: list[str] = []
+    for repo, n in replaces_refs(pr.get("body") or ""):
+        shown = f"{repo}#{n}" if repo else f"#{n}"
+        if repo and repo.lower() != here:
+            ignored.append(f"Replaces {shown} ignored: it is in another repository")
+            continue
+        try:
+            old = json.loads(gh(["pr", "view", str(n), "--json", _OLD_FIELDS]))
+            if not isinstance(old, dict):
+                raise ValueError("not a pull request")
+        except _READ_ERRORS as e:
+            reasons.append(f"replaced PR #{n} cannot be read: {_read_error(e)}")
+            continue
+        if old.get("mergedAt") or old.get("state") == "MERGED":
+            ignored.append(f"Replaces {shown} ignored: that PR is merged")
+        elif old.get("state") != "CLOSED":
+            ignored.append(f"Replaces {shown} ignored: that PR is open, not closed")
+        else:
+            closes = {int(r["number"]) for r in old.get("closingIssuesReferences") or []}
+            closes |= closes_numbers(old.get("body") or "")
+            if closes & issues:
+                said = _verdicts(old.get("comments") or [], author)
+                found.append((old.get("createdAt") or "", n, said))
+            else:
+                names = ", ".join(f"#{i}" for i in sorted(closes)) or "no issue"
+                ignored.append(
+                    f"Replaces {shown} ignored: it closes {names}, not the issue this PR closes"
+                )
+    return [v for _, _, vs in sorted(found, key=lambda f: f[:2]) for v in vs], reasons
+
+
 def _d_entries(path: str) -> list[tuple[int, str]]:
     """The D-entries of a decision log: `## D<n>` to the next `## ` line. Missing file: none."""
     try:
@@ -961,6 +1018,7 @@ def _count_rounds(commits: list[tuple[str, bool, bool]], shas: set[str]) -> int:
     return rounds
 
 
+_OLD_FIELDS = "number,state,mergedAt,createdAt,body,comments,closingIssuesReferences"
 _READ_ERRORS = (RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError)
 
 
@@ -1062,11 +1120,13 @@ def decide(
     decisions: str = DECISIONS,
     notes: list[str] | None = None,
     profile: str | None = None,
+    ignored: list[str] | None = None,
 ) -> list[str]:
     """The HOLD reasons for a pull request; empty means MERGE.
 
     Past the review-round limit (D36) every extra round needs a D-entry; the entries matched are
-    appended to `notes`.
+    appended to `notes`. `Replaces #n` references that are not counted (D134) are appended to
+    `ignored`; the verdicts of the counted ones come before this PR's own.
     """
     gh = claims.scoped(run, repo)
     # The normalised path (None when outside the root: it matches no repository file) is used
@@ -1091,9 +1151,16 @@ def decide(
     if pr.get("isCrossRepository") is True:
         reasons.append("cross-repository pull request")
 
-    verdicts = _verdicts(pr.get("comments") or [], author)
+    own = _verdicts(pr.get("comments") or [], author)
+    issues = {int(r["number"]) for r in pr.get("closingIssuesReferences") or []}
+    issues |= closes_numbers(pr.get("body") or "")
+    earlier, unread = _replaced_verdicts(
+        pr, gh, author, issues, ignored if ignored is not None else []
+    )
+    reasons += unread
+    verdicts = earlier + own
     covered = _covering(pr, run, repo, decisions)
-    for_head = [v for v in verdicts if any(o.startswith(v[2]) for o in covered)]
+    for_head = [v for v in own if any(o.startswith(v[2]) for o in covered)]
     if not for_head or for_head[-1][1] != "APPROVE":
         reasons.append(f"no APPROVE verdict for head {head[:7]}")
     extra = [v for v in verdicts if v[0] > MAX_REVIEW_ROUNDS]
@@ -1159,6 +1226,7 @@ def decide(
 
 def run_command(args: Any) -> int:
     notes: list[str] = []
+    ignored: list[str] = []
     reasons = decide(
         args.pr, args.session, args.repo, args.author, args.exam_gate,
         workflows_repo=args.workflows_repo,
@@ -1167,9 +1235,12 @@ def run_command(args: Any) -> int:
         decisions=args.decisions,
         notes=notes,
         profile=args.profile,
+        ignored=ignored,
     )
     for r in reasons:
         print("HOLD: " + r)
+    for line in ignored:
+        print(line)
     if not reasons:
         for note in notes:
             print(note)
