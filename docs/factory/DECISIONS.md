@@ -1925,6 +1925,10 @@ in force · factory · 2026-12-06 · revertible
 
 Decides: #294 round 3
 
+**Amendment 2 (2026-12-06, PR #421 round 3 CHANGES at 104a754).** Round 3 confirmed the code (same patch as 5b0ceb2), the exam order and the corrected case, and re-ran the #418 round 1 inputs end to end (13 scenarios, all as expected); its one blocking finding was text: two sentences of `docs/tools.md` (CI rounds, D89 and its amendment 1) still described the old `--decisions` reading that item 1 amends. The manager fixed that text and the `--decisions` help (`.factory/DECISIONS.md` when the base profile leaves the key out) in one docs commit, 6ff9376, with no change to behaviour or exams. A fresh reviewer verifies that commit as round 4 (the text matches item 1 and the code; nothing else changed since 104a754). The non-blocking note (`_cached_files` never hits because each commit is classified once) goes to a follow-up issue.
+
+Decides: #294 round 4
+
 ## D132 · #301: live steps fail closed on the visibility answer; older progress exams get a fake `gh` that answers PUBLIC
 in force · factory · 2026-12-06 · revertible
 
