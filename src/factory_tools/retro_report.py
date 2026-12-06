@@ -137,6 +137,13 @@ def run_init(args: Any) -> int:
             facts["flaky"] = json.loads(Path(args.flaky).read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             return _usage(f"retro report init: cannot use --flaky {args.flaky}: {exc}")
+        scan = facts["flaky"]
+        tests = scan.get("tests", []) if isinstance(scan, dict) else []
+        if not isinstance(tests, list) or not all(isinstance(t, dict) for t in tests):
+            return _usage(
+                f"retro report init: cannot use --flaky {args.flaky}: "
+                "tests is not a list of objects"
+            )
     text = render(args.repo, args.date, facts)
     if args.dry_run:
         print(text)

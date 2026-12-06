@@ -60,6 +60,7 @@ import os
 import re
 import subprocess
 import sys
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -621,9 +622,16 @@ def filler(h: Hist, count: int, first_day: int = 22) -> None:
         h.add(1000 + k, "Docs", f"q{k}", "main", at, x="success")
 
 
+def one_day_filler(h: Hist, count: int, day: str = "11-26") -> None:
+    """`count` green runs, all on ONE day inside the window (D140), each on its own SHA."""
+    for k in range(count):
+        at = f"2026-{day}T{k // 60:02d}:{k % 60:02d}:00Z"
+        h.add(1000 + k, "Docs", f"q{k}", "main", at, x="success")
+
+
 def test_a_full_run_listing_that_reaches_into_the_window_gives_no_verdict(tmp_path: Path) -> None:
-    h = small_history()  # the two flakes are the OLDEST runs of the window: 11-22 and 11-24
-    filler(h, 1200)  # 1200 newer runs: no run list limit of GitHub covers them
+    h = small_history()  # the two flakes are on 11-22 and 11-24
+    one_day_filler(h, 1200)  # one day of 1200 runs: no run list limit of GitHub covers it
     w = World(tmp_path)
     w.set_repo(h)
     p = w.scan()
@@ -635,7 +643,7 @@ def test_a_full_run_listing_that_reaches_into_the_window_gives_no_verdict(tmp_pa
 
 def test_a_truncated_window_gives_no_verdict_in_a_dry_run_too(tmp_path: Path) -> None:
     h = small_history()
-    filler(h, 1200)
+    one_day_filler(h, 1200)
     w = World(tmp_path)
     w.set_repo(h)
     p = w.scan("--dry-run")
@@ -665,9 +673,16 @@ def test_the_run_listing_is_date_filtered_from_the_window_start(tmp_path: Path) 
     assert w.scan().returncode == 0
     listings = [c for c in w.calls() if c[:2] == ["run", "list"]]
     assert listings
+    days = []
     for c in listings:
         assert "--created" in c, c
-        assert SINCE in c[c.index("--created") + 1], c
+        day = c[c.index("--created") + 1]
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", day), c  # one whole day, no range, no `>=`
+        assert SINCE <= day <= TODAY, c
+        days.append(day)
+    start, end = date.fromisoformat(SINCE), date.fromisoformat(TODAY)
+    window = {(start + timedelta(n)).isoformat() for n in range((end - start).days + 1)}
+    assert set(days) == window, days  # together the calls cover every day of the window
 
 
 # --- the retro role runs the scan ---
