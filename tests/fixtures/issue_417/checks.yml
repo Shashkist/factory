@@ -1,0 +1,12 @@
+name: Checks
+on:
+  workflow_call:
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run ruff check .
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest tests/unit -q
