@@ -276,6 +276,9 @@ class Gate:
         self.file_page: int = 300
         self.pr_view_cap: int | None = None
         self.page_errors: dict[str, int] = {}
+        # #393: further pull requests of the repository, by number (text), served as `pr view`
+        # fields next to #9 (the replaced PRs a `Replaces #n` line names). Empty by default.
+        self.other_prs: dict[str, dict[str, Any]] = {}
 
     def serve_profile(self, text: Any, ref: str | None = None, repo: str = "*") -> None:
         """Serve `.factory/factory.yaml` at `ref` (default: the PR's base branch) of `repo`."""
@@ -368,7 +371,8 @@ class Gate:
             rollup, runs, text = self.auto_backing(rollup)
         pr["statusCheckRollup"] = rollup
         jobs = self.served_jobs(rollup, pr["headRefOid"])
-        repo: dict[str, Any] = {"prs": {"9": pr}, "commits": self.files, "issues": self.issues}
+        prs = {**self.other_prs, "9": pr}
+        repo: dict[str, Any] = {"prs": prs, "commits": self.files, "issues": self.issues}
         repo["ci_runs"] = self.served_ci_runs(pr)
         if self.ci_runs_error:
             repo["ci_runs_error"] = self.ci_runs_error
