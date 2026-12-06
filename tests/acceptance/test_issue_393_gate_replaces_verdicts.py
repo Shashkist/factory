@@ -18,7 +18,9 @@ The contract this exam pins (the implementer may not change it):
 * Any other `Replaces` reference (open, merged, another repository, another issue) is ignored
   and the gate prints exactly one line that names the reference and says why; that line is not
   a HOLD line, and the verdict is what it would be without the `Replaces` line.
-* A replaced PR that cannot be read holds, naming it. Without `Replaces`, nothing changes.
+* A replaced PR that cannot be read holds, naming it, past the review-round limit (this PR's own
+  verdicts above the limit); within the limit it changes nothing (D134 amendment 1).
+  Without `Replaces`, nothing changes.
 * docs/tools.md (the merge-gate section) describes the rule: it contains `Replaces #`.
 """
 
@@ -356,12 +358,14 @@ def test_a_replaced_pr_that_cannot_be_read_holds_with_a_reason_naming_it(make):
     assert any(x.startswith("HOLD") and "99" in x for x in out), out
 
 
-def test_a_replaced_pr_that_cannot_be_read_holds_even_when_the_gate_would_merge(make):
+def test_a_replaced_pr_that_cannot_be_read_changes_nothing_within_the_limit(make):
+    # D134 amendment 1: round 1 APPROVE at the head, an unknown replaced PR: exactly MERGE,
+    # the same as the older #214 exam pins for `Replaces #3`.
     gh = make(body=body("Replaces #99"))
     code, out = gh.run()
-    assert code == 1, out
-    assert any(x.startswith("HOLD") and "99" in x for x in out), out
-    assert "MERGE" not in out
+    assert code == 0, out
+    assert out == ["MERGE"], out
+    assert not any("99" in x for x in out), out
 
 
 # --- criterion 3: the rest of D38 amendment 2 over the combined list -------------------------
