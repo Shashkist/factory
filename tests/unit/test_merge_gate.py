@@ -310,8 +310,12 @@ def _commits_run(files_by_oid: dict[str, list[str]]):
     def run(args: list[str]) -> str:
         if "actions/runs" in args[-1]:
             return '{"workflow_runs": []}'
-        files = files_by_oid[args[-1].split("/")[-1]]
-        return json.dumps({"files": [{"filename": f} for f in files]})
+        oid = args[-1].split("/")[-1]
+        # The commits are served as a linear history in the order of the dict.
+        keys = list(files_by_oid)
+        parent = keys[keys.index(oid) - 1] if keys.index(oid) else "root"
+        files = files_by_oid[oid]
+        return json.dumps({"files": [{"filename": f} for f in files], "parents": [{"sha": parent}]})
 
     return run
 
@@ -763,7 +767,7 @@ def test_a_linear_decisions_only_commit_is_covered():
     commits = {"b": (["x.py"], []), "m": (d, ["b"])}
     assert _covered(commits, ["b", "m"]) == ["m", "b"]
     commits = {"b": (["x.py"], None), "m": (d, None)}
-    assert _covered(commits, ["b", "m"]) == ["m", "b"]
+    assert _covered(commits, ["b", "m"]) == ["m"]  # an answer with no `parents` key (D131)
 
 
 def _unreadable_run(bad: str, text: str | None = None):

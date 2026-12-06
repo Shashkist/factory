@@ -23,6 +23,10 @@ Run as: python fake_gh_merge_gate.py <gh args>, with FAKE_GH_STATE pointing at a
   placeholder while `--repo` points elsewhere, fails.
 * A commit entry is a path (served as {"filename": path}) or a full file object (served as is,
   e.g. {"status": "renamed", "filename": new, "previous_filename": old}).
+* A commit answer carries `"parents": [{"sha": ...}, ...]` (on every page, as GitHub's does) when
+  the repository entry `parents` (`{"<oid>": ["<sha>", ...]}`) has the commit (#294). An entry
+  whose value is null leaves the key out of that commit's answer; a commit without an entry
+  is served as before (no `parents` key), so older fixtures keep their meaning.
 * `api repos/<o>/<r>/actions/runs/<id>` returns the run stored under `runs` for that repository
   (`{"runs": {"o/r": {"<id>": {...}}}}`; a missing one is a 404). `api repos/<o>/<r>/contents/
   <path>?ref=<sha>` returns the file stored under `contents` (`{"o/r": {"<path>@<sha>": text}}`):
@@ -203,12 +207,16 @@ elif group == "api":
         if "--paginate" not in args:
             pages = pages[:1]
         bad = state.get("page_errors", {}).get(oid)
+        listed_parents = state.get("parents", {}).get(oid)
         for n, chunk in enumerate(pages, 1):
             if bad == n:
                 save()
                 sys.stdout.flush()
                 fail("gh: HTTP 502 reading page " + str(n) + " of commit " + oid)
-            sys.stdout.write(json.dumps({"files": chunk}))
+            answer = {"files": chunk}
+            if listed_parents is not None:
+                answer["parents"] = [{"sha": p} for p in listed_parents]
+            sys.stdout.write(json.dumps(answer))
         save()
     elif kind == "compare":
         base, _, sha = "/".join(parts[4:]).partition("...")
