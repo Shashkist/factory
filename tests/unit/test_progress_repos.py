@@ -18,6 +18,7 @@ FACTORY = "Shashkist/factory"
 def no_repos_file(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("LF_REPOS_FILE", raising=False)
     progress._repo_cache.clear()
+    monkeypatch.setattr(progress.visibility, "reported_private", lambda repo: False)  # no real gh
 
 
 def listing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str) -> Path:
@@ -180,7 +181,9 @@ def test_add_stores_the_full_default_name(tmp_path: Path, monkeypatch: pytest.Mo
     assert f'"repo": "{LF}"' in ev.read_text(encoding="utf-8")
 
 
-def run_file(args: list[str], env: dict[str, str], flags: list[str] | None = None) -> None:
+def run_file(
+    args: list[str], env: dict[str, str], flags: list[str] | None = None
+) -> "subprocess.CompletedProcess[str]":
     r = subprocess.run(
         [sys.executable, *(flags or []), progress.__file__, *args],
         env=env,
@@ -188,7 +191,8 @@ def run_file(args: list[str], env: dict[str, str], flags: list[str] | None = Non
         text=True,
         timeout=60,
     )
-    assert r.returncode == 0 and r.stderr == "", r.stderr
+    assert r.returncode == 0 and "factory_progress" not in r.stderr, r.stderr
+    return r
 
 
 def test_progress_runs_as_a_plain_file_without_site_packages(tmp_path: Path) -> None:
@@ -197,7 +201,15 @@ def test_progress_runs_as_a_plain_file_without_site_packages(tmp_path: Path) -> 
     env.pop("PYTHONPATH", None)
     env.pop("LF_REPOS_FILE", None)
     run_file(["pass-start"], env, ["-S"])
-    run_file(["render", "--out", str(out)], env, ["-S"])
+    empty = tmp_path / "nopath"  # no gh on PATH: the child fails closed offline
+    empty.mkdir()
+    env["PATH"] = str(empty)
+    r = run_file(["render", "--out", str(out)], env, ["-S"])
+    lines = r.stderr.splitlines()
+    assert len(lines) == 2 and all(
+        line.startswith("warning: visibility of ") and " not read, treated as private: " in line
+        for line in lines
+    ), r.stderr
     assert out.exists()
 
 
@@ -210,7 +222,18 @@ def test_progress_runs_as_a_plain_file_with_a_list(tmp_path: Path) -> None:
         "LF_PROGRESS_FILE": str(tmp_path / "e.jsonl"),
         "LF_REPOS_FILE": str(repos),
     }
-    env.pop("PYTHONPATH", None)
+    site = tmp_path / "site"  # the child never reaches the real gh: it answers PUBLIC
+    site.mkdir()
+    (site / "sitecustomize.py").write_text(
+        "import subprocess\n"
+        "_run = subprocess.run\n"
+        "class _R:\n    returncode = 0\n    stderr = ''\n"
+        "    stdout = '{\"visibility\": \"PUBLIC\"}'\n"
+        "subprocess.run = lambda c, *a, **k: (\n"
+        "    _R() if c[0] == 'gh' else _run(c, *a, **k))\n",
+        encoding="utf-8",
+    )
+    env["PYTHONPATH"] = str(site)
     run_file(["render", "--out", str(out)], env)
     assert out.exists()
 

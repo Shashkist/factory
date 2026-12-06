@@ -26,7 +26,7 @@ def test_private_substeps_are_neutral_and_finished_is_kept(private_list: None) -
         {"kind": "step", "repo": "c/d", "agent": "x", "substep": "finished"},
         {"kind": "step", "repo": "a/b", "agent": "x", "substep": "push f/1-public"},
     ]
-    out = progress.redact_private(evs)
+    out = progress.redact_private(evs, frozenset())
     assert out[0]["substep"] == "private"
     assert out[1]["substep"] == "finished"
     assert out[2]["substep"] == "push f/1-public"

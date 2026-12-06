@@ -62,6 +62,6 @@ def test_default_list_path_hides_a_private_repository_in_step_events(tmp_path, m
         "substep": "s",
         "status": "start",
     }
-    out = str(progress.redact_private([ev]))
+    out = str(progress.redact_private([ev], frozenset()))
     assert "PRIVTITLE" not in out
     assert "PRIVDETAIL" not in out
