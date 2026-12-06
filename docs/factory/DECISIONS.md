@@ -1999,3 +1999,13 @@ Decides: #301 round 4
 **Why.** The gap is in exam hygiene, not in the product: no assertion is weakened, the feature fails closed everywhere it publishes, and the extra calls only cost time on the CI runner. A third rebuild costs a full pass for no change in shipped behaviour.
 **Alternatives.** A `-3` branch with the exam correction before the code (rejected: same code, one more pass); an exam-only commit on top of the code (rejected: exam integrity refuses exam after code).
 **Revert.** Revert the #301 squash commit; or land #430 first and rebuild.
+
+### D131 amendment 4 · #294: the rebase re-approval of #432 is round 5
+
+Decides: #294 round 5
+
+**Context.** #421 (Review round 4: APPROVE at 6ff9376) could not merge before #393; after #429 merged it was rebased onto main as `f/294-gate-d98-followups-5`, PR #432 (`Replaces #421`, `#420`, `#418`; force-pushing #421 is not allowed). Amendment 3 asked for the re-approval as `Review round 4: APPROVE at <new sha> (rebase of 6ff9376)`. The rebase reviewer showed that this label holds the gate: D95 treats two same-round APPROVEs as one verdict only when both carry the marker, and #421's round 4 has none, so `review round 4 follows round 4, not strictly after it`. D95 item 2 itself says "round 5 re-approves round 4".
+**Decision.** The rebase review of #432 is posted as `Review round 5: APPROVE at f917f42 (rebase of 6ff9376)`, decided here; amendment 3's label is replaced by this one. The review checked that every difference from 6ff9376 is a conflict resolution (range-diff), both rules survive in `decide()`, the #393 and #294 exams (67 and 66), unit tests (1493), ruff and mypy pass on f917f42, and CI run 47608327813 is green.
+**Why.** It follows D95 as written and numbers the verdict by the real round; no gate change is needed.
+**Alternatives.** Amend D95 so a marked APPROVE re-approves an unmarked one of the same round (rejected here: a gate code change, a new issue if wanted).
+**Revert.** Revert the #294 squash commit.
