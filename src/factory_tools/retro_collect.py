@@ -252,9 +252,17 @@ def _prs(repo: str, win: Window, decisions: str, limit: int) -> dict[str, Any]:
     }
 
 
+def _attempt(run: dict[str, Any]) -> int:
+    try:
+        return max(1, int(run.get("attempt") or 1))
+    except (TypeError, ValueError):
+        return 1
+
+
 def _flakes(runs: list[dict[str, Any]]) -> int:
     first_red: dict[tuple[str, str], datetime] = {}
     last_green: dict[tuple[str, str], datetime] = {}
+    latest: dict[tuple[str, str], tuple[datetime, int, Any]] = {}
     for r in runs:
         key, at = (str(r.get("workflowName")), str(r.get("headSha"))), _ts(r.get("createdAt"))
         if at is None:
@@ -263,7 +271,12 @@ def _flakes(runs: list[dict[str, Any]]) -> int:
             first_red[key] = min(at, first_red.get(key, at))
         elif r.get("conclusion") == "success":
             last_green[key] = max(at, last_green.get(key, at))
-    return sum(1 for k, red in first_red.items() if k in last_green and last_green[k] > red)
+        mark = (at, _attempt(r), r.get("conclusion"))
+        if key not in latest or mark[:2] > latest[key][:2]:
+            latest[key] = mark
+    pairs = {k for k, red in first_red.items() if k in last_green and last_green[k] > red}
+    pairs |= {k for k, (_, n, c) in latest.items() if n > 1 and c == "success"}
+    return len(pairs)
 
 
 def _default_branch(repo: str) -> str:
@@ -280,7 +293,8 @@ def _default_branch(repo: str) -> str:
 def _ci(repo: str, win: Window, default_branch: str = "main") -> dict[str, Any]:
     per_day = _side_by_side(
         lambda d: _gh("run", "list", "-R", repo, "--created", d.isoformat(), "--limit", LIMIT,
-                      "--json", "databaseId,workflowName,headSha,headBranch,conclusion,createdAt"),
+                      "--json",
+                      "databaseId,workflowName,headSha,headBranch,conclusion,createdAt,attempt"),
         win.days,
     )  # fmt: skip
     every = {r["databaseId"]: r for day in per_day for r in day}

@@ -15,7 +15,7 @@ import sys
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -408,17 +408,19 @@ def scan(
 ) -> dict[str, Any]:
     gh = retro_collect._gh
     default = _default_branch(repo)
-    listed_runs = gh(
-        "run", "list", "-R", repo, "--limit", LIMIT, "--created", f">={since.isoformat()}",
-        "--json", RUN_FIELDS,
-    )  # fmt: skip
-    if len(listed_runs) >= int(LIMIT):
-        oldest = min((d for r in listed_runs if (d := _day(r.get("createdAt")))), default=None)
-        if oldest is not None and oldest >= since:
+    listed_runs: list[dict[str, Any]] = []
+    for n in range((today - since).days + 1):
+        day = since + timedelta(days=n)
+        got = gh(
+            "run", "list", "-R", repo, "--created", day.isoformat(), "--limit", LIMIT,
+            "--json", RUN_FIELDS,
+        )  # fmt: skip
+        if len(got) >= int(LIMIT):
             raise retro.NoVerdict(
-                f"the run listing is truncated at {LIMIT} runs inside the window: "
-                "runs may be missing, use a shorter window"
+                f"the run listing of {day.isoformat()} is truncated at {LIMIT} runs: "
+                "runs may be missing, the day is too busy to scan"
             )
+        listed_runs.extend(got)
     runs = [r for r in listed_runs if (d := _day(r.get("createdAt"))) and since <= d <= today]
     groups = candidate_groups(runs)
     keys = sorted(
