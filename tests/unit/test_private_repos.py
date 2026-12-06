@@ -68,7 +68,7 @@ def test_redaction_names_agents_in_order(monkeypatch: pytest.MonkeyPatch, tmp_pa
         {"kind": "step", "repo": "c/d", "agent": "zed", "title": "T", "detail": "D"},
         {"kind": "step", "repo": "a/b", "agent": "zed", "title": "T", "detail": "D"},
     ]
-    out = progress.redact_private(evs)
+    out = progress.redact_private(evs, frozenset())
     assert (out[0]["agent"], out[0]["title"], out[0]["detail"]) == ("private-1", "", "")
     assert out[1] == evs[1]
 

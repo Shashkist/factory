@@ -43,7 +43,7 @@ if __name__ == "__main__" and not __package__:
     # place, and the script's own folder must not shadow the standard library
     sys.path[0] = str(Path(__file__).resolve().parents[1])
 
-from factory_tools import hook_io  # noqa: E402
+from factory_tools import hook_io, visibility  # noqa: E402
 
 SCHEMA = 1
 STATIONS = ("plan", "exam", "build", "check", "ship")
@@ -193,11 +193,26 @@ def _crew_redacted() -> bool:
     return private is None or bool(private)
 
 
-def redact_private(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Step events of a private repository lose the issue title, the detail and the agent name
+def asked_private() -> frozenset[str]:
+    """Lower-case names of the listed repositories GitHub reports private (or unclear), asked
+    once per name through the shared fail-closed check; a name the list marks private is not
+    asked. Called once per render."""
+    listed = _private_repos()
+    return frozenset(
+        n.lower()
+        for n in _repo_list()[0]
+        if n.lower() not in listed and visibility.reported_private(n)
+    )
+
+
+def redact_private(
+    events: list[dict[str, Any]], asked: frozenset[str]
+) -> list[dict[str, Any]]:
+    """Step events of a repository that is private by the list or by `asked` lose the issue
+    title, the detail and the agent name
     (the agent becomes private-1, private-2, ... in order of appearance) and the substep text
     (only `finished` is kept)."""
-    private = _private_repos()
+    private = _private_repos() | asked
     if not private:
         return events
     names: dict[str, str] = {}
@@ -463,7 +478,7 @@ def _blank_crew(n: dict[str, Any]) -> dict[str, Any]:
     return {**n, "title": "", "label": "", "children": kids}
 
 
-def render_crew(at: datetime) -> list[dict[str, Any]]:
+def render_crew(at: datetime, asked: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
     """Agents and subagents from the transcripts (factory_tools.crew). Off unless LF_CREW_DIR is set
     (the laptop runner sets it), so tests and other machines never read anyone's transcripts."""
     d = os.environ.get("LF_CREW_DIR")
@@ -474,7 +489,7 @@ def render_crew(at: datetime) -> list[dict[str, Any]]:
 
         pf = os.environ.get("LF_PROGRESS_FILE")
         nodes = crew.build(Path(d), at, scrub, Path(pf + ".crew-cache.json") if pf else None)
-        if _crew_redacted():  # crew titles and labels can name private work: blank them all
+        if asked or _crew_redacted():  # crew titles and labels can name private work
             nodes = [_blank_crew(n) for n in nodes]
         return nodes
     except Exception:  # noqa: BLE001 - the crew view must never break the publisher
@@ -516,11 +531,12 @@ def render_source() -> dict[str, str]:
 
 
 def render(events: list[dict[str, Any]]) -> dict[str, Any]:
+    asked = asked_private()  # the visibility answer, once per name; stricter than the list wins
     # the redaction boundary: step events of a repository that is not on the allowlist are dropped,
     # names normalised
     evs = [
         {**e, "at": at, **({"repo": lane_repo(e.get("repo"))} if e.get("kind") == "step" else {})}
-        for e in redact_private(current_pass(events))
+        for e in redact_private(current_pass(events), asked)
         if (at := _event_time(e.get("at"))) is not None
         and (
             e.get("kind") != "step"
@@ -709,7 +725,7 @@ def render(events: list[dict[str, Any]]) -> dict[str, Any]:
             ],
             parse(t),
         ),
-        "crew": render_crew(parse(t)),
+        "crew": render_crew(parse(t), asked),
         "log": [
             {
                 "at": e["at"],
