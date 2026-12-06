@@ -2038,3 +2038,15 @@ Decides: #434, #435, #436, #437, #438, #439
 **Security.** The App private key is the most valuable new secret: only the owner installs it (O4), only the token-minting step references it, and the build step sees only installation tokens that expire within an hour. The Supabase service key never leaves Supabase; the page uses the public key and row-level security (exam in #437).
 **Alternatives.** The spec's own server (rejected: a server to run next to the owner's services, for logic that fits Edge Functions); the App installed through an Edge Function with webhooks (deferred: more parts for live updates nobody needs yet); a fine-grained token per guest (rejected: each guest would hand the owner a credential).
 **Revert.** Close #435 and its slices and restore spec §5.3 and §13; remove the App variables and secret, which returns the snapshot job to the O2 path.
+
+## D137 · #280: D86 amendment 6 (round 3 of #413) recorded on main, so the gate of the replacement PR #433 reads it
+
+in force · factory · 2026-12-06 · revertible
+
+Decides: #280 round 3
+
+**Context.** D86 amendment 6 (`Decides: #280 round 3`) was written on #413's branch (commit 93aa9b9), so after the rebuild (D135) it lives only inside PR #433 (da3ffe5). The merge gate reads the decisions file of the base branch, so on #433 it holds: `review round 3 is over the limit of 2 and no D-entry names it`. Round 4 (`Review round 4: APPROVE at da3ffe5 (rebase of 93aa9b9)`) is decided by D135.
+**Decision.** This entry restates D86 amendment 6 on main as a journal commit: round 3 of #280 was a third review past the limit of 2, because round 2 found the type rule open for `public_title` and `public_body`; every candidate field that reaches a `gh` call or the report must be a string when present, checked in one place before any `gh` call (exit 2), and open-issue titles are stripped before matching. The amendment's own text arrives in D86 with #433's squash merge; this entry adds nothing to it.
+**Why.** The gate reads decisions from the base on purpose (a PR cannot decide its own extra rounds); the decision was made on 2026-12-05 by the manager of that pass, before round 3 ran, so recording it on main changes no rule. A hunk at the end of the file does not conflict with #433's edits to D86.
+**Alternatives.** Run the gate with `--decisions` pointing at the PR's own file (rejected: lets a PR decide its own rounds); rebuild #433 again (no change in code).
+**Revert.** Delete this entry; #433 then holds again on round 3.
