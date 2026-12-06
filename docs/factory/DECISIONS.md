@@ -2109,3 +2109,13 @@ in force · factory · 2026-12-06 · revertible
 **Why.** GitHub caps one listing at 1000 runs; a day slice keeps a busy repository scannable without missing runs, and a full day is still a refusal, never a silent gap. Counting re-runs that turned green makes the facts agree with what the scan finds.
 **Alternatives.** Halving a slice that comes back full (more calls, more code; a day of 1000 runs is rare); replacing the facts metric with the scan's flake count (needs job reads in `retro collect`, much slower).
 **Revert.** Revert the #289 squash commit and its exam commits; the #171 cases go back with them.
+
+## D141 · #295: a same-base rebase re-approval pair keeps counting after a later rebase
+
+in force · factory · 2026-12-06 · revertible
+
+**Context.** D98 rule 2 counts two APPROVEs of one round with the same `(rebase of <old>)` marker as one re-approval, placed by the positions of their shas in the PR's commit list. After a later rebase neither sha is in the list, so the pair cannot be placed and the gate holds (#285: `review round 3 was not a CHANGES verdict, more followed`, `review round 3 follows round 3, not strictly after it`), even when the next round re-approves that rebase. The #295 exam (c002bbd, 17 cases) pins the rule.
+**Decision.** When neither sha of such a pair is in the commit list, the pair still counts as one re-approval if all hold: both are APPROVEs of the same round with a rebase marker naming the same base; the second was posted after the first; and the very next verdict is an APPROVE whose marker names the second sha (`(rebase of <second sha>)`, a prefix of at least the marker length the gate already accepts). When one sha is still listed, D98's position rule applies unchanged. Still held: a third verdict of the round, two different bases, a missing marker on any of the three, CHANGES then APPROVE in one round, a next verdict that is CHANGES or whose marker names the first sha, another sha or none, and a second APPROVE posted before the first. The round limit and the `Decides:` rule (D36) apply to each past-limit round as before. `docs/tools.md` states the rule next to D98.
+**Why.** The later rebase's re-approval names the pair's second sha, so the chain of reviewed code stays unbroken without the shas being in the list; re-sequencing to a new PR (D56, D99 amendment 1) costs a full review of unchanged code.
+**Alternatives.** Look the shas up with `git` reachability or `compare` calls (more API reads, and a force-pushed sha may be gone); accept any APPROVE after the pair (loses the link to the reviewed code).
+**Revert.** Revert the #295 squash commit and its exam commit; the gate holds such pairs again.
