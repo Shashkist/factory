@@ -135,7 +135,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--decisions",
         metavar="PATH",
         help="the decision log whose D-entries decide review rounds past the limit, D36 "
-        "(default: owner_files.decisions of the profile at the PR's base branch, else "
+        "(default: owner_files.decisions of the profile at the PR's base branch, "
+        ".factory/DECISIONS.md when that profile leaves it out, else "
         f"{merge_gate.DECISIONS}; a missing file has no entries)",
     )
     mg.add_argument(
