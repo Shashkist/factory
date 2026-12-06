@@ -33,24 +33,31 @@ Items only the owner can do (secrets, DNS, money, account and repository setting
   Check: the page shows a second lane headed with the agent and host, under the first lane.
 
 - [ ] **O4 (#434, D136): register the read-only GitHub App that reads private repositories. Do this when you connect a private repository, or now.** Until it exists, a private repository's tab shows "n/a" (or uses the O2 token), and nothing else breaks.
-  1. GitHub, Settings, Developer settings, GitHub Apps, New GitHub App. Name: any free name (for example "Factory Reader <your login>"). Homepage URL: `https://factory.shashkist.com`. Untick "Webhook: Active". Repository permissions: Issues, Pull requests and Checks set to Read-only (Metadata: Read-only is added automatically); nothing else, no account permissions. "Where can this GitHub App be installed?": Any account (guests install it on their own repositories; it reads nothing until someone installs it). Create the App.
-  2. On the App's page note the App ID and the slug (the last part of its public link). Under "Private keys", generate a private key; the browser saves a `.pem` file.
-  3. In a terminal, store them on the repository that builds the dashboard (Learning Factory today):
+  1. Open the prepared page `create-factory-app.html` (the laptop's session scratchpad; it holds only the App description, no secret) in a browser signed in to GitHub as Shashkist, press "Create on GitHub", and confirm on GitHub. It creates "Shashkist Factory Reader" (slug `shashkist-factory-reader`): read-only Metadata, Issues, Pull requests and Checks, webhook off, installable on any account. GitHub then opens `https://factory.shashkist.com/?code=<code>&state=factory-o4`; copy the code (one use, one hour).
+  2. In the terminal, turn the code into the App and store its private key straight into the secret, without the key ever being shown or saved to a file:
      ```
-     gh variable set FACTORY_APP_ID -R Shashkist/Learning_factory --body <app id>
-     gh variable set FACTORY_APP_SLUG -R Shashkist/Learning_factory --body <slug>
-     gh secret set FACTORY_APP_PRIVATE_KEY -R Shashkist/Learning_factory < <path to the .pem file>
+     gh api -X POST app-manifests/<code>/conversions --jq .pem | gh secret set FACTORY_APP_PRIVATE_KEY -R Shashkist/Learning_factory
      ```
-     Then delete the `.pem` file (or move it into your password manager). Never paste the key into a chat, a file in a repository, or a command line.
+     The same response also holds a webhook secret and an OAuth client secret; neither is used, and they are not stored.
+  3. The App ID and slug are not secret; the factory sets them: `gh variable set FACTORY_APP_ID -R Shashkist/Learning_factory --body <app id>` and `gh variable set FACTORY_APP_SLUG -R Shashkist/Learning_factory --body shashkist-factory-reader` (the ID is read from `gh api apps/shashkist-factory-reader --jq .id`).
   4. Install the App (its public page, Install) on your own private repositories, choosing "Only select repositories".
   Check: after #434 and Learning Factory #829 ship, the next dashboard build shows the private repository's counts instead of "n/a", and the page shows an "Authorize repository" button.
 
-- [ ] **O5 (#435, D136): the Hub's Supabase project. Do this when #437 starts; the code and its tests come first.** Until it exists, the Hub parts skip their live deploy with one line saying so.
-  1. Create a Supabase project on your own account (free plan is enough to start; it pauses after a week without use), named `factory-hub`, in an EU region.
-  2. Authentication, Providers: enable GitHub (create a GitHub OAuth App with the callback address the Supabase page shows) and Google (an OAuth client in Google Cloud with the same callback). Only the redirect address `https://factory.shashkist.com` is allowed.
-  3. The project address and the public (publishable) key are public by design: `gh variable set SUPABASE_URL -R Shashkist/factory --body <address>` and `gh variable set SUPABASE_PUBLISHABLE_KEY -R Shashkist/factory --body <key>`.
-  4. For CI deploys of migrations and functions: create a Supabase access token and run `gh secret set SUPABASE_ACCESS_TOKEN -R Shashkist/factory` (paste at the prompt), and `gh secret set SUPABASE_DB_PASSWORD -R Shashkist/factory` the same way. The service role key is never stored anywhere outside Supabase.
-  Check: the deploy step of #437 reports the migrations applied; signing in on the page with GitHub works after #438.
+- [ ] **O5 (#435, D136 amendment 1): the Hub uses the Jewish soul app's Supabase project, with its own schema `factory`. Do this when #437 starts; the code and its tests come first.** Until it exists, the Hub parts skip their live deploy with one line saying so.
+  1. In that Supabase project: API settings, Exposed schemas: add `factory`. Authentication, URL configuration: add `https://factory.shashkist.com` to the redirect addresses. Authentication, Providers: GitHub and Google enabled (they are shared with the Jewish soul app's sign-in).
+  2. In the factory repository, an environment `hub` that only `main` may deploy from, so a job on an agent's branch can never read its secrets:
+     ```
+     gh api -X PUT repos/Shashkist/factory/environments/hub -F "deployment_branch_policy[protected_branches]=false" -F "deployment_branch_policy[custom_branch_policies]=true"
+     gh api -X POST repos/Shashkist/factory/environments/hub/deployment-branch-policies -f name=main
+     ```
+  3. The values, in that environment only (paste each secret at the prompt; never on the command line):
+     ```
+     gh variable set SUPABASE_URL -R Shashkist/factory --env hub --body <project address>
+     gh secret set SUPABASE_SERVICE_ROLE_KEY -R Shashkist/factory --env hub
+     gh secret set SUPABASE_DB_URL -R Shashkist/factory --env hub
+     ```
+     `SUPABASE_DB_URL` is the database connection string the migrations need (the service role key cannot change tables). The page itself uses only the public (publishable) key, which #438 reads from the project's settings.
+  Check: the deploy job of #437 (environment `hub`, on main) reports the migrations applied to schema `factory`; signing in on the page with GitHub works after #438.
 
 ## Questions
 

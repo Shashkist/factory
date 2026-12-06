@@ -2046,6 +2046,20 @@ Decides: #434, #435, #436, #437, #438, #439
 **Alternatives.** The spec's own server (rejected: a server to run next to the owner's services, for logic that fits Edge Functions); the App installed through an Edge Function with webhooks (deferred: more parts for live updates nobody needs yet); a fine-grained token per guest (rejected: each guest would hand the owner a credential).
 **Revert.** Close #435 and its slices and restore spec §5.3 and §13; remove the App variables and secret, which returns the snapshot job to the O2 path.
 
+### D136 amendment 1 · O4 and O5: the App is created from a manifest; the Hub shares the Jewish soul app's Supabase project, schema `factory` (owner, 2026-12-06)
+
+Decides: O4, O5, #437
+
+**Context.** The owner asked the factory to register the App itself, through `gh`, and to use the same Supabase project and service role key as the Jewish soul app. GitHub has no API that creates an App without a confirmation in the browser, and the factory never installs a secret.
+**Decision.**
+1. **O4:** a prepared manifest page creates the App with one confirmation by the owner; the owner turns the one-time code into the App with one command that pipes the private key straight into the secret (it is never shown or saved). The factory sets the App ID and slug, which are not secret.
+2. **O5:** the Hub uses the Jewish soul app's Supabase project, owner-approved, with every Hub object in its own schema `factory`. The service role key and the database connection string live only in the factory repository's environment `hub`, which only `main` may deploy from, so no job on an agent's branch can read them. The owner installs them; the factory never reads, copies or moves the Jewish soul app's key.
+3. **#437 adds two rules:** migrations create or change objects in schema `factory` only (a test reads every migration file and refuses any other schema, including `public` and `auth` writes); the deploy job runs only on `main` in environment `hub`.
+**Why.** The owner chose one project over two. Because that key bypasses row-level security for the Jewish soul app's data too, the protections move to where the key can be reached: one environment, main only, and a migration check.
+**Risk accepted by the owner.** A wrong statement in a reviewed migration on main, or a leak from the `hub` job, reaches the Jewish soul app's data. Sign-in providers and auth users are shared between the two products.
+**Alternatives.** A separate free Supabase project (recommended before; no risk to the Jewish soul app); a Postgres role limited to schema `factory` instead of the service role key (still possible later, without code changes beyond the connection string).
+**Revert.** Point `SUPABASE_URL` and the two secrets at a new project and re-run the migrations; drop schema `factory` from the shared project.
+
 ## D137 · #280: D86 amendment 6 (round 3 of #413) recorded on main, so the gate of the replacement PR #433 reads it
 
 in force · factory · 2026-12-06 · revertible
