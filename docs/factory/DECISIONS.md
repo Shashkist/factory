@@ -2009,3 +2009,15 @@ Decides: #294 round 5
 **Why.** It follows D95 as written and numbers the verdict by the real round; no gate change is needed.
 **Alternatives.** Amend D95 so a marked APPROVE re-approves an unmarked one of the same round (rejected here: a gate code change, a new issue if wanted).
 **Revert.** Revert the #294 squash commit.
+
+## D135 · #280: PR #413 is rebuilt on main as a replacement PR (owner item O40, option c); round 4 re-approves the rebase
+
+in force · factory · 2026-12-06 · revertible
+
+Decides: #280 round 4
+
+**Context.** PR #413 (#280) got `Review round 3: APPROVE at 93aa9b9` (round 3 decided by D86 amendment 6) with green CI. A later "update branch" put a merge commit (8f17439) on the PR branch, which the pinned exam-integrity check refuses. Restoring the approved head needs a force-push, which the factory does not do (owner item O40). Option (c) of O40 was to wait for #393 and rebuild the PR as a replacement; #393 merged in 23fdec0, so the gate now reads the verdicts of a replaced PR.
+**Decision.** Cherry-pick the eight commits of 93aa9b9 onto main (c4a1e7e) as `f/280-retro-actions-followups-2`, open a replacement PR with `Replaces #413` and `Closes #280`, and close #413. The cherry-pick applied without conflicts; `git range-diff` shows all eight commits identical to 93aa9b9's. This entry is committed straight to main (journal commit), so the PR's commits are exactly the eight cherry-picks. A fresh reviewer verifies the rebase (range-diff, the #280 exam, unit tests, ruff, mypy) and the manager posts its verdict as `Review round 4: APPROVE|CHANGES at <new head> (rebase of 93aa9b9)` (D95; round 4 because #413's last verdict is round 3, D131 amendment 4). O40 is closed by this entry: the owner does nothing.
+**Why.** It needs no force-push and no owner step, and reuses the round 3 review of identical patches; #282 (same file, `retro_report.py`) is unblocked after the merge.
+**Alternatives.** O40 (a), the owner force-pushes the approved head back (an owner step, still open after a day); a full fresh review on a new PR (costs a fourth review of the same code).
+**Revert.** Close the replacement PR and reopen #413; O40 (a) stays possible.
