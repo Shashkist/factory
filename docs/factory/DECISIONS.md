@@ -2057,3 +2057,13 @@ Decides: #280 round 3
 **Why.** The gate reads decisions from the base on purpose (a PR cannot decide its own extra rounds); the decision was made on 2026-12-05 by the manager of that pass, before round 3 ran, so recording it on main changes no rule. A hunk at the end of the file does not conflict with #433's edits to D86.
 **Alternatives.** Run the gate with `--decisions` pointing at the PR's own file (rejected: lets a PR decide its own rounds); rebuild #433 again (no change in code).
 **Revert.** Delete this entry; #433 then holds again on round 3.
+
+## D138 · #434: the App wiring is a minting step in the workflow, a JSON map of installation tokens for the build, and the slug written into the built page
+
+in force · factory · 2026-12-06 · revertible
+
+**Context.** #434 (D136 item 3) left open how installation tokens reach the dashboard build ("for example `actions/create-github-app-token` ...; the builder may instead mint in `factory_tools`") and how the App slug reaches the page. The exam (59d3580) fixes one wiring.
+**Decision.** (1) The workflow mints the tokens in one step pinned by a full SHA; only that step references `FACTORY_APP_PRIVATE_KEY`. (2) The build step gets `FACTORY_APP_TOKENS`, one JSON object mapping owner login (matched case-insensitively) to an installation token, and `FACTORY_APP_SLUG`. (3) `python -m factory_tools.dashboard build` writes the Authorize repository link (`https://github.com/apps/<slug>/installations/new`, new tab, `rel=noopener`) into the built `index.html` next to Connect repository, only for a slug of ASCII letters, digits and hyphens; otherwise no button. (4) An owner's installation token wins over `FACTORY_PRIVATE_READ_TOKEN` for that owner's repositories (D136: O2 is superseded); a private repository with no token for its owner (missing, empty, or a malformed map) is "n/a" with one stderr warning naming the repository and the word installation, never the token. (5) No `gh` child sees `FACTORY_APP_TOKENS`, `FACTORY_PRIVATE_READ_TOKEN` or the key in its environment; only `GH_TOKEN` for calls naming that repository.
+**Why.** Minting in the workflow keeps the key out of the Python process and the build step entirely, which is the security rule of D136; a JSON map is one variable for any number of owners; writing the slug at build time keeps the page's CSP at `default-src 'self'` with no extra fetch.
+**Alternatives.** Minting inside `factory_tools` (the key would enter the build process); one variable per owner (unbounded env names); the slug in `snapshot.json` (the page would build the link in script).
+**Revert.** Revert #434's squash commit; the build returns to the O2 path.
