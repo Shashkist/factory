@@ -2091,3 +2091,21 @@ in force · factory · 2026-12-06 · revertible
 **Why.** The run's profile describes the run's own repository's label names, not another repository's, and an issue filed into someone else's queue should not enter their pick order unasked. No older exam is loosened.
 **Alternatives.** Loosen the #178 assertion to a subset (rejected: weakens an older exam; the spec does not require it); label cross-repository issues with the other repository's profile (needs a second profile read; not asked).
 **Revert.** Revert the exam correction and the #282 squash commit, and loosen #178 in a named exam commit.
+
+## D140 · #289: the flaky scan's readings of #171, day-sized run listings, and an attempt-aware `ci.flake_candidates`
+
+in force · factory · 2026-12-06 · revertible
+
+**Context.** #289 (follow-ups of #171, review round 2 of #285) asks for the scan's readings as a D-entry (criterion 7), day-sized run listings (criterion 2) and an attempt-aware facts metric (criterion 1). Criterion 2 contradicts three cases of `tests/acceptance/test_issue_171_flaky_scan.py` as written: `test_a_full_run_listing_that_reaches_into_the_window_gives_no_verdict` and `test_a_truncated_window_gives_no_verdict_in_a_dry_run_too` spread 1200 filler runs over nine days (about 133 a day, so day slices give a verdict), and `test_the_run_listing_is_date_filtered_from_the_window_start` asserts that every `run list` call's `--created` names the window start.
+**Decision.** The readings of `factory-tools flaky scan`:
+1. **p1** is a flake whose failing run is on the repository's default branch or in the Deploy workflow (`blocked`); every other flake over the threshold is p2.
+2. **A test is a job**: the name is `<workflow> / <job>`; a job failure that only repeats another job's (the `needs` rule) is not a failure.
+3. **The window** is whole UTC days of the runs' `createdAt`, both ends included.
+4. **Run listing**: one `run list --created <YYYY-MM-DD>` call per UTC day of the window, each with `--limit 1000`. Only a day whose listing comes back full (1000 runs) makes the scan refuse: exit 4, a stderr line with the word `truncated` naming that day, no write. A 7-day window of about 300 runs a day gives a verdict.
+5. **Incidents**: a closed issue labelled `type:incident` and `flake`, closed inside the window, whose body has a `Test: <name>` line, counts as one flake of that test unless one of its linked run ids is already counted.
+6. **`ci.flake_candidates`** (`retro collect`) counts distinct (workflowName, headSha) pairs with a `failure` run and a later `success` run, as before, plus every pair whose latest run is a re-run (`attempt` > 1) that ended `success` (its earlier attempt is read as the failure, as the scan's candidate groups do). Facts without an `attempt` field read attempt 1, so the #169 and #225 counts do not change.
+7. **The retro role** passes `--flaky` only when this run's scan exited 0 or 1; on exit 4, item 4 of the report says "no verdict" with the scan's reason. It passes the facts' `until` as `--today`. A `--flaky` file whose `tests` is not a list of objects is a usage error (exit 2, one line), not a traceback.
+**Older exams changed (criterion 2 requires it).** The exam-writer changes, in an exam-only commit, only these three #171 cases: the two truncated-window cases put their filler of more than 1000 runs on ONE day inside the window (their assertions, exit 4, `truncated`, no write and no "would open", stay); the date-filter case asserts that every `run list` call has `--created` naming one whole day inside the window and that the calls together cover every day from the window start to its end. No assertion of #169, #225 or #286 changes.
+**Why.** GitHub caps one listing at 1000 runs; a day slice keeps a busy repository scannable without missing runs, and a full day is still a refusal, never a silent gap. Counting re-runs that turned green makes the facts agree with what the scan finds.
+**Alternatives.** Halving a slice that comes back full (more calls, more code; a day of 1000 runs is rare); replacing the facts metric with the scan's flake count (needs job reads in `retro collect`, much slower).
+**Revert.** Revert the #289 squash commit and its exam commits; the #171 cases go back with them.
