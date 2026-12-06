@@ -219,3 +219,95 @@ def test_item_one_decides_own_repository_from_the_report_repo() -> None:
     facts = {"repo": "other/one", "previous_retro": {"actions": acts}}
     lines = rr._previous_lines(facts, "o/r")
     assert lines[0].startswith("- #3 ") and lines[1].startswith("- x/y#4 ")
+
+
+def _namespace(tmp_path: Path, report: Path) -> argparse.Namespace:
+    return argparse.Namespace(
+        repo="o/r", candidates=str(tmp_path / "c.json"), report=str(report),
+        dry_run=False, visibility="public",
+    )  # fmt: skip
+
+
+def test_with_actions_inserts_at_the_end_of_the_actions_section() -> None:
+    base = "## Actions\n\n- #1 (p1) Verify by: a\n\n## Notes\n\ntext\n\n## Watched\n\n- w\n"
+    out = rr._with_actions(base, ["- #2 (p1) Verify by: a"], ["- w2"])
+    assert out.index("- #1") < out.index("- #2") < out.index("## Notes") < out.index("## Watched")
+    assert out.endswith("- w\n- w2\n") and rr._listed_actions(out) == 2
+
+
+def test_with_actions_appends_to_an_actions_section_that_is_last() -> None:
+    out = rr._with_actions("## Actions\n\n- #1 (p1) Verify by: a\n", ["- #2 (p1) Verify by: a"], [])
+    assert out == "## Actions\n\n- #1 (p1) Verify by: a\n- #2 (p1) Verify by: a\n"
+
+
+def test_watched_lines_match_whole_and_a_title_with_a_priority_like_part_is_kept() -> None:
+    text = "## Watched\n\n- Trim (p1 users) x (p2, o/r; a.m <= 1)\n* Other (p0, o/r; b <= 2)\n"
+    c = {"title": "Trim (p1 users) x", "priority": "p2", "verify_by": "a.m  <=  1"}
+    assert rr._watch_line(c, "o/r") in rr._watched_lines(text)
+    assert rr._watch_line({**c, "title": "Trim"}, "o/r") not in rr._watched_lines(text)
+    assert rr._watch_line({**c, "priority": "p0"}, "o/r") not in rr._watched_lines(text)
+
+
+@pytest.mark.parametrize("bad", [5, True, ["a/b"], {"x": 1}])
+def test_a_repo_that_is_not_a_string_is_a_problem(bad: object) -> None:
+    good, problems = rr.parse_candidates([{**_cand("Odd"), "repo": bad}])
+    assert good == [] and problems == ["Odd: repo is not a string"]
+    assert rr.parse_candidates([{**_cand("Ok"), "repo": None}])[1] == []
+
+
+def test_a_non_string_repo_is_exit_2_and_nothing_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cands = [_cand("A"), {**_cand("B"), "repo": 5}]
+    code, text, calls = _run_actions(tmp_path, monkeypatch, cands)
+    assert code == 2 and calls == [] and text == "## 9. X\n\ntext\n"
+    err = capsys.readouterr().err
+    assert err.startswith("retro actions:") and "B" in err and "repo" in err
+
+
+def test_the_report_gets_each_action_line_right_after_its_create(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report = tmp_path / "r.md"
+    seen: list[str] = []
+
+    def fake(*args: str, stdin: str | None = None) -> str:
+        if args[:2] == ("issue", "list"):
+            return "[]"
+        if args[:2] == ("issue", "create"):
+            seen.append(report.read_text(encoding="utf-8"))
+            if len(seen) == 3:
+                raise KeyboardInterrupt
+        return f"https://github.com/o/r/issues/{len(seen)}\n"
+
+    (tmp_path / "c.json").write_text(json.dumps([_cand(f"T{i}") for i in range(5)]), "utf-8")
+    report.write_text("## 9. X\n", encoding="utf-8")
+    monkeypatch.setattr(rr, "_gh", fake)
+    with pytest.raises(KeyboardInterrupt):
+        rr.run_actions(_namespace(tmp_path, report))
+    assert [rr._listed_actions(t) for t in seen] == [0, 1, 2]
+    assert rr._listed_actions(report.read_text(encoding="utf-8")) == 2
+    assert not (tmp_path / "r.md.tmp").exists()
+
+
+def test_an_open_candidate_the_report_does_not_list_is_adopted_and_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "c.json").write_text(json.dumps([_cand(f"T{i}") for i in range(10)]), "utf-8")
+    report = tmp_path / "r.md"
+    report.write_text("## Actions\n\n- #1 (p1) Verify by: a.m <= 1\n", encoding="utf-8")
+    made: list[str] = []
+
+    def fake(*args: str, stdin: str | None = None) -> str:
+        if args[:2] == ("issue", "list"):
+            return json.dumps([{"number": n, "title": f"T{n - 1}"} for n in (1, 2)])
+        if args[:2] == ("issue", "create"):
+            made.append(args[5])
+        return f"https://github.com/o/r/issues/{10 + len(made)}\n"
+
+    monkeypatch.setattr(rr, "_gh", fake)
+    assert rr.run_actions(_namespace(tmp_path, report)) == 0
+    text = report.read_text(encoding="utf-8")
+    assert "- #2 (p1) Verify by: a.m <= 1" in text and text.count("\n- #") == 7
+    assert made == ["T2", "T3", "T4", "T5", "T6"]
+    assert rr._listed_numbers(text, "o/r") >= {("o/r", 1), ("o/r", 2)}

@@ -7,6 +7,7 @@ check of a finished report, and the action issues (at most 7, the rest as a Watc
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -219,24 +220,36 @@ def _gh(*args: str, stdin: str | None = None) -> str:
     return r.stdout
 
 
+# Optional candidate fields that reach a gh call or the report: strings when present.
+_TEXT_FIELDS = ("body", "repo", "public_title", "public_body")
+
+
 def parse_candidates(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
     """The candidates ranked (p0 first, ties in file order), and the problems found."""
     if not isinstance(raw, list):
         return [], ["the candidates file is not a JSON list"]
     bad, good = [], []
     for i, c in enumerate(raw):
-        title = str(c.get("title", "")).strip() if isinstance(c, dict) else ""
+        raw_title = c.get("title", "") if isinstance(c, dict) else ""
+        title = raw_title.strip() if isinstance(raw_title, str) else ""
         name = title or f"candidate {i + 1}"
         if not title:
-            bad.append(f"{name}: no title")
-        elif c.get("priority") not in RANK:
+            wrong = bool(raw_title) and not isinstance(raw_title, str)
+            bad.append(f"{name}: " + ("title is not a string" if wrong else "no title"))
+        elif not isinstance(c.get("priority"), str) or c["priority"] not in RANK:
             bad.append(f"{name}: priority is not p0, p1 or p2")
         elif not isinstance(c.get("verify_by"), str) or not _VERIFY.fullmatch(c["verify_by"]):
             bad.append(f"{name}: verify_by is not '<metric> <op> <value>'")
-        elif c.get("kind") is not None and c["kind"] not in KINDS:
+        elif c.get("kind") is not None and (
+            not isinstance(c["kind"], str) or c["kind"] not in KINDS
+        ):
             bad.append(f"{name}: kind is not methodology or code")
+        elif nope := next(
+            (k for k in _TEXT_FIELDS if c.get(k) is not None and not isinstance(c[k], str)), None
+        ):
+            bad.append(f"{name}: {nope} is not a string")
         else:
-            good.append(c)
+            good.append({**c, "title": title})
     return sorted(good, key=lambda c: RANK[c["priority"]]), bad
 
 
@@ -321,19 +334,40 @@ def _root(profile: str) -> Path:
         return Path.cwd().resolve()
 
 
+def _append_to_section(text: str, heading: re.Pattern[str], lines: list[str]) -> str | None:
+    """``text`` with ``lines`` at the end of the section of ``heading`` (None if it has none)."""
+    m = heading.search(text)
+    if not m:
+        return None
+    nxt = re.search(r"^#{1,6}\s", text[m.end() :], re.M)
+    end = m.end() + nxt.start() if nxt else len(text)
+    out = text[:end].rstrip("\n") + "\n" + "\n".join(lines) + "\n"
+    return out + ("\n" + text[end:] if end < len(text) else "")
+
+
 def _with_actions(text: str, opened: list[str], watched: list[str]) -> str:
-    """``text`` with the opened actions after item 9 and the Watched list as the last heading."""
-    m = _WATCHED.search(text)
-    head, tail = (text[: m.start()], text[m.start() :]) if m else (text, "")
+    """``text`` with the opened actions and the Watched entries at the end of their sections."""
     if opened:
-        if _ACTIONS.search(head):
-            head = head.rstrip("\n") + "\n" + "\n".join(opened) + "\n\n"
-        else:
+        done = _append_to_section(text, _ACTIONS, opened)
+        if done is None:
+            m = _WATCHED.search(text)
+            head, tail = (text[: m.start()], text[m.start() :]) if m else (text, "")
             head = head.rstrip("\n") + "\n\n## Actions\n\n" + "\n".join(opened) + "\n\n"
+            done = head + tail
+        text = done
     if watched:
-        tail = tail.rstrip("\n") + "\n" if tail else "## Watched\n\n"
-        tail += "\n".join(watched) + "\n"
-    return head + tail
+        done = _append_to_section(text, _WATCHED, watched)
+        if done is None:
+            done = text.rstrip("\n") + "\n\n## Watched\n\n" + "\n".join(watched) + "\n"
+        text = done
+    return text
+
+
+def _write_report(report: Path, text: str) -> None:
+    """Replace the report in one step, so a killed run leaves the old or the new file."""
+    tmp = report.with_name(report.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8", newline="\n")
+    os.replace(tmp, report)
 
 
 def _section(text: str, heading: re.Pattern[str]) -> list[str]:
@@ -350,16 +384,49 @@ def _listed_actions(text: str) -> int:
     return sum(1 for ln in _section(text, _ACTIONS) if _ITEM.match(ln))
 
 
-def _watched_titles(text: str) -> set[str]:
-    titles = set()
-    for ln in _section(text, _WATCHED):
-        m = re.match(r"^[-*]\s+(.*?) \(p\d", ln)
+def _action_line(repo: str, c: dict[str, Any], own: str, number: str, verify: str) -> str:
+    """The Actions line of an opened issue (the repository named when it is not ``own``)."""
+    mine = "" if repo.lower() == own.lower() else repo
+    return f"- {mine}#{number} ({c['priority']}) Verify by: {' '.join(verify.split())}"
+
+
+_ACTION_REF = re.compile(r"^(?:[-*]|\d+\.)\s+(?:([\w.-]+/[\w.-]+))?#(\d+)\b")
+
+
+def _listed_numbers(text: str, own: str) -> set[tuple[str, int]]:
+    """The (repository, number) of the issues the Actions section lists."""
+    out = set()
+    for ln in _section(text, _ACTIONS):
+        m = _ACTION_REF.match(ln)
         if m:
-            titles.add(m.group(1))
-    return titles
+            out.add(((m.group(1) or own).lower(), int(m.group(2))))
+    return out
+
+
+def _watched_lines(text: str) -> set[str]:
+    """The Watched entries without their bullet."""
+    out = set()
+    for ln in _section(text, _WATCHED):
+        m = re.match(r"^[-*]\s+(.*?)\s*$", ln)
+        if m:
+            out.add(m.group(1))
+    return out
+
+
+def _watch_line(c: dict[str, Any], repo: str) -> str:
+    """The Watched entry written for a candidate (after its bullet)."""
+    return f"{c['title']} ({c['priority']}, {repo}; {' '.join(c['verify_by'].split())})"
 
 
 def run_actions(args: Any) -> int:
+    try:
+        return _run_actions(args)
+    except OSError as exc:  # a report that cannot be written
+        print(f"retro actions: cannot write the report: {exc}", file=sys.stderr)
+        return 1
+
+
+def _run_actions(args: Any) -> int:
     try:
         raw = json.loads(Path(args.candidates).read_text(encoding="utf-8"))
         report = Path(args.report)
@@ -391,34 +458,47 @@ def run_actions(args: Any) -> int:
             if isinstance(pub, str):
                 return _usage(f"retro actions: nothing posted. {pub}")
             texts[id(c)] = pub
-    known: dict[str, set[str]] = {}
+    known: dict[str, dict[str, int | None]] = {}  # repo -> title -> number (None: not open yet)
     todo = []
-    already = _listed_actions(text)
-    watched_before = _watched_titles(text)
+    adopt: list[tuple[str, dict[str, Any], int]] = []  # open, made by a run killed before listing
+    listed = _listed_numbers(text, args.repo)
+    watched_before = _watched_lines(text)
     try:
         for c in ranked:
             repo = _target(c, args.repo)
             if repo.lower() not in (args.repo.lower(), FACTORY_REPO.lower()):
                 print(f"retro actions: refused {repo}: not the reviewed repo", file=sys.stderr)
                 continue
-            if c["title"] in watched_before:
-                continue
             if repo not in known:
                 out = _gh(
                     "issue", "list", "-R", repo, "--label", LABEL, "--limit", "1000",
                     "--json", "number,title",
                 )  # fmt: skip
-                known[repo] = {str(i.get("title")) for i in json.loads(out or "[]")}
+                known[repo] = {
+                    str(i.get("title")).strip(): i.get("number") for i in json.loads(out or "[]")
+                }
             title, text_sent = texts[id(c)]
-            if title not in known[repo]:
-                known[repo].add(title)
+            if title in known[repo]:
+                number = known[repo][title]
+                known[repo][title] = None
+                if isinstance(number, int) and (repo.lower(), number) not in listed:
+                    listed.add((repo.lower(), number))
+                    adopt.append((repo, c, number))
+            elif _watch_line(c, repo) in watched_before:
+                known[repo][title] = None
+            else:
+                known[repo][title] = None
                 todo.append((repo, c, title, text_sent))
     except (RuntimeError, ValueError) as exc:
         return _usage(f"retro actions: {exc}")
-    opened, watched = [], []
-    room = max(MAX_ACTIONS - already, 0)
+    watched: list[str] = []
+    room = max(MAX_ACTIONS - _listed_actions(text) - len(adopt), 0)
+    if not args.dry_run and adopt:
+        lines = [_action_line(repo, c, args.repo, str(n), c["verify_by"]) for repo, c, n in adopt]
+        text = _with_actions(text, lines, [])
+        _write_report(report, text)
     for repo, c, _, _ in todo[room:]:
-        watched.append(f"- {c['title']} ({c['priority']}, {repo}; {c['verify_by'].strip()})")
+        watched.append("- " + _watch_line(c, repo))
     code = 0
     labelled: set[str] = set()
     for repo, c, title, text_sent in todo[:room]:
@@ -445,15 +525,16 @@ def run_actions(args: Any) -> int:
         except RuntimeError as exc:
             print(f"retro actions: {exc}", file=sys.stderr)
             code = 1
-            watched.append(f"- {c['title']} ({c['priority']}, {repo}; {verify})")
+            watched.append("- " + _watch_line(c, repo))
             continue
         m = _ISSUE_URL.search(url)
         ref = f"{repo}#{m.group(1)}" if m else repo
         print(f"opened {ref} {title}")
-        mine = "" if repo.lower() == args.repo.lower() else repo
-        opened.append(f"- {mine}#{m.group(1) if m else '?'} ({c['priority']}) Verify by: {verify}")
-    if not args.dry_run and (opened or watched):
-        report.write_text(_with_actions(text, opened, watched), encoding="utf-8", newline="\n")
+        line = _action_line(repo, c, args.repo, m.group(1) if m else "?", verify)
+        text = _with_actions(text, [line], [])
+        _write_report(report, text)
+    if not args.dry_run and watched:
+        _write_report(report, _with_actions(text, [], watched))
     return code
 
 
