@@ -206,7 +206,7 @@ def asked_private() -> frozenset[str]:
 
 
 def redact_private(
-    events: list[dict[str, Any]], asked: frozenset[str] = frozenset()
+    events: list[dict[str, Any]], asked: frozenset[str]
 ) -> list[dict[str, Any]]:
     """Step events of a repository that is private by the list or by `asked` lose the issue
     title, the detail and the agent name

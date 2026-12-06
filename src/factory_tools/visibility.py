@@ -13,7 +13,7 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
-GH_TIMEOUT = 60  # seconds
+GH_TIMEOUT = 10  # seconds: shorter than the publish watchdog (45), so a hung gh fails closed
 TOKEN_VAR = "FACTORY_PRIVATE_READ_TOKEN"  # the dashboard's read token is never used here
 
 

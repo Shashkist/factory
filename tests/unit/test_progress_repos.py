@@ -181,7 +181,9 @@ def test_add_stores_the_full_default_name(tmp_path: Path, monkeypatch: pytest.Mo
     assert f'"repo": "{LF}"' in ev.read_text(encoding="utf-8")
 
 
-def run_file(args: list[str], env: dict[str, str], flags: list[str] | None = None) -> None:
+def run_file(
+    args: list[str], env: dict[str, str], flags: list[str] | None = None
+) -> "subprocess.CompletedProcess[str]":
     r = subprocess.run(
         [sys.executable, *(flags or []), progress.__file__, *args],
         env=env,
@@ -190,6 +192,7 @@ def run_file(args: list[str], env: dict[str, str], flags: list[str] | None = Non
         timeout=60,
     )
     assert r.returncode == 0 and "factory_progress" not in r.stderr, r.stderr
+    return r
 
 
 def test_progress_runs_as_a_plain_file_without_site_packages(tmp_path: Path) -> None:
@@ -198,7 +201,15 @@ def test_progress_runs_as_a_plain_file_without_site_packages(tmp_path: Path) -> 
     env.pop("PYTHONPATH", None)
     env.pop("LF_REPOS_FILE", None)
     run_file(["pass-start"], env, ["-S"])
-    run_file(["render", "--out", str(out)], env, ["-S"])
+    empty = tmp_path / "nopath"  # no gh on PATH: the child fails closed offline
+    empty.mkdir()
+    env["PATH"] = str(empty)
+    r = run_file(["render", "--out", str(out)], env, ["-S"])
+    lines = r.stderr.splitlines()
+    assert len(lines) == 2 and all(
+        line.startswith("warning: visibility of ") and " not read, treated as private: " in line
+        for line in lines
+    ), r.stderr
     assert out.exists()
 
 

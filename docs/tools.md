@@ -148,6 +148,8 @@ The view also carries a public `source` object, `{"agent", "host"}`, the runner 
 
 Push the rendered live view with a key that can write only that file. Options: `--key` (required, the key file), `--host` (required), `--force`, `--min-age` (seconds since the last push).
 
+`progress publish` renders first, so it asks the visibility question too (`gh repo view <name> --json visibility`, once per listed name per render, before the `--min-age` check), with the same fail-closed rule as `progress render`; each `gh` call times out after 10 seconds.
+
 ```
 factory-tools progress publish --key KEYFILE --host root@HOST --min-age 30
 ```
