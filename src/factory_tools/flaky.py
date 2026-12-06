@@ -102,7 +102,7 @@ def graph_of(text: str) -> Graph | None:
             needs = [need] if isinstance(need, str) else list(need)
             out[str(jid)] = (str(j.get("name") or ""), [str(n) for n in needs])
         return out
-    except (yaml.YAMLError, AttributeError, KeyError, TypeError):
+    except (yaml.YAMLError, AttributeError, KeyError, TypeError, ValueError):
         return None
 
 
@@ -115,7 +115,7 @@ def uses_of(text: str) -> dict[str, str]:
             for jid, j in yaml.safe_load(text)["jobs"].items()
             if j.get("uses")
         }
-    except (yaml.YAMLError, AttributeError, KeyError, TypeError):
+    except (yaml.YAMLError, AttributeError, KeyError, TypeError, ValueError):
         return {}
 
 

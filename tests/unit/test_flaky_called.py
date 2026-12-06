@@ -75,6 +75,28 @@ def test_uses_of_lists_the_calling_jobs_only() -> None:
     assert flaky.uses_of(": not yaml: [") == {}
 
 
+BAD_DATE = "env:\n  D: 2026-13-45\n"  # GitHub reads a string; PyYAML raises ValueError
+
+
+def test_a_scalar_pyyaml_cannot_build_is_an_unparsed_file_not_a_crash() -> None:
+    assert flaky.graph_of(BAD_DATE + CALLER) is None
+    assert flaky.uses_of(BAD_DATE + CALLER) == {}
+    called = flaky.graph_of(BAD_DATE + CALLED)
+    assert called is None
+    g = flaky.graph_of(CALLER)
+    both = [
+        timed("acceptance / exam", "failure", "09:00", "09:10"),
+        timed("acceptance / gate", "failure", "09:11", "09:12"),
+    ]
+
+    def bad(jid: str) -> tuple[bool, Any]:
+        return (jid == "acceptance"), called
+
+    assert flaky._repeats(both[1], both, lambda: g, bad)  # timing
+    assert not flaky._repeats(both[0], both, lambda: g, bad)
+    assert flaky._repeats(both[1], both, lambda: None, bad)  # the caller unparsed: timing too
+
+
 def test_the_scan_reads_a_called_file_locally_and_remotely_once_and_an_error_is_unread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
