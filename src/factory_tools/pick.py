@@ -76,19 +76,21 @@ def _rank(labels: set[str], names: dict[str, str] | None = None) -> int:
     return NO_PRIORITY
 
 
-def _label_names(profile_path: str) -> dict[str, str]:
-    """The label names: `labels` of the profile over the defaults. Read leniently, so a
-    profile that fails validation elsewhere still names its labels."""
-    names = dict(DEFAULT_LABELS)
+def read_labels(profile_path: str | Path) -> dict[str, str]:
+    """The `labels` map of the profile, read leniently (a profile that fails validation
+    elsewhere still names its labels): only non-empty string values, {} when unreadable."""
     try:
         data = yaml.safe_load(Path(profile_path).read_text(encoding="utf-8"))
         given = data["labels"]
-        for key in names:
-            if isinstance(given.get(key), str) and given[key]:
-                names[key] = given[key]
+        return {k: v for k, v in given.items() if isinstance(v, str) and v}
     except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError):
-        pass
-    return names
+        return {}
+
+
+def _label_names(profile_path: str) -> dict[str, str]:
+    """The label names: `labels` of the profile over the defaults."""
+    given = read_labels(profile_path)
+    return {key: given.get(key, name) for key, name in DEFAULT_LABELS.items()}
 
 
 def _debt_config(profile_path: str) -> profile.Debt | None:

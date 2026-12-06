@@ -16,7 +16,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from factory_tools import lessons, retro
+from factory_tools import lessons, pick, retro
 from factory_tools import profile as profile_mod
 
 TITLES = (
@@ -256,14 +256,13 @@ def parse_candidates(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
 _MISSING_LABEL = re.compile(r"could not add label: '(.*)' not found")
 
 
-def _issue_labels(c: dict[str, Any], own: bool, prof: Any) -> list[str]:
-    """The labels of an opened issue: ready and type only in the own repository."""
+def _issue_labels(c: dict[str, Any], own: bool, names: dict[str, str]) -> list[str]:
+    """The labels of an opened issue: ready and type only in the own repository. `names` is
+    the lenient `labels` map of the profile (as `pick` reads it)."""
     labels = [LABEL, f"priority:{c['priority']}"]
     if own:
-        names = prof.labels if prof else {}
-        kind = c.get("type") or "feature"
-        default = "type:feature" if kind == "feature" else f"type:{kind}"
-        labels += [names.get("ready", "status:ready"), names.get(kind, default)]
+        kind = str(c.get("type") or "feature").removeprefix("type:") or "feature"
+        labels += [names.get("ready", pick.READY), names.get(kind, f"type:{kind}")]
     return labels
 
 
@@ -277,7 +276,7 @@ def _create_issue(repo: str, title: str, labels: list[str], body: str) -> str:
             return _gh(*args, "--body-file", "-", stdin=body)
         except RuntimeError as exc:
             m = _MISSING_LABEL.search(str(exc))
-            if not m or m.group(1) not in labels:
+            if not m or m.group(1) not in labels or m.group(1) == LABEL:
                 raise
             labels = [lb for lb in labels if lb != m.group(1)]
             print(f"retro actions: warning: label {m.group(1)} not in {repo}", file=sys.stderr)
@@ -532,7 +531,7 @@ def _run_actions(args: Any) -> int:
     code = 0
     labelled: set[str] = set()
     pp = Path(getattr(args, "profile", profile_mod.DEFAULT_PATH))
-    prof = profile_mod.load_profile(pp)[0] if pp.is_file() else None
+    names = pick.read_labels(pp)
     for repo, c, title, text_sent in todo[:room]:
         if args.dry_run:
             print(f"would open {repo} {title}")
@@ -550,7 +549,7 @@ def _run_actions(args: Any) -> int:
                 if "already exists" not in str(exc):
                     print(f"retro actions: warning: {exc}", file=sys.stderr)
         try:
-            labels = _issue_labels(c, repo.lower() == args.repo.lower(), prof)
+            labels = _issue_labels(c, repo.lower() == args.repo.lower(), names)
             url = _create_issue(repo, title, labels, body)
         except RuntimeError as exc:
             print(f"retro actions: {exc}", file=sys.stderr)
