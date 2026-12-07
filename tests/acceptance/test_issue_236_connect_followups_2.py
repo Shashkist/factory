@@ -38,6 +38,9 @@ from test_issue_133_runner import World as RunWorld
 from test_issue_133_runner import issue as run_issue
 from test_issue_152_connect_followups import W, prs
 
+# Starts or stops process trees: one xdist worker runs these (#352).
+pytestmark = pytest.mark.xdist_group("process-trees")
+
 NOT_VALID = re.compile(r"not (?:a )?valid|invalid", re.I)
 
 

@@ -19,8 +19,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
 from test_issue_133_runner import READY, REPO, issue
 from test_issue_140_runner import OWorld
+
+# Starts or stops process trees: one xdist worker runs these (#352).
+pytestmark = pytest.mark.xdist_group("process-trees")
 
 SWITCH = "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS"
 WHOLE = "OPENCODE_DISABLE_CLAUDE_CODE"

@@ -16,6 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from test_issue_309_opencode_no_home_skills import (
     BROKEN_SKILL,
     ROOT,
@@ -23,6 +24,9 @@ from test_issue_309_opencode_no_home_skills import (
     WHOLE,
     SWorld,
 )
+
+# Starts or stops process trees: one xdist worker runs these (#352).
+pytestmark = pytest.mark.xdist_group("process-trees")
 
 EXTERNAL = "OPENCODE_DISABLE_EXTERNAL_SKILLS"
 

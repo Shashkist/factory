@@ -66,7 +66,7 @@ def without_parallel_options(argv: list[str]) -> list[str]:
     while i < len(argv):
         if argv[i : i + 2] == ["-p", "xdist"] or argv[i : i + 2] == ["--dist", "loadgroup"]:
             i += 2
-        elif argv[i] == "-n" and i + 1 < len(argv):
+        elif argv[i] == "-n" and i + 1 < len(argv) and re.fullmatch(r"auto|\d+", argv[i + 1]):
             i += 2
         elif argv[i] == "--dist=loadgroup" or re.fullmatch(r"-n(auto|\d+)", argv[i]):
             i += 1
