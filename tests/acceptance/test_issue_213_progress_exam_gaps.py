@@ -27,6 +27,9 @@ from pathlib import Path
 import pytest
 from helpers import env
 
+# Starts or stops process trees: one xdist worker runs these (#352).
+pytestmark = pytest.mark.xdist_group("process-trees")
+
 ALLOWED = "https://github.com/Shashkist/factory/pull/7"
 LEAK = "leakmark"
 

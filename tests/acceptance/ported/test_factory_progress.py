@@ -23,6 +23,9 @@ import pytest
 from factory_tools import hook_io as _hook_io
 from factory_tools import progress as fp
 
+# Starts or stops process trees: one xdist worker runs these (#352).
+pytestmark = pytest.mark.xdist_group("process-trees")
+
 
 @pytest.fixture(autouse=True)
 def events_file(tmp_path, monkeypatch):
