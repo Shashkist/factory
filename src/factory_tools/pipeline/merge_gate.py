@@ -782,14 +782,24 @@ def _reapproves(v: tuple[int, str, str, str], nxt: tuple[int, str, str, str]) ->
 
 
 def _re_approved(
-    v: tuple[int, str, str, str], nxt: tuple[int, str, str, str], oids: list[str]
+    v: tuple[int, str, str, str],
+    nxt: tuple[int, str, str, str],
+    oids: list[str],
+    after: tuple[int, str, str, str] | None = None,
 ) -> bool:
-    """Two APPROVEs of one round, both marked as a rebase of the same base, the second later."""
+    """Two APPROVEs of one round, both marked as a rebase of the same base, the second later.
+
+    D98: the first sha must sit before the second in the commit list. D141: when neither sha is
+    listed (a later rebase replaced both), the pair counts if the very next verdict `after` is an
+    APPROVE whose rebase marker names the second sha.
+    """
     if v[0] != nxt[0] or v[1] != "APPROVE" or nxt[1] != "APPROVE" or not v[3] or not nxt[3]:
         return False
     if not (v[3].startswith(nxt[3]) or nxt[3].startswith(v[3])):
         return False
     at = [next((i for i, o in enumerate(oids) if o.startswith(x[2])), -1) for x in (v, nxt)]
+    if at == [-1, -1]:
+        return after is not None and _reapproves(nxt, after)
     return 0 <= at[0] < at[1]
 
 
@@ -1282,8 +1292,9 @@ def decide(
         tail = verdicts[max(0, min(at_limit, first_extra - 1)):]
         oids = [c["oid"].lower() for c in pr.get("commits") or []]
         again: list[bool] = []
-        for v, nxt in zip(tail, tail[1:], strict=False):
-            again.append(_re_approved(v, nxt, oids) and not (again and again[-1]))
+        for i, (v, nxt) in enumerate(zip(tail, tail[1:], strict=False)):
+            after = tail[i + 2] if i + 2 < len(tail) else None
+            again.append(_re_approved(v, nxt, oids, after) and not (again and again[-1]))
         for (v, nxt), re in zip(zip(tail, tail[1:], strict=False), again, strict=True):
             if v[1] != "CHANGES" and not (re or _reapproves(v, nxt)):
                 reasons.append(f"review round {v[0]} was not a CHANGES verdict, more followed")
