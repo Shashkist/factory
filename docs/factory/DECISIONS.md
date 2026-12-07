@@ -2159,3 +2159,11 @@ in force · factory · 2026-12-07 · revertible
 **Why.** Same cases, one junit file, the gate unchanged; serialising only the process-tree exams avoids the "node down" seen with `-n 8` on Windows while the rest spread over the 4 cores.
 **Alternatives.** `--dist loadfile` (keeps files whole but lets two process-tree exams run side by side); making each process-tree exam safe for parallel runs (larger, per exam); upgrading xdist past 3.8 (no such release yet).
 **Revert.** Revert the #352 squash commit and its exam commit: the command goes serial again and the #61 case returns to the full word-for-word pin.
+
+### D144 amendment 1 · #352 ships as three pull requests (exam integrity: exam and CI surface never in one PR)
+
+**Context.** PR #453 (exam 6927dcd, code 265fea8) is green except exam-integrity: `PR changes the exam together with the CI surface` (the code changes `.github/workflows/ci.yml`). Code first cannot pass: the #61 case pins the old command word for word. Exam first cannot pass either: the #352 exam reads the new `ci.yml` and the JUnit gate refuses skips.
+**Decision.** #352 ships as D25 amendment 1 and D27 did, reusing the commits of #453: (A) exam only, `Part of #352`: 6927dcd without `test_issue_352_parallel_acceptance.py` (the `xdist_group` marker registration in `pytest.ini`, the module markers on the 13 process-tree exams, the #61 loosening named in D144 point 4); all of it passes on today's serial command. (B) code only, `Part of #352`: 265fea8 (`ci.yml`, `pyproject.toml`, `uv.lock`, `docs/ci.md`), after A merges; its reviewer also runs the #352 exam file from 6927dcd against B's head. (C) exam only, `Closes #352`: `test_issue_352_parallel_acceptance.py` from 6927dcd unchanged, after B merges. PR #453 is closed in favour of A.
+**Why.** The rule is the point of exam integrity (D34); splitting keeps every exam as strict and each PR green on its own.
+**Alternatives.** `--bootstrap` (only for a base without the judge); narrowing the CI surface (loosens the #1 rule).
+**Revert.** As D144; between A and C only the markers and the #61 loosening are on main, both inert under the serial command.
