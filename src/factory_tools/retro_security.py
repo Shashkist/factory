@@ -21,6 +21,8 @@ from typing import Any
 
 import yaml
 
+from factory_tools.retro_collect import _OPS
+
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _WORKFLOW = re.compile(
     r"^\.github/(?:workflows/[^/]+|actions/(?:.+/)?action)\.ya?ml$"
@@ -436,10 +438,12 @@ def candidates(findings: list[str], visibility: str) -> list[dict[str, str]]:
         key = kind.replace("-", "_")
         out.append(
             {
-                "title": f"security: fix {kind} findings",
+                "title": f"security: no new {kind} findings in the next period",
                 "priority": "p2",
                 "verify_by": f"security.counts.{key} == 0",
                 "body": f"The retro security pass found {counts[key]} {kind} finding(s). "
+                "The number counts findings added since the recorded head, "
+                "not findings left in the tree. "
                 "Run `factory-tools retro security` for the list.",
                 "kind": "code",
             }
@@ -449,7 +453,20 @@ def candidates(findings: list[str], visibility: str) -> list[dict[str, str]]:
 
 def merge_facts(current: dict[str, Any], head: str, findings: list[str]) -> str:
     """The facts file text with the key ``security`` set (sorted keys, trailing newline)."""
-    data = {**current, "security": {"head": head, "counts": count_kinds(findings)}}
+    counts = count_kinds(findings)
+    data = {**current, "security": {"head": head, "counts": counts}}
+    prev = data.get("previous_retro")
+    for a in prev.get("actions", []) if isinstance(prev, dict) else []:
+        v = a.get("verify_by") if isinstance(a, dict) else None
+        if not isinstance(v, dict) or not str(v.get("metric", "")).startswith("security."):
+            continue
+        cur: Any = data["security"]
+        for part in str(v["metric"]).split(".")[1:]:
+            cur = cur.get(part) if isinstance(cur, dict) else None
+        if isinstance(cur, bool) or not isinstance(cur, int | float):
+            continue
+        v["current"] = cur
+        v["met"] = _OPS[v["op"]](cur, v["value"])
     return json.dumps(data, sort_keys=True, indent=2) + "\n"
 
 
