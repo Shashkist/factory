@@ -1028,8 +1028,10 @@ def _commit_files(run: claims.Run, repo: str | None, oid: str) -> dict[str, Any]
         page, pos = decoder.raw_decode(text, pos)
         if not isinstance(page, dict):
             raise ValueError("a page is not an object")
-        files = page.get("files") or []
-        if not isinstance(files, list) or not all(_is_file_entry(f) for f in files):
+        files = page.get("files")
+        if not isinstance(files, list):
+            raise ValueError("a page has no files list")
+        if not all(_is_file_entry(f) for f in files):
             raise ValueError("a file entry has no file name")
         merged.extend(files)
         if parents is None and "parents" in page:
@@ -1051,7 +1053,8 @@ def _is_file_entry(f: Any) -> bool:
     return (
         isinstance(f, dict)
         and isinstance(f.get("filename"), str)
-        and isinstance(f.get("previous_filename") or "", str)
+        and bool(f["filename"])
+        and isinstance(f.get("previous_filename", ""), str)
     )
 
 
