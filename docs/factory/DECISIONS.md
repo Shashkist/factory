@@ -1613,6 +1613,14 @@ Decides: #346 round 3
 
 Round 2 approved b45a848. The branch was then rebased onto main e90bc9e (#351 D117, #347 D115): the code and exam commits are unchanged (range-diff `=`), only the D116 append moved after D115. Round 3 re-approves the rebased head. Round 2 notes are in #354.
 
+**Amendment 2 (#354: file list pages and entries; review round 1 of #456).**
+Decides: #456 round 2
+
+1. Item 2 is stricter: a commit's file list counts as read only when every page is a JSON object whose `files` is a list (a missing, null, falsy or non-list `files`, on any page, holds; only an explicit `"files": []` is a commit with no files), and a file entry needs a non-empty string `filename` and a `previous_filename` that is absent or a string.
+2. Status correction: the context line's "D114 (#225) and D115 (#235) are in review" is out of date; both are on main.
+3. Items 5 and 6 of #354 (the #222 exam's unreadable-page cases naming the commit; the 120 s `Gate.command` timeout of its 100/105-commit cases, which five cases hit exactly on a loaded Windows laptop while CI passes them) are exam-only changes and go to #457 with the review round 1 notes; they do not block #354, whose code does not change those cases.
+Revert: with the #354 squash commit; item 2 of D116 then reads as before.
+
 ## D119 · #236: repos connect follow-ups 2
 in force · factory · 2026-12-04 · revertible
 
