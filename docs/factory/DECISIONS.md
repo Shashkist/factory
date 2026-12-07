@@ -2119,3 +2119,13 @@ in force · factory · 2026-12-06 · revertible
 **Why.** The later rebase's re-approval names the pair's second sha, so the chain of reviewed code stays unbroken without the shas being in the list; re-sequencing to a new PR (D56, D99 amendment 1) costs a full review of unchanged code.
 **Alternatives.** Look the shas up with `git` reachability or `compare` calls (more API reads, and a force-pushed sha may be gone); accept any APPROVE after the pair (loses the link to the reviewed code).
 **Revert.** Revert the #295 squash commit and its exam commit; the gate holds such pairs again.
+
+## D142 · #339: `retro due` parses the full `closedAt` timestamp; a symlinked `.factory` stays followed; the README goes to its own repository
+
+in force · factory · 2026-12-07 · revertible
+
+**Context.** Review round 2 of #337 (#218) left items 4 and 6 of #339 open: `retro due` cuts `closedAt` to 10 characters, so `2026-12-01garbage` counts as 2026-12-01; `load_context` resolves the profile path, so a symlinked `.factory` moves the repository root to the link's target; and the README commit rule (FACTORY step 0, the skill's orient) does not say which repository's commit starts which clock when a pass covers several repositories.
+**Decision.** (1) Item 4: `retro due` parses the whole `closedAt` value as an ISO 8601 timestamp (`Z` or an offset; GitHub's form is `2026-12-01T10:00:00Z`) and takes its UTC date; a value that does not parse whole is no verdict (exit 4, a reason that names the count of bad entries, never a raw value longer than the timestamp). (2) Item 6, symlink: no code change; a symlinked `.factory` is the owner's own layout, `retro due` only reads a date there and writes nothing, so following it is kept and documented in `docs/tools.md`. (3) Item 6, README: each repository's retro clock is that repository's own `README.md`, written and committed in that repository's own clone, on its default branch, as a state commit; a pass over several repositories writes one README per repository that lacks one, never one for all.
+**Why.** The full parse is what GitHub sends and turns a truncated or corrupted reply into no verdict instead of a wrong count. Refusing a symlink would break a working layout for no safety gain (read-only, inside the owner's checkout).
+**Alternatives.** Keep the 10-character cut and only check its shape (still accepts `2026-12-01garbage`); refuse a `.factory` that resolves outside the root (safer against a planted link, but the profile is already trusted code-adjacent config).
+**Revert.** Revert the #339 squash commit; for (2) and (3) edit this entry and `docs/tools.md`.
