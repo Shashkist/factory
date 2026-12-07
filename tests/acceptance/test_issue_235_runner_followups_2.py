@@ -45,6 +45,9 @@ from helpers import ROOT
 from test_issue_133_runner import READY, REPO, SITECUSTOMIZE, files, issue, lines
 from test_issue_160_runner_followups import World160, argv_once, decode_systemd_quoted
 
+# Starts or stops process trees: one xdist worker runs these (#352).
+pytestmark = pytest.mark.xdist_group("process-trees")
+
 MISSING = "no-such-folder-235"
 
 FAKE_LAUNCHCTL_LOGGING = '''\

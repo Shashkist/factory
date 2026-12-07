@@ -16,6 +16,9 @@ from pathlib import Path
 
 import pytest
 
+# Starts or stops process trees: one xdist worker runs these (#352).
+pytestmark = pytest.mark.xdist_group("process-trees")
+
 SRC = Path(__file__).resolve().parents[2] / "src"
 
 PAYLOAD = {

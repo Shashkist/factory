@@ -107,6 +107,9 @@ import pytest
 from helpers import env
 from test_issue_12_claims import SITECUSTOMIZE
 
+# Starts or stops process trees: one xdist worker runs these (#352).
+pytestmark = pytest.mark.xdist_group("process-trees")
+
 FAKE = Path(__file__).resolve().parent / "fake_gh_retro_collect.py"
 REPO = "Shashkist/factory"
 TODAY = "2026-12-01"

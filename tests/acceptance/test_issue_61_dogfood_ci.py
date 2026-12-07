@@ -59,9 +59,28 @@ EXAM_COMMAND = (
 )
 
 
+def without_parallel_options(argv: list[str]) -> list[str]:
+    """Drop only the #352 parallel options: `-p xdist`, `-n <workers>`, `--dist loadgroup`."""
+    out: list[str] = []
+    i = 0
+    while i < len(argv):
+        if argv[i : i + 2] == ["-p", "xdist"] or argv[i : i + 2] == ["--dist", "loadgroup"]:
+            i += 2
+        elif argv[i] == "-n" and i + 1 < len(argv):
+            i += 2
+        elif argv[i] == "--dist=loadgroup" or re.fullmatch(r"-n(auto|\d+)", argv[i]):
+            i += 1
+        else:
+            out.append(argv[i])
+            i += 1
+    return out
+
+
 def test_acceptance_test_command_is_exactly_the_hardened_exam_command():
+    # #352 adds the parallel workers (`-p xdist -n .. --dist loadgroup`) and nothing else:
+    # every other word of the hardened command stays, in order.
     cmd = str((job("acceptance").get("with") or {}).get("test-command", ""))
-    assert shlex.split(cmd) == shlex.split(EXAM_COMMAND), cmd
+    assert without_parallel_options(shlex.split(cmd)) == shlex.split(EXAM_COMMAND), cmd
 
 
 def test_junit_file_matches_the_junitxml_path():

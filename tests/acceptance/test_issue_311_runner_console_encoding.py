@@ -27,6 +27,9 @@ import pytest
 from test_issue_133_runner import READY, issue
 from test_issue_140_runner import OWorld
 
+# Starts or stops process trees: one xdist worker runs these (#352).
+pytestmark = pytest.mark.xdist_group("process-trees")
+
 ARROW = "→"
 QUOTES = "“" + "quoted" + "”"
 CHECK = "✓"

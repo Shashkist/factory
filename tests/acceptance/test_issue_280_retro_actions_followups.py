@@ -32,6 +32,9 @@ from helpers import ROOT, env, run_module
 from test_issue_12_claims import SITECUSTOMIZE
 from test_issue_170_retro_role import FACTORY, FAKE, REPO, World, facts, init
 
+# Starts or stops process trees: one xdist worker runs these (#352).
+pytestmark = pytest.mark.xdist_group("process-trees")
+
 KILLER = Path(__file__).resolve().parent / "fake_gh_retro_actions_killed.py"
 VERIFY = "prs.past_limit_merges <= 1"
 ROLES5 = ("exam-writer", "implementer", "researcher", "retro", "reviewer")

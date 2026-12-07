@@ -60,6 +60,9 @@ from test_issue_133_runner import READY, REPO, World, issue
 
 from factory_tools import progress, retro_collect
 
+# Starts or stops process trees: one xdist worker runs these (#352).
+pytestmark = pytest.mark.xdist_group("process-trees")
+
 CLOCK_PATCH = '''
 
 import time as _clock
