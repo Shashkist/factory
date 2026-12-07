@@ -2150,6 +2150,16 @@ Decides: #304 round 2
 **Alternatives.** Counting findings at HEAD for the workflow kinds (larger, new scan); judging in `retro collect` by running the scan there (couples collect to git scanning).
 **Revert.** Drop this amendment with the #304 squash commit; D143 stays as written.
 
+### D143 amendment 2 · #304 review round 2 (the last round): the security command runs before the report skeleton; merged candidates take the priority rule
+
+Decides: #304 round 3
+
+**Context.** Review round 2 of PR #455 (CHANGES at 320fa7e, the last round of the limit): the tool re-judges security actions after `--facts`, but the retro agent runs `retro report init --facts` in step 1 and decides reopening in item 2.1, while `retro security --facts` runs only in step 4, so a real pass still prints "unknown" for a security action. Non-blocking: the candidates file writes every candidate at p2, so a committed secret in a private repository lands behind every p1 and can fall under Watched.
+**Decision.** The manager fixes it on the same branch in one commit outside the exam: the retro agent (and the generated OpenCode copy) runs the step 4 security command in step 1, before `retro report init`, and keeps its lines and candidates file for step 4 (step 4 runs it only when step 1 did not, as in a resumed report); the retro skill says the agent runs it before the skeleton. Merged candidates take their priority by the role's rule (a `secret` or `dependency` candidate kept in a private repository is p0). A fresh reviewer verifies the fix as round 3, past the limit of 2, decided here. No exam case pins the order: the role text is prose read by an agent; an exam case for the order, and the other round 2 notes (submodule removal exits 4, `merge_facts` reusing `retro_collect._lookup` and refusing an action without `op`/`value`, "Offline and read-only" wording), go to #452.
+**Why.** The fix is a step order in prose; a fourth PR and an exam round trip for it cost more than a verified fix and a follow-up.
+**Alternatives.** A `-3` branch with an exam case first (L1), then the fix (one more full CI and review cycle); having `retro report init` run the security merge itself (couples init to git scanning).
+**Revert.** Drop this amendment with the #304 squash commit; D143 amendment 1 stays.
+
 ## D144 · #352: the acceptance exam runs in xdist workers with `--dist loadgroup`; process-tree exams share one group; pytest capped below 9.2
 
 in force · factory · 2026-12-07 · revertible
