@@ -17,7 +17,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from helpers import env
+
+# Starts or stops process trees: one xdist worker runs these (#352).
+pytestmark = pytest.mark.xdist_group("process-trees")
 
 LF = "Shashkist/Learning_factory"
 FACTORY = "Shashkist/factory"

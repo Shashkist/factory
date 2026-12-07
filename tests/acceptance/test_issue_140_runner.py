@@ -60,6 +60,9 @@ from test_issue_133_runner import (
     lines,
 )
 
+# Starts or stops process trees: one xdist worker runs these (#352).
+pytestmark = pytest.mark.xdist_group("process-trees")
+
 SECRETS = {
     "GH_TOKEN": "fake-secret-value-gh-0001",
     "GITHUB_TOKEN": "fake-secret-value-github-0002",

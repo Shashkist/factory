@@ -20,6 +20,9 @@ from typing import Any
 import pytest
 from helpers import ROOT, env, module_file
 
+# Starts or stops process trees: one xdist worker runs these (#352).
+pytestmark = pytest.mark.xdist_group("process-trees")
+
 LF = "Shashkist/Learning_factory"
 FACTORY = "Shashkist/factory"
 FAKE_TOKEN = "fake-token-9f8e7d6c5b4a39281706-not-real"

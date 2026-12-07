@@ -64,6 +64,9 @@ import pytest
 from helpers import ROOT, env
 from test_issue_12_claims import claim_body
 
+# Starts or stops process trees: one xdist worker runs these (#352).
+pytestmark = pytest.mark.xdist_group("process-trees")
+
 REPO = "o/n"
 READY = "status:ready"
 REPO_DIR_NAME = "repo-for-133"
