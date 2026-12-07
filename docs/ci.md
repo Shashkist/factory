@@ -94,7 +94,7 @@ jobs:
 
 **What it does.** Two jobs. `exam` checks out the caller, runs `test-command` and uploads the JUnit report. `gate` never checks out the caller: it downloads the report and fails when it is missing, empty, or contains a skipped, failed or errored test, or when the `exam` job did not end with `success` (a passing report from a command that then exited non-zero is not a pass). `gate` runs even when `exam` is cancelled, because a skipped required check counts as passed.
 
-The exam job sets `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` by default, so a code commit cannot auto-register an installed pytest plugin that rewrites results. A caller whose exam needs an installed plugin either loads it explicitly (`pytest -p <plugin>`) or passes `disable-pytest-plugin-autoload: false` and accepts the risk.
+The exam job sets `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` by default, so a code commit cannot auto-register an installed pytest plugin that rewrites results. A caller whose exam needs an installed plugin either loads it explicitly (`pytest -p <plugin>`) or passes `disable-pytest-plugin-autoload: false` and accepts the risk. This repository runs its own exam in parallel (`-p xdist -n auto --dist loadgroup`, #352, D144): a new exam that starts or kills processes must carry the module-level `pytestmark = pytest.mark.xdist_group("process-trees")`, so all such exams run serially in one worker. pytest stays below 9.2 until an xdist release honours groups there.
 
 **Inputs**
 
