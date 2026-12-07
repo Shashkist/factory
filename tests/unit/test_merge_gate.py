@@ -72,6 +72,30 @@ def test_commit_files_without_repo_raises_on_failure():
         merge_gate._commit_files(run, None, "abc")
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {},
+        {"files": None},
+        {"files": 0},
+        {"files": {"filename": "a"}},
+        {"files": "x"},
+        {"files": [{"filename": ""}]},
+        {"files": [{"filename": "a", "previous_filename": None}]},
+        {"files": [{"filename": "a", "previous_filename": 3}]},
+    ],
+)
+def test_commit_files_rejects_malformed_pages_and_entries(answer):
+    with pytest.raises(ValueError):
+        merge_gate._commit_files(lambda args: json.dumps(answer), "o/r", "abc")
+
+
+def test_commit_files_rejects_a_second_page_without_files():
+    text = json.dumps({"files": [{"filename": "a"}]}) + json.dumps({"sha": "x"})
+    with pytest.raises(ValueError):
+        merge_gate._commit_files(lambda args: text, "o/r", "abc")
+
+
 def test_commit_files_merges_concatenated_pages_and_gate_holds_on_page_two():
     page1 = {"files": [{"filename": f"src/f{i}.py"} for i in range(300)]}
     page2 = {"files": [{"filename": "tests/acceptance/test_x.py"}, {"filename": "src/g.py"}]}
