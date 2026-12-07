@@ -2149,3 +2149,13 @@ Decides: #304 round 2
 **Why.** (1) is the issue's own goal ("so the next retro can judge them"); (2) is the smallest honest fix, since a HEAD scan is a new feature with its own false positives; (3)-(4) make a real pass use what #304 builds.
 **Alternatives.** Counting findings at HEAD for the workflow kinds (larger, new scan); judging in `retro collect` by running the scan there (couples collect to git scanning).
 **Revert.** Drop this amendment with the #304 squash commit; D143 stays as written.
+
+## D144 · #352: the acceptance exam runs in xdist workers with `--dist loadgroup`; process-tree exams share one group; pytest capped below 9.2
+
+in force · factory · 2026-12-07 · revertible
+
+**Context.** #352 asks for the acceptance exam in parallel workers with the same cases and the same junit gate, and for the exams that start or kill process trees to stay safe. The exam (6927dcd, 11 cases) found two things: pytest-xdist 3.8.0 (newest) does not honour `xdist_group` under pytest 9.2.0 (the locked version; the group suffix is set on `item._nodeid`, which 9.2 no longer reads), and the #61 exam pinned the whole test command word for word.
+**Decision.** (1) The CI `test-command` adds `-p xdist -n auto --dist loadgroup` to the hardened command; `-p xdist` is explicit because the gate keeps `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` (#61). (2) Every acceptance exam that starts or kills processes (the patterns the #352 exam lists, its helpers, and the runner/progress/standby exams) carries the module-level marker `pytest.mark.xdist_group("process-trees")`, so they all run serially in one worker; the #352 exam refuses a new unmarked one. (3) `pytest-xdist` joins the `dev` group with a `pytest<9.2` cap until an xdist release honours groups on 9.2; then the cap goes (a follow-up). (4) **Loosened older exam case, named:** `test_issue_61_dogfood_ci.py::test_acceptance_test_command_is_exactly_the_hardened_exam_command` now drops only `-p xdist`, `-n <N|auto>` and `--dist loadgroup` before the exact word-for-word comparison; those three tokens are pinned by the #352 exam instead, so no other word can change unseen. The issue requires the parallel command, which the old pin forbade.
+**Why.** Same cases, one junit file, the gate unchanged; serialising only the process-tree exams avoids the "node down" seen with `-n 8` on Windows while the rest spread over the 4 cores.
+**Alternatives.** `--dist loadfile` (keeps files whole but lets two process-tree exams run side by side); making each process-tree exam safe for parallel runs (larger, per exam); upgrading xdist past 3.8 (no such release yet).
+**Revert.** Revert the #352 squash commit and its exam commit: the command goes serial again and the #61 case returns to the full word-for-word pin.
