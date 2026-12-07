@@ -21,6 +21,8 @@ from typing import Any
 
 import yaml
 
+from factory_tools.retro_collect import _OPS
+
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _WORKFLOW = re.compile(
     r"^\.github/(?:workflows/[^/]+|actions/(?:.+/)?action)\.ya?ml$"
@@ -45,6 +47,15 @@ _BUILTIN_SECRETS = {"GITHUB_TOKEN"}
 _VULNERABILITIES = {"secret", "dependency"}
 _PATH_PLACEHOLDER = "redacted-path"
 _SUBMODULE = "160000"
+_ACTION_FILE = re.compile(r"(?:^|/)action\.ya?ml$")
+KINDS = (
+    "secret",
+    "workflow-permissions",
+    "unpinned-action",
+    "pull-request-target",
+    "new-secret-ref",
+    "dependency",
+)
 
 Fact = tuple[str, str]
 
@@ -280,15 +291,34 @@ def _known_secret_names(base: str | None, blobs: _Blobs) -> set[str]:
     return names
 
 
-def _scan_commit(sha: str, parents: list[str], known: set[str], blobs: _Blobs) -> list[str]:
+def _is_composite(doc: dict[Any, Any] | None) -> bool:
+    runs = doc.get("runs") if doc else None
+    return isinstance(runs, dict) and runs.get("using") == "composite"
+
+
+def _not_judged(path: str, ents: list[tuple[str, str, str, str]], blobs: _Blobs) -> bool:
+    """A changed workflow that does not parse, or a composite outside ``.github/actions/``."""
+    if any(e[2] == "D" for e in ents):
+        return False
+    blob = blobs.get(ents[0][1])
+    if _WORKFLOW.match(path):
+        return _load(blob) is None
+    return bool(_ACTION_FILE.search(path)) and _is_composite(_load(blob))
+
+
+def _scan_commit(
+    sha: str, parents: list[str], known: set[str], blobs: _Blobs, skipped: list[str]
+) -> list[str]:
     found: list[str] = []
     per_parent = [_changes(sha, p) for p in parents] or [_changes(sha, None)]
     for path in sorted(set.intersection(*(set(c) for c in per_parent))):
         ents = [c[path] for c in per_parent]
-        if any(e[3] == _SUBMODULE for e in ents):
-            continue
         shown = _safe(path, _PATH_PLACEHOLDER)
         rule = secret_rule(path)
+        if any(e[3] == _SUBMODULE for e in ents):
+            if rule and all(e[2] == "A" for e in ents):
+                found.append(f"secret {_PATH_PLACEHOLDER} {rule}")
+            continue
         if rule and all(e[2] == "A" for e in ents):
             found.append(f"secret {_PATH_PLACEHOLDER} {rule}")
         # A merge is judged by what it adds over every parent (a resolution), not what it merges.
@@ -298,6 +328,8 @@ def _scan_commit(sha: str, parents: list[str], known: set[str], blobs: _Blobs) -
             line_rule = secret_rule(text)
             if line_rule and all(text in t for t in texts):
                 found.append(f"secret {shown}:{no} {line_rule}")
+        if _not_judged(path, ents, blobs):
+            skipped.append(f"not-judged {shown}")
         if _WORKFLOW.match(path):
             facts: Counter[Fact] | None = None
             for e in ents:
@@ -310,12 +342,31 @@ def _scan_commit(sha: str, parents: list[str], known: set[str], blobs: _Blobs) -
     return found
 
 
-def scan_window(base: str | None) -> list[str]:
+def _tag_findings(rng: str) -> list[str]:
+    """``secret tag-message <rule>`` per annotated tag whose target is in the range."""
+    window = set(_text(_git("rev-list", rng)).split())
+    fmt = "--format=%(objecttype) %(objectname) %(*objectname)"
+    rows = _text(_git("for-each-ref", fmt, "refs/tags")).splitlines()
+    found = []
+    for row in rows:
+        kind, _, rest = row.partition(" ")
+        tag, _, target = rest.partition(" ")
+        if kind != "tag" or target not in window:
+            continue
+        message = _text(_git("cat-file", "tag", tag)).partition("\n\n")[2]
+        if rule := secret_rule(message):
+            found.append(f"secret tag-message {rule}")
+    return found
+
+
+def scan_window(base: str | None) -> tuple[list[str], list[str]]:
+    """``(findings, not-judged lines)`` of the range."""
     blobs = _Blobs()
     known = _known_secret_names(base, blobs)
     rng = f"{base}..HEAD" if base else "HEAD"
     log = _text(_git("log", "-z", "--reverse", "--format=%H %P%n%B", rng))
     found: list[str] = []
+    skipped: list[str] = []
     for record in log.split("\0"):
         head, _, message = record.lstrip("\n").partition("\n")
         ids = head.split()
@@ -324,8 +375,9 @@ def scan_window(base: str | None) -> list[str]:
         rule = secret_rule(message)
         if rule:
             found.append(f"secret commit-message {rule}")
-        found += _scan_commit(ids[0], ids[1:], known, blobs)
-    return list(dict.fromkeys(found))
+        found += _scan_commit(ids[0], ids[1:], known, blobs, skipped)
+    found += _tag_findings(rng)
+    return list(dict.fromkeys(found)), list(dict.fromkeys(skipped))
 
 
 # ---- audit and guard log --------------------------------------------------------------------
@@ -368,10 +420,79 @@ def route(finding: str, visibility: str) -> str:
     return f"route {where} {finding}"
 
 
+def count_kinds(findings: list[str]) -> dict[str, int]:
+    """Findings per kind, keyed with ``-`` written ``_`` (the path ``security.counts.<key>``)."""
+    kinds = Counter(f.split(" ", 1)[0] for f in findings)
+    return {k.replace("-", "_"): kinds[k] for k in KINDS}
+
+
+def candidates(findings: list[str], visibility: str) -> list[dict[str, str]]:
+    """One candidate per kind with a finding routed to an issue, to drive its count to 0."""
+    counts = count_kinds(findings)
+    issues = (f for f in findings if route(f, visibility).startswith("route issue"))
+    routed = {f.split(" ", 1)[0] for f in issues}
+    out = []
+    for kind in KINDS:
+        if kind not in routed:
+            continue
+        key = kind.replace("-", "_")
+        out.append(
+            {
+                "title": f"security: no new {kind} findings in the next period",
+                "priority": "p2",
+                "verify_by": f"security.counts.{key} == 0",
+                "body": f"The retro security pass found {counts[key]} {kind} finding(s). "
+                "The number counts findings added since the recorded head, "
+                "not findings left in the tree. "
+                "Run `factory-tools retro security` for the list.",
+                "kind": "code",
+            }
+        )
+    return out
+
+
+def merge_facts(current: dict[str, Any], head: str, findings: list[str]) -> str:
+    """The facts file text with the key ``security`` set (sorted keys, trailing newline)."""
+    counts = count_kinds(findings)
+    data = {**current, "security": {"head": head, "counts": counts}}
+    prev = data.get("previous_retro")
+    for a in prev.get("actions", []) if isinstance(prev, dict) else []:
+        v = a.get("verify_by") if isinstance(a, dict) else None
+        if not isinstance(v, dict) or not str(v.get("metric", "")).startswith("security."):
+            continue
+        cur: Any = data["security"]
+        for part in str(v["metric"]).split(".")[1:]:
+            cur = cur.get(part) if isinstance(cur, dict) else None
+        if isinstance(cur, bool) or not isinstance(cur, int | float):
+            continue
+        v["current"] = cur
+        v["met"] = _OPS[v["op"]](cur, v["value"])
+    return json.dumps(data, sort_keys=True, indent=2) + "\n"
+
+
+def _read_facts(path: str) -> dict[str, Any]:
+    target = Path(path)
+    if not target.exists():
+        return {}
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError("--facts is not a readable JSON file") from exc
+    if not isinstance(data, dict):
+        raise ValueError("--facts is not a JSON object")
+    return data
+
+
 def run_command(args: Any) -> int:
     try:
+        current = _read_facts(args.facts) if args.facts else {}
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    try:
         base, start = _window(args.since)
-        findings = scan_window(base)
+        findings, skipped = scan_window(base)
+        head = _text(_git("rev-parse", "HEAD")).strip() if args.facts else ""
         if args.audit:
             findings += read_audit(args.audit)
         guard: list[str] = []
@@ -383,7 +504,12 @@ def run_command(args: Any) -> int:
     except NoVerdict as exc:
         print(f"no verdict: {exc}", file=sys.stderr)
         return 4
-    out = [*findings, *guard, *(route(f, args.visibility) for f in findings)]
+    if args.facts:
+        Path(args.facts).write_text(merge_facts(current, head, findings), encoding="utf-8")
+    if args.candidates:
+        text = json.dumps(candidates(findings, args.visibility), indent=2) + "\n"
+        Path(args.candidates).write_text(text, encoding="utf-8")
+    out = [*findings, *skipped, *guard, *(route(f, args.visibility) for f in findings)]
     sys.stdout.buffer.write(("\n".join(out) + "\n" if out else "").encode("utf-8"))
     return 0
 
@@ -394,4 +520,6 @@ def add_parser(cmds: Any) -> None:
     s.add_argument("--visibility", choices=("public", "private"), default="public")
     s.add_argument("--audit", help="pip-audit JSON file")
     s.add_argument("--guard-log", help="JSON lines file of guard decisions")
+    s.add_argument("--facts", help="retro facts JSON file to merge security.head and counts into")
+    s.add_argument("--candidates", help="write one retro action candidate per finding kind")
     s.set_defaults(func=run_command)
