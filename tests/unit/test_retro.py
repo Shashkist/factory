@@ -142,3 +142,16 @@ def test_a_gh_reply_that_is_not_a_list_is_no_verdict(
     monkeypatch.setattr(retro.subprocess, "run", lambda *a, **k: R())
     with pytest.raises(retro.NoVerdict):
         retro._closed_dates("o/r", date(2026, 1, 1))
+
+
+def test_closed_date_takes_the_utc_date_of_a_whole_timestamp() -> None:
+    assert retro.closed_date("2026-12-01T23:30:00-05:00") == date(2026, 12, 2)
+    assert retro.closed_date("2026-12-01T01:00:00+02:00") == date(2026, 11, 30)
+    assert retro.closed_date("2026-12-01T10:00:00.123Z") == date(2026, 12, 1)
+
+
+@pytest.mark.parametrize(
+    "bad", ["", "2026-12-01", "2026-12-01garbage", "2026-12-01T25:00:00Z", "2026-12-01T10:00:00Zx"]
+)
+def test_closed_date_refuses_anything_but_a_whole_timestamp(bad: str) -> None:
+    assert retro.closed_date(bad) is None
