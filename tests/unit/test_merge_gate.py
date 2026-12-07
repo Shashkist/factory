@@ -852,3 +852,29 @@ def test_unreadable_commit_files_stop_decisions_only_coverage():
     pr = {"commits": [{"oid": "a1"}, {"oid": "b2"}], "headRefOid": "b2"}
     run = _unreadable_run("b2")
     assert merge_gate._covering(pr, run, "o/r", "docs/factory/DECISIONS.md") == ["b2"]
+
+
+def _v(kind, sha, base=""):
+    return (3, kind, sha, base)
+
+
+def test_re_approved_unlisted_pair_needs_following_rebase_of_second():
+    a, b, c = "1" * 40, "2" * 40, "3" * 40
+    base = "9" * 40
+    first, second = _v("APPROVE", a, base), _v("APPROVE", b, base)
+    assert merge_gate._re_approved(first, second, [], _v("APPROVE", c, b))
+    assert merge_gate._re_approved(first, second, [], _v("APPROVE", c, b[:12]))
+    assert not merge_gate._re_approved(first, second, [], None)
+    assert not merge_gate._re_approved(first, second, [], _v("APPROVE", c, a))
+    assert not merge_gate._re_approved(first, second, [], _v("CHANGES", c))
+    assert not merge_gate._re_approved(first, second, [], _v("APPROVE", c))
+
+
+def test_re_approved_one_sha_listed_keeps_position_rule():
+    a, b, c = "1" * 40, "2" * 40, "3" * 40
+    base = "9" * 40
+    first, second = _v("APPROVE", a, base), _v("APPROVE", b, base)
+    after = _v("APPROVE", c, b)
+    assert merge_gate._re_approved(first, second, [a, b], None)
+    assert not merge_gate._re_approved(first, second, [b], after)
+    assert not merge_gate._re_approved(first, second, [a], after)
