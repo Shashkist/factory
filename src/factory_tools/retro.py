@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_tools import profile as profile_mod
+from factory_tools import progress
 
 _REPORT = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:-(\d+))?\.md$")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -66,6 +67,13 @@ def closed_date(value: str) -> date | None:
         return None
 
 
+def _gh_failure(code: int, stderr: str | None) -> str:
+    """A fixed phrase with the exit code and the first stderr line, scrubbed and capped."""
+    lines = (stderr or "").strip().splitlines()
+    first = progress.clean(lines[0], 80) if lines else ""
+    return f"gh issue list failed with exit code {code}" + (f": {first}" if first else "")
+
+
 def _closed_dates(repo: str, since: date) -> list[date]:
     cmd = ["gh", "issue", "list", "-R", repo, "--state", "closed",
            "--search", f"closed:>={since.isoformat()}", "--limit", "1000",
@@ -73,7 +81,7 @@ def _closed_dates(repo: str, since: date) -> list[date]:
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if r.returncode != 0:
-            raise NoVerdict((r.stderr or "gh failed").strip())
+            raise NoVerdict(_gh_failure(r.returncode, r.stderr))
         if not r.stdout.strip():
             raise NoVerdict("gh issue list gave an empty reply")
         items: Any = json.loads(r.stdout)
@@ -90,8 +98,10 @@ def _closed_dates(repo: str, since: date) -> list[date]:
         return [d for d in days if d is not None]
     except RecursionError:
         raise NoVerdict("gh issue list gave JSON nested too deeply") from None
+    except json.JSONDecodeError:
+        raise NoVerdict("gh issue list gave a reply that is not JSON") from None
     except (OSError, ValueError, TypeError) as exc:
-        raise NoVerdict(f"gh issue list failed: {str(exc)[:25]}") from exc
+        raise NoVerdict(f"gh issue list failed: {type(exc).__name__}") from exc
 
 
 def _readme_date(readme: Path, label: str) -> date | None:
@@ -102,7 +112,12 @@ def _readme_date(readme: Path, label: str) -> date | None:
         raise NoVerdict(f"{label}: no readable start date ({type(exc).__name__})") from exc
 
 
-def last_retro_date(folder: Path, label: str = "README.md") -> date | None:
+def readme_label(decisions: str) -> str:
+    """The README named relative to the repository root, never by an absolute path."""
+    return (Path(decisions).parent / "retros" / "README.md").as_posix()
+
+
+def last_retro_date(folder: Path, label: str) -> date | None:
     """The date of the newest complete report, else the start date of README.md, else None."""
     complete = [r for r in _reports(folder) if _status(r[2]) == "complete"]
     if complete:
@@ -131,8 +146,7 @@ def decide(
     if reports and _status(reports[-1][2]) == "unfinished":
         name = reports[-1][2].name
         return True, f"due: the newest retro report ({name}) is unfinished; resume it"
-    label = (Path(decisions).parent / "retros" / "README.md").as_posix()
-    since = last_retro_date(folder, label)
+    since = last_retro_date(folder, readme_label(decisions))
     if since is None:
         return True, "due: no retro has run yet"
     closed = sum(1 for d in _closed_dates(repo, since) if d >= since)

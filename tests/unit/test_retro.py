@@ -155,3 +155,53 @@ def test_closed_date_takes_the_utc_date_of_a_whole_timestamp() -> None:
 )
 def test_closed_date_refuses_anything_but_a_whole_timestamp(bad: str) -> None:
     assert retro.closed_date(bad) is None
+
+
+def _reason(monkeypatch: pytest.MonkeyPatch, code: int, out: str, err: str) -> str:
+    class R:
+        returncode = code
+        stdout = out
+        stderr = err
+
+    monkeypatch.setattr(retro.subprocess, "run", lambda *a, **k: R())
+    with pytest.raises(retro.NoVerdict) as ei:
+        retro._closed_dates("o/r", date(2026, 1, 1))
+    return str(ei.value)
+
+
+def test_gh_missing_names_the_class_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*a: object, **k: object) -> None:
+        raise FileNotFoundError(2, "no such file", "C:\\Users\\alice\\bin\\gh.exe")
+
+    monkeypatch.setattr(retro.subprocess, "run", boom)
+    with pytest.raises(retro.NoVerdict) as ei:
+        retro._closed_dates("o/r", date(2026, 1, 1))
+    assert str(ei.value) == "gh issue list failed: FileNotFoundError"
+
+
+def test_a_reply_that_is_not_json_has_a_fixed_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    msg = _reason(monkeypatch, 0, "<html>secret-token</html>", "")
+    assert msg == "gh issue list gave a reply that is not JSON"
+
+
+def test_stderr_path_and_user_name_are_replaced(monkeypatch: pytest.MonkeyPatch) -> None:
+    msg = _reason(monkeypatch, 1, "", "open C:\\Users\\alice\\.config\\gh\\hosts.yml: denied")
+    assert msg.startswith("gh issue list failed with exit code 1")
+    assert "alice" not in msg and "C:\\" not in msg
+    assert "<path>" in msg
+
+
+def test_stderr_unc_and_posix_paths_are_replaced(monkeypatch: pytest.MonkeyPatch) -> None:
+    msg = _reason(monkeypatch, 1, "", "bad \\\\srv\\share\\bob\\x and /home/carol/.cfg")
+    assert "bob" not in msg and "carol" not in msg and "srv" not in msg
+
+
+def test_only_the_first_stderr_line_is_kept_and_capped(monkeypatch: pytest.MonkeyPatch) -> None:
+    msg = _reason(monkeypatch, 4, "", "first line " + "word " * 100 + "\nsecond line")
+    assert "second" not in msg
+    assert len(msg) < 140
+    assert msg.startswith("gh issue list failed with exit code 4: first line")
+
+
+def test_empty_stderr_gives_the_code_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _reason(monkeypatch, 2, "", "  \n") == "gh issue list failed with exit code 2"
