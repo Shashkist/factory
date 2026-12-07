@@ -146,6 +146,23 @@ def test_since_last_reads_the_newest_complete_report(tmp_path: Path) -> None:
         rc.since_last(tmp_path, prof)
 
 
+def test_since_last_names_the_readme_relative_never_absolute(tmp_path: Path) -> None:
+    folder = tmp_path / "docs" / "factory" / "retros"
+    folder.mkdir(parents=True)
+    (folder / "README.md").write_text("no date here\n", encoding="utf-8")
+    prof = profile.ShippingProfile(
+        methodology="0.1", owner_files=profile.OwnerFiles(decisions="docs/factory/DECISIONS.md")
+    )
+    with pytest.raises(retro.NoVerdict) as ei:
+        rc.since_last(tmp_path, prof)
+    assert "docs/factory/retros/README.md" in str(ei.value)
+    assert str(tmp_path) not in str(ei.value)
+    (folder / "README.md").unlink()
+    with pytest.raises(retro.NoVerdict) as ei2:
+        rc.since_last(tmp_path, prof)
+    assert str(tmp_path) not in str(ei2.value)
+
+
 def test_render_is_stable_and_scrubbed() -> None:
     facts: dict[str, Any] = {"repo": "o/r", "n": 2, "x": {"v": 1.5, "name": "a@b.co"}}
     text, md = rc.render(facts)

@@ -633,10 +633,10 @@ def render(facts: dict[str, Any]) -> tuple[str, str]:
 def since_last(root: Path, prof: profile_mod.ShippingProfile | None) -> date:
     owned = prof.owner_files if prof else profile_mod.OwnerFiles()
     folder = root / Path(owned.decisions).parent / "retros"
-    found = retro.last_retro_date(folder)
+    label = retro.readme_label(owned.decisions)
+    found = retro.last_retro_date(folder, label)
     if found is None:
-        readme = folder / "README.md"
-        raise retro.NoVerdict(f"no complete retro report and no start date in {readme}")
+        raise retro.NoVerdict(f"no complete retro report and no start date in {label}")
     return found
 
 
