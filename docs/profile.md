@@ -166,7 +166,7 @@ flaky:
 
 ### `docs_check`
 
-Optional. Whether `factory-tools docs check` fails on findings: `report` (the default, also when the key is absent) prints them and exits 0, `enforce` exits 1 when there are any. Any other value is an error.
+Optional. Whether `factory-tools docs check` fails on findings: `report` (the default, also when the key is absent) prints them and exits 0, `enforce` exits 1 when there are any. Any other value is an error. The check does not scan the decisions and owner files named under `owner_files` (or their defaults), nor any `STATE.md` or `history.md`.
 
 ```yaml
 docs_check: report

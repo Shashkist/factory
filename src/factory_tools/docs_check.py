@@ -2,13 +2,16 @@
 
 Scans the Markdown files git tracks and reports commands that no longer exist, dead relative
 links and repository paths that are gone, one line per finding. Report-only unless the profile
-says ``docs_check: enforce``.
+says ``docs_check: enforce``. Dated records (the profile's decisions and owner files, any
+``STATE.md`` or ``history.md``) are not scanned, and a line ``<!-- docs-check: off -->`` stops
+the check until ``<!-- docs-check: on -->`` (D145).
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -24,18 +27,28 @@ _LINK = re.compile(r"\[[^\]]*\]\(\s*(<[^>]*>|[^)\s]+)(?:\s+(?:\"[^\"]*\"|'[^']*'
 _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 # A command position only: line start, after `$ `, `&&`, `||`, `;`, `|` or `(`, optionally `uv run`.
 _FT = re.compile(
-    r"(?:^|&&|\|\||[;|(])\s*(?:[$>]\s*)?(?:uv\s+run\s+)?factory-tools\s+([A-Za-z][\w-]*)(?![\w-])"
+    r"(?:^|&&|\|\||[;|(])\s*(?:[$>]\s*)?(?:[A-Za-z_]\w*=[^\s;|&()]*\s+)*(?:uv\s+run\s+)?factory-tools\s+([A-Za-z][\w-]*)(?![\w-])"
 )
 _SCRIPT = re.compile(
-    r"(?<![\w/.-])(?:python3?|uv\s+run(?:\s+python3?)?)\s+([^\s`'\"<>$*?{}\[\]]+\.py)(?![\w.])"
+    r"(?<![\w/.-])(?:python3?|uv\s+run(?:\s+python3?)?|bash|sh)\s+([^\s`'\"<>$*?{}\[\]]+\.(?:py|sh))(?![\w.])"
 )
+_DOT_SLASH = re.compile(r"^\s*(?:[$>]\s*)?\./([^\s`'\"<>$*?{}\[\];|&()]+)")
+_SUFFIX = re.compile(r"(?::\d+){1,2}$|#[^\s#]+$")  # path:line, path:line:col, path#anchor
+_OFF = "<!-- docs-check: off -->"
+_ON = "<!-- docs-check: on -->"
+_DEVICE = re.compile(r"(?i)nul(\..*)?$")  # the Windows device NUL, as in D145
+_DATED_NAMES = {"state.md", "history.md"}
 _MODULE = re.compile(r"(?<![\w/.-])python3?\s+-m\s+([A-Za-z_][\w.]*)")
 _NOT_PATH = set("<>*?{}[]$")
-_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f  ]")
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 
 
-class NotARepository(Exception):
-    """The root is not a git repository: a usage error (exit 2)."""
+class GitError(Exception):
+    """git cannot list the files; ``usage`` is set for "not a git repository" (always exit 2)."""
+
+    def __init__(self, message: str, usage: bool = False) -> None:
+        super().__init__(message)
+        self.usage = usage
 
 
 def _one_line(text: str) -> str:
@@ -57,20 +70,28 @@ def _subcommands() -> set[str]:
 def code_and_prose(text: str) -> list[tuple[int, str, list[str], bool]]:
     """Per line: (number, prose with code spans blanked, code texts, in a fence).
 
-    Outside a fence the code texts are the inline spans; inside, the whole line."""
+    Outside a fence the code texts are the inline spans; inside, the whole line. Lines are
+    split on a line feed only, as editors do; lines between the off and on markers are left out."""
     out: list[tuple[int, str, list[str], bool]] = []
     fence = ""
-    for n, line in enumerate(text.splitlines(), 1):
+    off = False
+    for n, line in enumerate(text.removesuffix("\n").split("\n"), 1):
+        line = line.removesuffix("\r")
         m = _FENCE.match(line)
         if fence:
             closes = m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence)
             if closes and m and not m.group(2).strip():
                 fence = ""
-            else:
+            elif not off:
                 out.append((n, "", [line], True))
             continue
         if m:
             fence = m.group(1)
+            continue
+        if line.rstrip() in (_OFF, _ON):
+            off = line.rstrip() == _OFF
+            continue
+        if off:
             continue
         spans = [s.group(2).strip() for s in _SPAN.finditer(line)]
         out.append((n, _SPAN.sub(lambda s: " " * len(s.group(0)), line), spans, False))
@@ -104,12 +125,18 @@ def lookup(base: Path, target: str, root: Path) -> str:
     except ValueError:
         return "skip"
     here = Path(top)
-    for part in Path(os.path.relpath(full, top)).parts:
+    try:
+        parts = Path(os.path.relpath(full, top)).parts  # raises for a device name such as NUL
+    except ValueError:
+        return "skip"
+    for part in parts:
         if part == ".":
             continue
+        if os.name == "nt" and _DEVICE.match(part):
+            return "skip"
         here = here / part
         try:
-            if here.is_symlink():
+            if here.is_symlink() or here.is_junction():
                 return "skip"
         except (OSError, ValueError):
             return "missing"
@@ -163,47 +190,64 @@ def scan_text(text: str, rel: str, root: Path, commands: set[str]) -> list[tuple
             for m in _FT.finditer(code):
                 if m.group(1) not in commands:
                     found.append((n, "missing-command", f"factory-tools {m.group(1)}"))
-            for m in _SCRIPT.finditer(code):
-                if not _relative(m.group(1)):
-                    continue
-                state = lookup(root, m.group(1), root)
-                if state == "missing" or (
-                    state == "ok" and not _exists(root / m.group(1), file=True)
-                ):
-                    found.append((n, "missing-command", m.group(1)))
+            scripts = [m.group(1) for m in _SCRIPT.finditer(code) if _relative(m.group(1))]
+            dot = _DOT_SLASH.match(code) if fenced else None
+            if dot and not dot.group(1).startswith(".."):
+                tail = re.split(r":\d|#", dot.group(1), maxsplit=1)[0]
+                if lookup(root, tail, root) == "missing":
+                    found.append((n, "missing-command", "./" + tail))
+            for script in scripts:
+                state = lookup(root, script, root)
+                if state == "missing" or (state == "ok" and not _exists(root / script, file=True)):
+                    found.append((n, "missing-command", script))
             for m in _MODULE.finditer(code):
                 if module_missing(m.group(1), root):
                     found.append((n, "missing-command", f"python -m {m.group(1)}"))
-            if not fenced and repo_path(code, root) and lookup(root, code, root) == "missing":
-                found.append((n, "missing-file", code))
+            path = _SUFFIX.sub("", code)
+            if not fenced and repo_path(path, root) and lookup(root, path, root) == "missing":
+                found.append((n, "missing-file", path))
     return [(n, kind, _one_line(target)) for n, kind, target in found]
 
 
-def tracked_markdown(root: Path) -> list[str] | None:
-    """Tracked Markdown files outside any ``retros`` folder; None when git cannot list them."""
+def tracked_markdown(root: Path) -> list[str]:
+    """Tracked Markdown files outside any ``retros`` folder; GitError when git cannot list them."""
     try:
         proc = subprocess.run(
             ["git", "-C", str(root), "ls-files", "-z", "--", "*.md"],
             capture_output=True,
             check=False,
+            env={**os.environ, "LC_ALL": "C"},  # git's messages in English, so the test below holds
         )
-    except OSError:
-        return None
+    except OSError as exc:
+        raise GitError(f"git cannot run: {exc.strerror or type(exc).__name__}") from exc
     if proc.returncode != 0:
-        return None
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        if "not a git repository" in err:
+            raise GitError(f"{root} is not a git repository", usage=True)
+        lines = err.splitlines()
+        fatal = [ln for ln in lines if ln.startswith("fatal:")]
+        line = fatal[-1] if fatal else (lines[0] if lines else "")
+        raise GitError(f"git ls-files failed: {_one_line(line)}")
     text = proc.stdout.decode("utf-8", errors="surrogateescape")
     names = [f for f in text.split("\0") if f]
     return [f for f in names if "retros" not in f.split("/")[:-1]]
 
 
-def check(root: Path) -> list[str]:
-    """Finding lines sorted by file then line number."""
+def dated(rel: str, records: tuple[str, ...]) -> bool:
+    """A dated record: one of the profile's owner files, or a STATE.md or history.md."""
+    lowered = posixpath.normpath(rel).lower()
+    return lowered in {r.lower() for r in records} or posixpath.basename(lowered) in _DATED_NAMES
+
+
+def check(root: Path, records: tuple[str, ...] = ()) -> list[str]:
+    """Finding lines sorted by file then line number; ``records`` are paths not scanned."""
     files = tracked_markdown(root)
-    if files is None:
-        raise NotARepository(f"{root} is not a git repository (git ls-files failed)")
+    records = tuple(posixpath.normpath(r.replace("\\", "/")).lower() for r in records)
     commands = _subcommands()
     found: list[tuple[str, int, str]] = []
     for rel in files:
+        if dated(rel, records):
+            continue
         path = root / rel
         if lookup(root, rel, root) != "ok" or not _exists(path, file=True):
             continue
@@ -232,6 +276,7 @@ def run_command(args: Any) -> int:
     root = Path(args.root).resolve()
     prof_path = Path(args.profile) if args.profile else Path.cwd() / profile_mod.DEFAULT_PATH
     mode = "report"
+    owners = profile_mod.OwnerFiles()
     if args.profile or prof_path.is_file():
         prof, problems = profile_mod.load_profile(prof_path)
         if prof is None:
@@ -239,18 +284,20 @@ def run_command(args: Any) -> int:
                 _emit(f"docs check: profile: {p.path or '(file)'}: {p.message}", sys.stderr)
             return 2
         mode = prof.docs_check
+        owners = prof.owner_files
     try:
-        lines = check(root)
+        lines = check(root, (owners.decisions, owners.owner))
         try:
             for line in lines:
                 _emit(line)
             _emit(f"docs check: {len(lines)} finding(s)" if lines else "docs check: no drift")
-            sys.stdout.flush()  # buffered output fails here, inside the guard, not at exit
+            if sys.stdout is not None:  # None: closed at start
+                sys.stdout.flush()  # buffered output fails here, inside the guard
         except OSError:
             _silence_stdout()  # a closed pipe: stop writing, never a traceback
-    except NotARepository as exc:
+    except GitError as exc:
         _emit(f"docs check: {exc}", sys.stderr)
-        return 2
+        return 2 if exc.usage or mode == "enforce" else 0
     except Exception as exc:  # noqa: BLE001 - an unexpected error is one line, never a traceback
         _emit(f"docs check: unexpected error, skipped: {type(exc).__name__}", sys.stderr)
         return 2 if mode == "enforce" else 0
