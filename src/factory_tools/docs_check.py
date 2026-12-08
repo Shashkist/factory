@@ -216,6 +216,7 @@ def tracked_markdown(root: Path) -> list[str]:
             ["git", "-C", str(root), "ls-files", "-z", "--", "*.md"],
             capture_output=True,
             check=False,
+            env={**os.environ, "LC_ALL": "C"},  # git's messages in English, so the test below holds
         )
     except OSError as exc:
         raise GitError(f"git cannot run: {exc.strerror or type(exc).__name__}") from exc
@@ -223,7 +224,10 @@ def tracked_markdown(root: Path) -> list[str]:
         err = proc.stderr.decode("utf-8", errors="replace").strip()
         if "not a git repository" in err:
             raise GitError(f"{root} is not a git repository", usage=True)
-        raise GitError(f"git ls-files failed: {_one_line(err.splitlines()[0] if err else '')}")
+        lines = err.splitlines()
+        fatal = [ln for ln in lines if ln.startswith("fatal:")]
+        line = fatal[-1] if fatal else (lines[0] if lines else "")
+        raise GitError(f"git ls-files failed: {_one_line(line)}")
     text = proc.stdout.decode("utf-8", errors="surrogateescape")
     names = [f for f in text.split("\0") if f]
     return [f for f in names if "retros" not in f.split("/")[:-1]]

@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from factory_tools import docs_check as dc
 
 
@@ -348,3 +350,36 @@ def test_git_failure_is_no_usage_error_in_report_mode(tmp_path: Path, monkeypatc
     monkeypatch.setattr(dc, "tracked_markdown", broken)
     assert dc.run_command(_Args(tmp_path)) == 0
     assert "bad index" in capsys.readouterr().err
+
+
+def test_git_failure_exits_2_in_enforce_mode(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import re
+
+    prof = tmp_path / "p.yaml"
+    text = (Path(__file__).parents[2] / ".factory" / "factory.yaml").read_text(encoding="utf-8")
+    text = re.sub(r"(?m)^docs_check:.*$", "", text)
+    prof.write_text(text + "\ndocs_check: enforce\n", encoding="utf-8")
+
+    def broken(root: Path) -> list[str]:
+        raise dc.GitError("git ls-files failed: bad index")
+
+    monkeypatch.setattr(dc, "tracked_markdown", broken)
+    assert dc.run_command(_Args(tmp_path, str(prof))) == 2
+
+
+def test_git_failure_reports_the_last_fatal_line(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import subprocess
+
+    seen: dict[str, str] = {}
+
+    def fake_run(cmd, **kw):  # type: ignore[no-untyped-def]
+        seen["lc"] = kw["env"]["LC_ALL"]
+        err = b"warning: first\nfatal: index file corrupt\n"
+        return subprocess.CompletedProcess(cmd, 128, b"", err)
+
+    monkeypatch.setattr(dc.subprocess, "run", fake_run)
+    with pytest.raises(dc.GitError) as info:
+        dc.tracked_markdown(tmp_path)
+    assert "fatal: index file corrupt" in str(info.value)
+    assert not info.value.usage
+    assert seen["lc"] == "C"
