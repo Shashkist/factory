@@ -2185,3 +2185,13 @@ in force · factory · 2026-12-07 · revertible
 **Why.** The rule is the point of exam integrity (D34); splitting keeps every exam as strict and each PR green on its own.
 **Alternatives.** `--bootstrap` (only for a base without the judge); narrowing the CI surface (loosens the #1 rule).
 **Revert.** As D144; between A and C only the markers and the #61 loosening are on main, both inert under the serial command.
+
+## D145 · #330: scope split (criteria 3-5 and the #331 robustness notes here; spec status and retro item 8 to #461); the client-path marker; dated records skipped
+
+in force · factory · 2026-12-08 · revertible
+
+**Context.** #330 holds five criteria plus seven robustness notes from the #331 reviews and three exam notes from the #332 review. Together they are well over one PR of about 400 lines. Criterion 1 (spec status) is a new feature with its own design; criterion 2 is a new `--report` writer. Today `docs check` on this repository prints about 130 findings, almost all of them paths that docs and skills describe for a client repository (`.factory/OWNER.md`, `docs/factory/repos.yaml`, `.github/workflows/factory.yml`) or entries in the decisions file.
+**Decision.** (1) #330 ships criteria 3, 4 and 5 and the #331 notes (NUL segment `relpath` inside the `try` and skipped, stdout closed at start, the full-pipe-buffer test, split on `\n` only, escapes for U+2028/U+2029 in the source, Windows junctions not followed, a `git ls-files` failure other than "not a git repository" reported as what it is). Criteria 1 and 2 and the #332 exam notes move to **#461** (`Depends on #330`). (2) Client paths: an HTML comment line `<!-- docs-check: off -->` turns checking off until a line `<!-- docs-check: on -->` (or the end of the file); the comments are invisible on GitHub. Nothing between them is reported. No per-token marker. (3) Dated records are skipped, not reported separately: the profile's decisions and owner files (their defaults when the profile has none) and any file named `STATE.md` or `history.md` (any case). (4) `path:line`, `path:line:col` and `path#anchor` are checked as `path` (the anchor is not checked). (5) Misses added: `NAME=value` prefixes before `factory-tools`, `bash <path>.sh`, `sh <path>.sh` and `./<path>` in fenced code.
+**Why.** One reviewable PR; the region marker needs no new syntax inside code spans and keeps the docs readable; skipping dated records is the issue's first option and the simplest.
+**Alternatives.** Report dated records in a separate section (more output, little value); a per-token marker such as `` `client:path` `` (changes how docs read); one large PR.
+**Revert.** Revert the #330 squash commit; #461 then carries the whole remainder.
