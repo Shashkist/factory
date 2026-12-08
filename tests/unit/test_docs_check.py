@@ -106,13 +106,13 @@ def test_output_never_fails_on_a_narrow_console(tmp_path: Path, monkeypatch) -> 
     raw = io.BytesIO()
     monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252"))
     bad = ["a.md:1: dead-link: \u05e9\u05dc\u05d5\u05dd.md"]
-    monkeypatch.setattr(dc, "check", lambda root: bad)
+    monkeypatch.setattr(dc, "check", lambda root, *_: bad)
     assert dc.run_command(_Args(tmp_path)) == 0
     sys.stdout.flush()
     assert b"dead-link" in raw.getvalue()
 
 
-def _boom(root: Path) -> list[str]:
+def _boom(root: Path, *_: object) -> list[str]:
     raise RuntimeError("boom")
 
 
@@ -132,9 +132,9 @@ def test_enforce_mode_keeps_its_exit_codes(tmp_path: Path, monkeypatch) -> None:
     text = (Path(__file__).parents[2] / ".factory" / "factory.yaml").read_text(encoding="utf-8")
     text = re.sub(r"(?m)^docs_check:.*$", "", text)
     prof.write_text(text + "\ndocs_check: enforce\n", encoding="utf-8")
-    monkeypatch.setattr(dc, "check", lambda root: ["a.md:1: dead-link: x"])
+    monkeypatch.setattr(dc, "check", lambda root, *_: ["a.md:1: dead-link: x"])
     assert dc.run_command(_Args(tmp_path, str(prof))) == 1
-    monkeypatch.setattr(dc, "check", lambda root: [])
+    monkeypatch.setattr(dc, "check", lambda root, *_: [])
     assert dc.run_command(_Args(tmp_path, str(prof))) == 0
     monkeypatch.setattr(dc, "check", _boom)
     assert dc.run_command(_Args(tmp_path, str(prof))) == 2
@@ -156,9 +156,12 @@ def test_non_utf8_and_hebrew_names_are_decoded(tmp_path: Path) -> None:
 
 
 def test_not_a_repository_is_the_only_usage_error(tmp_path: Path, monkeypatch, capsys) -> None:  # type: ignore[no-untyped-def]
-    monkeypatch.setattr(dc, "tracked_markdown", lambda root: None)
+    def no_repo(root: Path) -> list[str]:
+        raise dc.GitError("x is not a git repository")
+
+    monkeypatch.setattr(dc, "tracked_markdown", no_repo)
     assert dc.run_command(_Args(tmp_path)) == 2
-    monkeypatch.setattr(dc, "check", lambda root: (_ for _ in ()).throw(ValueError("x")))
+    monkeypatch.setattr(dc, "check", lambda root, *_: (_ for _ in ()).throw(ValueError("x")))
     assert dc.run_command(_Args(tmp_path)) == 0
     assert "unexpected error" in capsys.readouterr().err
 
@@ -176,7 +179,7 @@ def test_a_closed_pipe_ends_output_quietly(tmp_path: Path, monkeypatch) -> None:
             raise BrokenPipeError
 
     monkeypatch.setattr(sys, "stdout", Closed())
-    monkeypatch.setattr(dc, "check", lambda root: ["a.md:1: dead-link: x"] * 3)
+    monkeypatch.setattr(dc, "check", lambda root, *_: ["a.md:1: dead-link: x"] * 3)
     assert dc.run_command(_Args(tmp_path)) == 0
 
 
@@ -216,7 +219,7 @@ def test_buffered_output_is_flushed_inside_the_guard(tmp_path: Path, monkeypatch
 
     monkeypatch.setattr(sys, "stdout", Buffered())
     monkeypatch.setattr(dc, "_silence_stdout", lambda: None)
-    monkeypatch.setattr(dc, "check", lambda root: ["a.md:1: dead-link: x"] * 3)
+    monkeypatch.setattr(dc, "check", lambda root, *_: ["a.md:1: dead-link: x"] * 3)
     assert dc.run_command(_Args(tmp_path)) == 0
     assert Buffered.flushed >= 1
 
@@ -292,3 +295,24 @@ def test_repo_path_tokens_never_stat_outside_the_root(tmp_path: Path, monkeypatc
 def test_line_separators_beyond_ascii_are_escaped() -> None:
     for sep in ("\x85", "\u2028", "\u2029", "\x9b"):
         assert len(dc._one_line(f"a{sep}b").splitlines()) == 1
+
+
+def test_region_markers_hide_lines_and_keep_numbers() -> None:
+    text = "a `x`\n<!-- docs-check: off -->\nb `y`\n```\nz\n```\n<!-- docs-check: on -->\nc `w`\n"
+    assert [n for n, *_ in dc.code_and_prose(text)] == [1, 8]
+    assert [n for n, *_ in dc.code_and_prose("a\n<!-- docs-check: off -->\nb\n")] == [1]
+
+
+def test_dated_records_by_profile_path_or_name() -> None:
+    records = (".factory/DECISIONS.md",)
+    assert dc.dated(".factory/DECISIONS.md", records)
+    assert dc.dated("docs/Factory/state.MD", records)
+    assert dc.dated("History.md", records)
+    assert not dc.dated("docs/history/notes.md", records)
+    assert not dc.dated("OLD-STATE.md", records)
+
+
+def test_path_suffixes_are_dropped_before_the_check() -> None:
+    for token in ("a/b.md:12", "a/b.md:12:5", "a/b.md#sec"):
+        assert dc._SUFFIX.sub("", token) == "a/b.md"
+    assert dc._SUFFIX.sub("", "C:/x") == "C:/x"
