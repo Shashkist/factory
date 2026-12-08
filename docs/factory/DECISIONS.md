@@ -2195,3 +2195,13 @@ in force · factory · 2026-12-08 · revertible
 **Why.** One reviewable PR; the region marker needs no new syntax inside code spans and keeps the docs readable; skipping dated records is the issue's first option and the simplest.
 **Alternatives.** Report dated records in a separate section (more output, little value); a per-token marker such as `` `client:path` `` (changes how docs read); one large PR.
 **Revert.** Revert the #330 squash commit; #461 then carries the whole remainder.
+
+### D145 amendment 1 · #330 review round 2 (the last round): the docs line on exit codes; git's messages in English
+
+Decides: #330 round 3
+
+**Context.** Review round 2 of PR #462 (CHANGES at 08c8782, the last round of the limit): the code now exits 0 in report mode for a git failure other than "not a git repository" (D107 amendment 3(1)), but `docs/tools.md` still said exit 2 when "git cannot list the files". Non-blocking: the "not a git repository" test matches git's English text, which a localized git would translate; the one-line report showed git's first stderr line even when a `fatal:` line followed a `warning:`; no unit test pinned enforce exit 2 for a git failure.
+**Decision.** The manager fixes it on the same branch in one commit outside the exam (8b1473b): the docs line says only "not a git repository" and an invalid profile are usage errors, and any other git failure prints git's last `fatal:` line and exits 0 in `report`, 2 in `enforce`; `git ls-files` runs with `LC_ALL=C`; two unit tests pin enforce exit 2 and the `fatal:` line. A fresh reviewer verifies the fix as round 3, past the limit of 2, decided here. Round 2's note 3 (`A=$(pwd) factory-tools z` unmatched, as on main) goes to #461 with the deferred round 1 notes.
+**Why.** A one-line docs fix plus two small hardenings; a new PR and exam round trip cost more than a verified fix.
+**Alternatives.** A `-2` branch and PR for the docs line (one more full CI and review cycle); leave the docs line to #461 (ships docs that contradict the code).
+**Revert.** Drop this amendment with the #330 squash commit; D145 stays.
