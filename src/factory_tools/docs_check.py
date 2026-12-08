@@ -27,16 +27,16 @@ _LINK = re.compile(r"\[[^\]]*\]\(\s*(<[^>]*>|[^)\s]+)(?:\s+(?:\"[^\"]*\"|'[^']*'
 _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 # A command position only: line start, after `$ `, `&&`, `||`, `;`, `|` or `(`, optionally `uv run`.
 _FT = re.compile(
-    r"(?:^|&&|\|\||[;|(])\s*(?:[$>]\s*)?(?:[A-Za-z_]\w*=\S*\s+)*(?:uv\s+run\s+)?factory-tools\s+([A-Za-z][\w-]*)(?![\w-])"
+    r"(?:^|&&|\|\||[;|(])\s*(?:[$>]\s*)?(?:[A-Za-z_]\w*=[^\s;|&()]*\s+)*(?:uv\s+run\s+)?factory-tools\s+([A-Za-z][\w-]*)(?![\w-])"
 )
 _SCRIPT = re.compile(
     r"(?<![\w/.-])(?:python3?|uv\s+run(?:\s+python3?)?|bash|sh)\s+([^\s`'\"<>$*?{}\[\]]+\.(?:py|sh))(?![\w.])"
 )
-_DOT_SLASH = re.compile(r"^\s*(?:[$>]\s*)?\./([^\s`'\"<>$*?{}\[\]]+)")
+_DOT_SLASH = re.compile(r"^\s*(?:[$>]\s*)?\./([^\s`'\"<>$*?{}\[\];|&()]+)")
 _SUFFIX = re.compile(r"(?::\d+){1,2}$|#[^\s#]+$")  # path:line, path:line:col, path#anchor
 _OFF = "<!-- docs-check: off -->"
 _ON = "<!-- docs-check: on -->"
-_DEVICE = re.compile(r"(?i)(nul|con|prn|aux|com\d|lpt\d)(\..*)?$")  # Windows device names
+_DEVICE = re.compile(r"(?i)nul(\..*)?$")  # the Windows device NUL, as in D145
 _DATED_NAMES = {"state.md", "history.md"}
 _MODULE = re.compile(r"(?<![\w/.-])python3?\s+-m\s+([A-Za-z_][\w.]*)")
 _NOT_PATH = set("<>*?{}[]$")
@@ -44,7 +44,11 @@ _CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 
 
 class GitError(Exception):
-    """git cannot list the files (not a repository, or another failure): exit 2."""
+    """git cannot list the files; ``usage`` is set for "not a git repository" (always exit 2)."""
+
+    def __init__(self, message: str, usage: bool = False) -> None:
+        super().__init__(message)
+        self.usage = usage
 
 
 def _one_line(text: str) -> str:
@@ -84,8 +88,8 @@ def code_and_prose(text: str) -> list[tuple[int, str, list[str], bool]]:
         if m:
             fence = m.group(1)
             continue
-        if line.strip() in (_OFF, _ON):
-            off = line.strip() == _OFF
+        if line.rstrip() in (_OFF, _ON):
+            off = line.rstrip() == _OFF
             continue
         if off:
             continue
@@ -189,7 +193,9 @@ def scan_text(text: str, rel: str, root: Path, commands: set[str]) -> list[tuple
             scripts = [m.group(1) for m in _SCRIPT.finditer(code) if _relative(m.group(1))]
             dot = _DOT_SLASH.match(code) if fenced else None
             if dot and not dot.group(1).startswith(".."):
-                scripts.append("./" + dot.group(1))
+                tail = re.split(r":\d|#", dot.group(1), maxsplit=1)[0]
+                if lookup(root, tail, root) == "missing":
+                    found.append((n, "missing-command", "./" + tail))
             for script in scripts:
                 state = lookup(root, script, root)
                 if state == "missing" or (state == "ok" and not _exists(root / script, file=True)):
@@ -216,7 +222,7 @@ def tracked_markdown(root: Path) -> list[str]:
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", errors="replace").strip()
         if "not a git repository" in err:
-            raise GitError(f"{root} is not a git repository")
+            raise GitError(f"{root} is not a git repository", usage=True)
         raise GitError(f"git ls-files failed: {_one_line(err.splitlines()[0] if err else '')}")
     text = proc.stdout.decode("utf-8", errors="surrogateescape")
     names = [f for f in text.split("\0") if f]
@@ -225,13 +231,14 @@ def tracked_markdown(root: Path) -> list[str]:
 
 def dated(rel: str, records: tuple[str, ...]) -> bool:
     """A dated record: one of the profile's owner files, or a STATE.md or history.md."""
-    return posixpath.normpath(rel) in records or posixpath.basename(rel).lower() in _DATED_NAMES
+    lowered = posixpath.normpath(rel).lower()
+    return lowered in {r.lower() for r in records} or posixpath.basename(lowered) in _DATED_NAMES
 
 
 def check(root: Path, records: tuple[str, ...] = ()) -> list[str]:
     """Finding lines sorted by file then line number; ``records`` are paths not scanned."""
     files = tracked_markdown(root)
-    records = tuple(posixpath.normpath(r.replace("\\", "/")) for r in records)
+    records = tuple(posixpath.normpath(r.replace("\\", "/")).lower() for r in records)
     commands = _subcommands()
     found: list[tuple[str, int, str]] = []
     for rel in files:
@@ -286,7 +293,7 @@ def run_command(args: Any) -> int:
             _silence_stdout()  # a closed pipe: stop writing, never a traceback
     except GitError as exc:
         _emit(f"docs check: {exc}", sys.stderr)
-        return 2
+        return 2 if exc.usage or mode == "enforce" else 0
     except Exception as exc:  # noqa: BLE001 - an unexpected error is one line, never a traceback
         _emit(f"docs check: unexpected error, skipped: {type(exc).__name__}", sys.stderr)
         return 2 if mode == "enforce" else 0

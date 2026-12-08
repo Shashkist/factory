@@ -157,7 +157,7 @@ def test_non_utf8_and_hebrew_names_are_decoded(tmp_path: Path) -> None:
 
 def test_not_a_repository_is_the_only_usage_error(tmp_path: Path, monkeypatch, capsys) -> None:  # type: ignore[no-untyped-def]
     def no_repo(root: Path) -> list[str]:
-        raise dc.GitError("x is not a git repository")
+        raise dc.GitError("x is not a git repository", usage=True)
 
     monkeypatch.setattr(dc, "tracked_markdown", no_repo)
     assert dc.run_command(_Args(tmp_path)) == 2
@@ -310,9 +310,41 @@ def test_dated_records_by_profile_path_or_name() -> None:
     assert dc.dated("History.md", records)
     assert not dc.dated("docs/history/notes.md", records)
     assert not dc.dated("OLD-STATE.md", records)
+    assert dc.dated(".factory/decisions.md", records)
 
 
 def test_path_suffixes_are_dropped_before_the_check() -> None:
     for token in ("a/b.md:12", "a/b.md:12:5", "a/b.md#sec"):
         assert dc._SUFFIX.sub("", token) == "a/b.md"
     assert dc._SUFFIX.sub("", "C:/x") == "C:/x"
+
+
+def test_a_long_prefix_line_is_matched_in_linear_time(tmp_path: Path) -> None:
+    import time
+
+    for line in ("var a=1" + ";b=2" * 16000, "x" + ";a=a" * 16000):
+        start = time.monotonic()
+        dc.scan_text(f"```\n{line}\n```\n", "a.md", tmp_path, {"x"})
+        assert time.monotonic() - start < 2
+    assert dc._FT.search("cd x && A=1 B=2 uv run factory-tools z")
+
+
+def test_dot_slash_paths_directories_suffixes_and_separators(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "a.md").write_text("x")
+    text = "```\n./src/\n./a.md:1:# a\n./a.md;echo\n./gone.sh\n```\n"
+    assert dc.scan_text(text, "a.md", tmp_path, set()) == [(5, "missing-command", "./gone.sh")]
+
+
+def test_indented_marker_does_not_toggle() -> None:
+    text = "<!-- docs-check: off -->\n    <!-- docs-check: on -->\na\n"
+    assert dc.code_and_prose(text) == []
+
+
+def test_git_failure_is_no_usage_error_in_report_mode(tmp_path: Path, monkeypatch, capsys) -> None:  # type: ignore[no-untyped-def]
+    def broken(root: Path) -> list[str]:
+        raise dc.GitError("git ls-files failed: bad index")
+
+    monkeypatch.setattr(dc, "tracked_markdown", broken)
+    assert dc.run_command(_Args(tmp_path)) == 0
+    assert "bad index" in capsys.readouterr().err
