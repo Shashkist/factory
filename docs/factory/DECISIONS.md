@@ -2217,3 +2217,11 @@ in force · factory · 2026-12-09 · revertible
 **Why.** Option 2 of the issue, the D27 style: the change is allowed but must be named by someone other than the PR author. Option 1 (a reusable heavy job pinned on main, as D29 does for the exam gate) changes every client's CI layout and still needs the same hold for the caller's `uses:` line.
 **Alternatives.** Pin the heavy job in a reusable workflow (bigger, client-facing); hold every change to the `ship.ci` file (blocks every shard or pin change); compare the job text instead of parsed YAML (a reformat would hold).
 **Revert.** Drop the rule from `merge_gate.py`; D120 stays as it is.
+
+**D146 amendment 1 (the #360 exam, 2026-12-09).**
+
+**Context.** The #360 exam (52cdafc) found that the #223 exam's fake serves the base `ship.ci` file with a `docker` job but answers the head read of the same path with its default `ci_yml()`, which has no `docker` job. Point 3 above ("their fixtures do not change the heavy job") is therefore wrong for that fake: read literally, the new rule would hold nearly every MERGE case of #223 (and possibly #190) because the heavy job is "missing at the head". A real PR whose head leaves the file alone has the same job at the base and the head.
+**Decision.** The rule stays as written. The exam-writer makes one exam-only commit on `f/360-heavy-job-change`, before any code, that makes the #223 (and, if affected, #190) fakes consistent: the head copy of the `ship.ci` path equals the base copy (the callers the D29 checks read plus the same heavy job), except in a case whose subject is a changed head file. No assertion of those exams changes, no case is removed or loosened; the reviewer checks that every older case still fails against main's gate where it failed before, and still passes where it passed.
+**Why.** The fixture was inconsistent with any real PR, and fixing it keeps every older exam as strict as it is. Narrowing the rule to PRs whose file list includes the path would not help: #223's default file list includes `ci.yml`.
+**Alternatives.** Hold only when the head file has some job but not the heavy one (lets a PR delete the heavy job); skip the rule when the base and head reads disagree on the callers (an exam-shaped special case).
+**Revert.** Revert the fixture commit together with the #360 code.
