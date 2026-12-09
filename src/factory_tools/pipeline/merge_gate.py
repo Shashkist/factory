@@ -326,7 +326,7 @@ def _heavy_job_reasons(
             if head_text is None:
                 raise ValueError("not readable")
             head_doc = yaml.load(head_text, Loader=_UniqueKeyLoader)
-            changed = _heavy_changed(yaml.safe_load(text), head_doc, heavy)
+            changed = _heavy_changed(yaml.load(text, Loader=_UniqueKeyLoader), head_doc, heavy)
         except (ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError):
             changed = True
         if changed:
@@ -337,6 +337,20 @@ def _heavy_job_reasons(
     return reasons
 
 
+def _check_names(job_id: Any, job: Any) -> list[str]:
+    """The check names a job may be shown under, resolved the same way on both sides: its
+    matrix legs when it is named only by matrix expressions, `_EXPR` (may be anything) for any
+    other expression, else its shown name."""
+    raw = job.get("name") if isinstance(job, dict) else None
+    if "${{" in str(raw or ""):
+        legs = _matrix_names(str(raw), job)
+        if legs is not None:
+            return legs
+        return [_EXPR]
+    return [_shown(job_id, job)]
+
+
+_EXPR = "${{ expression }}"
 INHERITED = ("env", "defaults", "permissions", "concurrency")
 
 
@@ -349,8 +363,9 @@ def _heavy_changed(base: Any, head: Any, heavy: str) -> bool:
         raise ValueError("jobs is not a mapping")
 
     def is_heavy(j: Any, job: Any) -> bool:
-        n = _shown(j, job)
-        return n == heavy or n.startswith(heavy + " (")
+        return any(
+            n in (heavy, _EXPR) or n.startswith(heavy + " (") for n in _check_names(j, job)
+        )
 
     todo = [j for j, job in base_jobs.items() if is_heavy(j, job)]
     group: set[Any] = set()
@@ -363,7 +378,12 @@ def _heavy_changed(base: Any, head: Any, heavy: str) -> bool:
         todo += [needs] if isinstance(needs, str) else list(needs)
     if any(j not in head_jobs or head_jobs[j] != base_jobs[j] for j in group):
         return True
-    if any(j not in base_jobs and is_heavy(j, job) for j, job in head_jobs.items()):
+    # Every head job that is not in the compared set and is not the base's own unchanged job
+    # (new, or an existing one edited or renamed) holds when it is, or may be, the heavy check.
+    if any(
+        j not in group and base_jobs.get(j) != job and is_heavy(j, job)
+        for j, job in head_jobs.items()
+    ):
         return True
     return any(base.get(k) != head.get(k) for k in INHERITED)
 
@@ -485,7 +505,18 @@ def _remote_profile(gh: claims.Run, base: str) -> Any:
 
 
 class _NotPlain:
-    """An int written as YAML 1.1 reads it but GitHub shows differently (`010`, `1_000`)."""
+    """An int written as YAML 1.1 reads it but GitHub shows differently (`010`, `1_000`).
+
+    Equal when written the same, so an unchanged file compares equal to itself."""
+
+    def __init__(self, text: str = "") -> None:
+        self.text = text
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _NotPlain) and other.text == self.text
+
+    def __hash__(self) -> int:
+        return hash(self.text)
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
@@ -508,7 +539,7 @@ class _UniqueKeyLoader(yaml.SafeLoader):
 
 def _plain_int(loader: yaml.SafeLoader, node: yaml.Node) -> Any:
     text = str(getattr(node, "value", ""))
-    return int(text) if re.fullmatch(r"0|-?[1-9][0-9]*", text) else _NotPlain()
+    return int(text) if re.fullmatch(r"0|-?[1-9][0-9]*", text) else _NotPlain(text)
 
 
 _UniqueKeyLoader.add_constructor("tag:yaml.org,2002:int", _plain_int)
