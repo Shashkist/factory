@@ -314,28 +314,19 @@ def _heavy_job_reasons(
         with open(decisions, encoding="utf-8") as f:
             if any(line.match(ln) for ln in f.read().splitlines()):
                 return []
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         pass
     reasons = []
     for path, text in sorted(files.items()):
         try:
-            base_jobs = yaml.safe_load(text)["jobs"]
             head_text = reads._api(
                 "-H", RAW,
                 f"repos/{{owner}}/{{repo}}/contents/{quote(path, safe='/')}?ref={reads.head}",
             )
             if head_text is None:
                 raise ValueError("not readable")
-            yaml.load(head_text, Loader=_UniqueKeyLoader)
-            head_jobs = yaml.safe_load(head_text)["jobs"]
-            if not isinstance(head_jobs, dict):
-                raise ValueError("jobs is not a mapping")
-            changed = any(
-                (n == heavy or n.startswith(heavy + " ("))
-                and (j not in head_jobs or head_jobs[j] != job)
-                for j, job in base_jobs.items()
-                for n in [_shown(j, job)]
-            )
+            head_doc = yaml.load(head_text, Loader=_UniqueKeyLoader)
+            changed = _heavy_changed(yaml.safe_load(text), head_doc, heavy)
         except (ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError):
             changed = True
         if changed:
@@ -344,6 +335,37 @@ def _heavy_job_reasons(
                 f'a decision line "Heavy job: #{pr}" must name it'
             )
     return reasons
+
+
+INHERITED = ("env", "defaults", "permissions", "concurrency")
+
+
+def _heavy_changed(base: Any, head: Any, heavy: str) -> bool:
+    """D146 amendment 4: a heavy job of the base file or a job it needs differs at the head, a
+    head job not in the base is shown as the heavy check, or a workflow-level key every job
+    inherits differs."""
+    base_jobs, head_jobs = base["jobs"], head["jobs"]
+    if not isinstance(head_jobs, dict):
+        raise ValueError("jobs is not a mapping")
+
+    def is_heavy(j: Any, job: Any) -> bool:
+        n = _shown(j, job)
+        return n == heavy or n.startswith(heavy + " (")
+
+    todo = [j for j, job in base_jobs.items() if is_heavy(j, job)]
+    group: set[Any] = set()
+    while todo:
+        j = todo.pop()
+        if j in group or j not in base_jobs:
+            continue
+        group.add(j)
+        needs = base_jobs[j].get("needs") or []
+        todo += [needs] if isinstance(needs, str) else list(needs)
+    if any(j not in head_jobs or head_jobs[j] != base_jobs[j] for j in group):
+        return True
+    if any(j not in base_jobs and is_heavy(j, job) for j, job in head_jobs.items()):
+        return True
+    return any(base.get(k) != head.get(k) for k in INHERITED)
 
 
 def _leg_run(c: dict[str, Any], reads: _Reads) -> dict[str, Any] | None:
