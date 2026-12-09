@@ -339,10 +339,14 @@ def test_the_ship_ci_file_missing_at_the_head_holds(make):
     assert [ln for ln in holds(lines) if "docker" in ln and CI_YML in ln], lines
 
 
-def test_a_missing_file_at_the_head_lifts_with_the_decision_line_too(make):
-    # the rule is one rule: the decision line names the change, whatever it is
+def test_a_missing_file_at_the_head_lifts_only_the_heavy_job_hold(make):
+    # D146 amendment 3: the decision line lifts the #360 hold, not the older fail-closed reads
     gh = make(head=MISSING)
-    assert_merges(gh.run("--decisions", decisions(gh, "Heavy job: #" + PR)))
+    code, lines = gh.run("--decisions", decisions(gh, "Heavy job: #" + PR))
+    assert code == 1 and "MERGE" not in lines, lines
+    assert not [ln for ln in lines if "changes the docker job" in ln], lines
+    assert heavy_holds(lines) == [], lines
+    assert [ln for ln in holds(lines) if "cannot read" in ln and CI_YML in ln], lines
 
 
 def test_a_matrix_job_made_a_noop_holds(make):
