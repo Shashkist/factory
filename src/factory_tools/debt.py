@@ -59,32 +59,44 @@ def _read_closed(repos: list[str], run: claims.Run) -> list[dict[str, Any]]:
 
 def _first_claimed(claim: Any, comments: Any) -> Any:
     """When the issue was first claimed: a takeover resets `claimed` to its own time, so
-    follow `stolen_from` back through the issue's older claim comments (GitHub order, oldest
-    first) and keep the earliest readable `claimed` of that chain."""
+    follow `stolen_from` back through the issue's older claim comments (by `createdAt`, oldest
+    first) and keep the earliest readable time of that chain. A retraction has no `claimed`
+    (it was edited in place), so its `createdAt` is when it was claimed. The chain ends at a
+    `stolen_from` that is not a string, and at the stealer's release (a `released` comment that
+    keeps `stolen_from` naming the session followed: the issue went back to ready, a plain claim
+    starts anew). A stood-down retraction has no `stolen_from`; a superseded one keeps it (the
+    session claimed again, the issue never went back to ready), so it is passed by its reason."""
     if not isinstance(claim, dict):
         return None
     if not isinstance(comments, list):
         raise TypeError("comments")
     parsed = [
-        claims.parse_claim(str(c.get("body", ""))) if isinstance(c, dict) else None
+        (claims.parse_claim(str(c.get("body", ""))), str(c.get("createdAt") or ""))
+        if isinstance(c, dict) else (None, "")
         for c in comments
     ]
-    chain = [(i, p) for i, p in enumerate(parsed) if p is not None]
-    start = max((i for i, p in chain if p.get("session") == claim.get("session")),
-                default=len(parsed))
+    chain = sorted(((p, at) for p, at in parsed if p is not None), key=lambda x: x[1])
+    start = max((i for i, (p, _) in enumerate(chain) if p.get("session") == claim.get("session")),
+                default=len(chain))
     first, best = claim.get("claimed"), _when(claim.get("claimed"))
-    who, seen = claim.get("stolen_from"), set()
-    while who and who not in seen:
-        seen.add(who)
-        older = [(i, p) for i, p in chain
-                 if i < start and p.get("session") == who and _when(p.get("claimed"))]
+    who = claim.get("stolen_from")
+    while isinstance(who, str) and who:  # `start` strictly decreases, so this ends
+        older = [i for i, (p, _) in enumerate(chain[:start]) if p.get("session") == who]
         if not older:
             break
-        start, p = older[-1]
-        then = _when(p.get("claimed"))
+        i = older[-1]
+        between = chain[i + 1:start]
+        if any(
+            "released" in p and p.get("stolen_from") == who and p.get("reason") != "superseded"
+            for p, _ in between
+        ):
+            break
+        p, at = chain[i]
+        raw = at if "released" in p and not _when(p.get("claimed")) else p.get("claimed")
+        then = _when(raw)
         if then is not None and (best is None or then < best):
-            first, best = p.get("claimed"), then
-        who = p.get("stolen_from")
+            first, best = raw, then
+        start, who = i, p.get("stolen_from")
     return first
 
 

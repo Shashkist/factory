@@ -231,3 +231,89 @@ def test_a_claim_without_stolen_from_keeps_its_own_time() -> None:
     comments = [_comment("lf-a", FIRST), _comment("lf-b", TAKEN_OVER)]
     claim = {"session": "lf-b", "claimed": TAKEN_OVER}
     assert debt._first_claimed(claim, comments) == TAKEN_OVER
+
+
+def _cmt(cid: int, at: str, **fields: Any) -> dict[str, Any]:
+    data = {"session": "a", "branch": "b", "claimed": at, "heartbeat": at, "step": "x"}
+    data.update(fields)
+    return {"id": cid, "createdAt": at, "body": claims.render(data)}
+
+
+def test_first_claimed_steal_back_gives_the_first_claim_of_the_session() -> None:
+    first = _cmt(1, "2026-11-01T00:00:00Z", session="a")
+    stolen = _cmt(2, "2026-11-02T00:00:00Z", session="b", stolen_from="a")
+    back = _cmt(3, "2026-11-03T00:00:00Z", session="a", stolen_from="b")
+    written: list[list[str]] = []
+
+    def run(args: list[str]) -> str:
+        written.append(args)
+        return ""
+
+    read = [
+        (claims.parse_claim(first["body"]) or {}, 1),
+        (claims.parse_claim(back["body"]) or {}, 3),
+    ]
+    claims._retract_older(5, read, "a", 3, "taken back", run)
+    assert len(written) == 1
+    retracted = {**first, "body": written[0][-1].removeprefix("body=")}
+    assert "claimed" not in (claims.parse_claim(retracted["body"]) or {})
+    parsed = claims.parse_claim(back["body"])
+    # listed out of order on purpose: createdAt decides
+    assert debt._first_claimed(parsed, [back, stolen, retracted]) == "2026-11-01T00:00:00Z"
+
+
+def test_first_claimed_stops_at_a_release_by_the_stealer() -> None:
+    a = _cmt(1, "2026-11-01T00:00:00Z", session="a")
+    released = {
+        "id": 2,
+        "createdAt": "2026-11-02T00:00:00Z",
+        "body": claims.retraction("b", "done", None, "a"),
+    }
+    c = _cmt(3, "2026-11-03T00:00:00Z", session="c", stolen_from="a")
+    got = debt._first_claimed(claims.parse_claim(c["body"]), [a, released, c])
+    assert got == "2026-11-03T00:00:00Z"
+
+
+def _stood_down(id_: int, at: str, session: str) -> dict[str, Any]:
+    return {"id": id_, "createdAt": at, "body": claims.retraction(session, "stood down: lost")}
+
+
+def test_first_claimed_ignores_a_third_sessions_stand_down() -> None:
+    a = _cmt(1, "2026-11-10T09:00:00Z", session="a")
+    x = _stood_down(2, "2026-11-10T09:00:02Z", "x")
+    b = _cmt(3, "2026-11-20T00:00:00Z", session="b", stolen_from="a")
+    got = debt._first_claimed(claims.parse_claim(b["body"]), [a, x, b])
+    assert got == "2026-11-10T09:00:00Z"
+
+
+def test_first_claimed_ignores_the_old_holders_later_stand_down() -> None:
+    a = _cmt(1, "2026-11-10T00:00:00Z", session="a")
+    b = _cmt(2, "2026-11-20T00:00:00Z", session="b", stolen_from="a")
+    down = _stood_down(3, "2026-11-21T00:00:00Z", "a")
+    c = _cmt(4, "2026-11-26T00:00:00Z", session="c", stolen_from="b")
+    got = debt._first_claimed(claims.parse_claim(c["body"]), [a, b, down, c])
+    assert got == "2026-11-10T00:00:00Z"
+
+
+def test_first_claimed_passes_a_stealers_superseded_claim() -> None:
+    # B stole from A, went quiet and claimed again: B's first comment is retracted as
+    # superseded and keeps `stolen_from` A, but the issue never went back to ready
+    a = _cmt(1, "2026-11-10T00:00:00Z", session="a")
+    superseded = {
+        "id": 2,
+        "createdAt": "2026-11-15T00:00:00Z",
+        "body": claims.retraction("b", "superseded", None, "a"),
+    }
+    b2 = _cmt(3, "2026-11-20T00:00:00Z", session="b", stolen_from="a",
+              claimed="2026-11-15T00:00:00Z")
+    got = debt._first_claimed(claims.parse_claim(b2["body"]), [a, superseded, b2])
+    assert got == "2026-11-10T00:00:00Z"
+
+
+@pytest.mark.parametrize("bad", [5, ["a"], {"s": 1}, True])
+def test_first_claimed_ends_the_chain_at_a_non_string_stolen_from(bad: Any) -> None:
+    a = _cmt(1, "2026-11-01T00:00:00Z", session="a")
+    b = _cmt(2, "2026-11-02T00:00:00Z", session="b", stolen_from="a")
+    parsed = claims.parse_claim(b["body"]) or {}
+    parsed["stolen_from"] = bad
+    assert debt._first_claimed(parsed, [a, b]) == "2026-11-02T00:00:00Z"
