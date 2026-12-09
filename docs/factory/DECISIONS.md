@@ -2241,3 +2241,18 @@ in force · factory · 2026-12-09 · revertible
 **Why.** Keeps every older exam as strict as it is (the skill's rule for contradicting exams); a missing CI file is exactly what the older fail-closed reads exist for.
 **Alternatives.** Let the decision line also lift the older holds (loosens #190's fail-closed reads); drop the case (loses the lift check).
 **Revert.** Revert the exam correction together with the #360 code.
+
+**D146 amendment 4 (`Decides: #465 round 1`, 2026-12-09).**
+
+**Context.** #465 Review round 1: CHANGES at e7725e2. The code follows points 1-3 as written, but three changes inside the `ship.ci` file still make the heavy job a no-op and MERGE: (a) a new head job whose shown name is the heavy check (its newer SUCCESS replaces the real job's FAILURE in `_newest_runs`); (b) workflow-level `defaults:` or `env:` (e.g. `defaults.run.shell: bash -c true {0}`, `env.BASH_ENV`) that every job inherits; (c) a job the heavy job `needs:` (the aggregate layout: `docker` gate job, `needs: [docker-shards]`, shards shown `docker shard N`). Also a decisions file that is not UTF-8 raises instead of holding.
+**Decision.** Point 1 widens; the hold line and point 2 stay.
+1. The compared set is the base file's heavy jobs plus every job they need, directly or through other jobs (`needs:` as a string or a list, in the base file). Each job of the set is compared at the head as parsed YAML; a missing one holds.
+2. A head job that is not in the base file's job set and whose shown name is the heavy check or starts with it plus ` (` holds (a new job shown as the heavy check).
+3. The workflow-level keys every job inherits, `env`, `defaults`, `permissions` and `concurrency`, are compared between base and head as parsed YAML (absent equals absent); a difference holds. `on:` stays with the older rules.
+4. Every such hold prints the same line as point 1 and is lifted by the same `Heavy job: #<pr>` line.
+5. A decisions file that cannot be decoded as UTF-8 is a read failure: the heavy hold stays (fail closed, no traceback).
+6. Point 2's "the same file and reading as `Decides:`" means the same file; the `Heavy job:` line counts anywhere in it (the exam already requires a bare line). Not covered by D146: a local action, reusable workflow or repository script the heavy job runs (repository code, the reviewer's job), and a PR that writes its own line when the gate is run from the PR checkout (the manager runs the gate from main, as for `Decides:`).
+The exam-writer adds cases for 1, 2, 3 and 5 (the round 1 repros, each with an unchanged control that still merges, and a decision-line lift for each of 1-3) on a fresh branch `f/360-heavy-job-change-3` from main: the four exam commits of #465 first, then the new exam commit, then the code e7725e2 and the fix. Every older #360 case stays as strict as it is. The fix also documents the hold and the `Heavy job: #<pr>` line in `docs/tools.md` (merge-gate section). Round 2 is the last review round.
+**Why.** The issue's goal is that a PR cannot turn the heavy job into a no-op inside the `ship.ci` file; the three repros do exactly that. Comparing what the heavy job inherits and depends on is the smallest widening that closes them without holding unrelated job changes.
+**Alternatives.** Hold every change to the `ship.ci` file (blocks every shard and pin change); compare the whole `jobs` mapping (holds any unrelated job change); keep D146 narrow and file the bypasses as a follow-up (ships a rule the reviewer refuted).
+**Revert.** Drop points 1-3 of this amendment from `merge_gate.py` and their exam cases.
