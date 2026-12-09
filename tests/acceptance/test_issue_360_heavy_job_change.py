@@ -46,6 +46,7 @@ BUILD_YML = ".github/workflows/build.yml"
 WORKFLOWS = ".github/workflows"
 KEYS = "heavy_check: docker\nchanges_check: changes\n"
 PR = "9"
+MISSING = object()  # a head copy that does not exist: the head read answers "not found"
 
 CALLERS = (
     caller("acceptance", GATE_FILE),
@@ -123,7 +124,9 @@ def make(tmp_path):
         gh.files = {"1" * 40: [EXAM_FILE], gh.pr["headRefOid"]: [CODE_FILE, CI_YML]}
         if base is not None:
             gh.base_text = base
-        if head is not None:
+        if head is MISSING:
+            gh.head_text = None
+        elif head is not None:
             gh.head_text = head
         return gh
 
@@ -330,7 +333,7 @@ def test_the_heavy_job_renamed_at_the_head_holds(make):
 
 
 def test_the_ship_ci_file_missing_at_the_head_holds(make):
-    gh = make(head=None)
+    gh = make(head=MISSING)
     code, lines = gh.run()
     assert code == 1 and "MERGE" not in lines, lines
     assert [ln for ln in holds(lines) if "docker" in ln and CI_YML in ln], lines
@@ -338,7 +341,7 @@ def test_the_ship_ci_file_missing_at_the_head_holds(make):
 
 def test_a_missing_file_at_the_head_lifts_with_the_decision_line_too(make):
     # the rule is one rule: the decision line names the change, whatever it is
-    gh = make(head=None)
+    gh = make(head=MISSING)
     assert_merges(gh.run("--decisions", decisions(gh, "Heavy job: #" + PR)))
 
 
