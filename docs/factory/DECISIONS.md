@@ -2205,3 +2205,15 @@ Decides: #330 round 3
 **Why.** A one-line docs fix plus two small hardenings; a new PR and exam round trip cost more than a verified fix.
 **Alternatives.** A `-2` branch and PR for the docs line (one more full CI and review cycle); leave the docs line to #461 (ships docs that contradict the code).
 **Revert.** Drop this amendment with the #330 squash commit; D145 stays.
+
+## D146 · #360: a PR that changes the heavy job in the `ship.ci` workflow holds unless a decision names it
+in force · factory · 2026-12-09 · revertible
+
+**Context.** D120 amendment 1 binds a heavy leg to a run of the base branch's `ship.ci` file at the PR head, but on `pull_request` GitHub runs the head's copy of that file, so a PR can turn the heavy job itself into a no-op (`run: true`) and its genuine `CI/<heavy>` run satisfies the rule (#360, finding 8 of #357's round 1).
+**Decision.**
+1. When the heavy rule applies (the profile names a `heavy_check`), the gate finds the `ship.ci` workflow file on the base branch as D120 amendment 1 does and reads the same path at the PR head. The heavy job is every job of the base file whose shown name (`name:` or the job id) is the heavy check or starts with it plus ` (`. When any heavy job's definition differs between base and head (compared as parsed YAML mappings, so formatting and comments do not count), or the job or the file is missing at the head, the gate holds with a line naming the heavy check and the path: `the PR changes the <heavy> job in <path>; a decision line "Heavy job: #<pr>" must name it`.
+2. The hold lifts only when the decisions file the gate reads (`--decisions`, the same file and reading as `Decides: #<n> round <k>`) has a line that starts with `Heavy job: #<pr>` followed by a space, a period or the end of the line. The manager writes it on the default branch after a reviewer has read the job change, never in the PR itself.
+3. A read failure of either copy, a file that is not a YAML mapping, or a duplicate key holds (fail closed, the gate's read-error tuple). Every other gate rule is unchanged; the #190 and #223 exams stay as strict as they are (their fixtures do not change the heavy job, so they need no decision line).
+**Why.** Option 2 of the issue, the D27 style: the change is allowed but must be named by someone other than the PR author. Option 1 (a reusable heavy job pinned on main, as D29 does for the exam gate) changes every client's CI layout and still needs the same hold for the caller's `uses:` line.
+**Alternatives.** Pin the heavy job in a reusable workflow (bigger, client-facing); hold every change to the `ship.ci` file (blocks every shard or pin change); compare the job text instead of parsed YAML (a reformat would hold).
+**Revert.** Drop the rule from `merge_gate.py`; D120 stays as it is.
