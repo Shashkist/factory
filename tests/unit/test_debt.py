@@ -295,6 +295,21 @@ def test_first_claimed_ignores_the_old_holders_later_stand_down() -> None:
     assert got == "2026-11-10T00:00:00Z"
 
 
+def test_first_claimed_passes_a_stealers_superseded_claim() -> None:
+    # B stole from A, went quiet and claimed again: B's first comment is retracted as
+    # superseded and keeps `stolen_from` A, but the issue never went back to ready
+    a = _cmt(1, "2026-11-10T00:00:00Z", session="a")
+    superseded = {
+        "id": 2,
+        "createdAt": "2026-11-15T00:00:00Z",
+        "body": claims.retraction("b", "superseded", None, "a"),
+    }
+    b2 = _cmt(3, "2026-11-20T00:00:00Z", session="b", stolen_from="a",
+              claimed="2026-11-15T00:00:00Z")
+    got = debt._first_claimed(claims.parse_claim(b2["body"]), [a, superseded, b2])
+    assert got == "2026-11-10T00:00:00Z"
+
+
 @pytest.mark.parametrize("bad", [5, ["a"], {"s": 1}, True])
 def test_first_claimed_ends_the_chain_at_a_non_string_stolen_from(bad: Any) -> None:
     a = _cmt(1, "2026-11-01T00:00:00Z", session="a")

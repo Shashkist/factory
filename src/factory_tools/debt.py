@@ -64,7 +64,8 @@ def _first_claimed(claim: Any, comments: Any) -> Any:
     (it was edited in place), so its `createdAt` is when it was claimed. The chain ends at a
     `stolen_from` that is not a string, and at the stealer's release (a `released` comment that
     keeps `stolen_from` naming the session followed: the issue went back to ready, a plain claim
-    starts anew). Stood-down and superseded retractions have no such `stolen_from`."""
+    starts anew). A stood-down retraction has no `stolen_from`; a superseded one keeps it (the
+    session claimed again, the issue never went back to ready), so it is passed by its reason."""
     if not isinstance(claim, dict):
         return None
     if not isinstance(comments, list):
@@ -85,7 +86,10 @@ def _first_claimed(claim: Any, comments: Any) -> Any:
             break
         i = older[-1]
         between = chain[i + 1:start]
-        if any("released" in p and p.get("stolen_from") == who for p, _ in between):
+        if any(
+            "released" in p and p.get("stolen_from") == who and p.get("reason") != "superseded"
+            for p, _ in between
+        ):
             break
         p, at = chain[i]
         raw = at if "released" in p and not _when(p.get("claimed")) else p.get("claimed")
