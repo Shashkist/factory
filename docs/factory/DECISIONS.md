@@ -2233,3 +2233,11 @@ in force · factory · 2026-12-09 · revertible
 **Why.** The case names and D146 already say what is meant; only the fixture did not do it.
 **Alternatives.** Drop the case (weakens the exam); treat `None` as missing in every caller of `make` (changes other cases' meaning).
 **Revert.** Revert the fixture commit together with the #360 code.
+
+**D146 amendment 3 (the #360 build, 2026-12-09).**
+
+**Context.** With amendment 2's fixture (cc85f50), `test_the_ship_ci_file_missing_at_the_head_holds` passes on the code 5becef1, but `test_a_missing_file_at_the_head_lifts_with_the_decision_line_too` expects `(0, ["MERGE"])` and gets two older holds: `HOLD: exam-integrity / exam-integrity: cannot read .github/workflows/ci.yml at head ... as YAML with unique keys` and the same for `acceptance / gate`. Those come from the #190 exam-check lookups (D29/D120), which fail closed when the head `ci.yml` cannot be read. A PR that deletes the CI file must not merge on a heavy-job decision line alone, so the older rule is right and stays as strict as it is.
+**Decision.** The `Heavy job: #<pr>` line lifts only the heavy-job hold. The exam-writer corrects only that #360 case, exam-only, before the code: with the file missing at the head and the decision line present, no output line names the heavy job change (the #360 hold is lifted), the exit code is 1, and the older `cannot read` holds are still printed. No other case changes. The code needs no exemption.
+**Why.** Keeps every older exam as strict as it is (the skill's rule for contradicting exams); a missing CI file is exactly what the older fail-closed reads exist for.
+**Alternatives.** Let the decision line also lift the older holds (loosens #190's fail-closed reads); drop the case (loses the lift check).
+**Revert.** Revert the exam correction together with the #360 code.
