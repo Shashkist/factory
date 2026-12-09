@@ -298,6 +298,54 @@ def _heavy_reasons(
     return []
 
 
+def _heavy_job_reasons(
+    gh: claims.Run, reads: _Reads, base: str, ci: str, heavy: str, pr: str, decisions: str,
+) -> list[str]:
+    """D146: a PR whose head changes a heavy job of the `ci` workflow file holds, unless the
+    decisions file has a line starting `Heavy job: #<pr>`. D120's lookup decides a base branch
+    without such a file, so the rule skips then."""
+    files, why = _base_files(gh, base, ci)
+    if why is not None:
+        if why.startswith(NO_BASE_WORKFLOW):
+            return []
+        return [f"the {heavy} job cannot be compared: {why}"]
+    line = re.compile(rf"Heavy job: #{re.escape(pr)}(?:[ .]|$)")
+    try:
+        with open(decisions, encoding="utf-8") as f:
+            if any(line.match(ln) for ln in f.read().splitlines()):
+                return []
+    except OSError:
+        pass
+    reasons = []
+    for path, text in sorted(files.items()):
+        try:
+            base_jobs = yaml.safe_load(text)["jobs"]
+            head_text = reads._api(
+                "-H", RAW,
+                f"repos/{{owner}}/{{repo}}/contents/{quote(path, safe='/')}?ref={reads.head}",
+            )
+            if head_text is None:
+                raise ValueError("not readable")
+            yaml.load(head_text, Loader=_UniqueKeyLoader)
+            head_jobs = yaml.safe_load(head_text)["jobs"]
+            if not isinstance(head_jobs, dict):
+                raise ValueError("jobs is not a mapping")
+            changed = any(
+                (n == heavy or n.startswith(heavy + " ("))
+                and (j not in head_jobs or head_jobs[j] != job)
+                for j, job in base_jobs.items()
+                for n in [_shown(j, job)]
+            )
+        except (ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError):
+            changed = True
+        if changed:
+            reasons.append(
+                f"the PR changes the {heavy} job in {path}; "
+                f'a decision line "Heavy job: #{pr}" must name it'
+            )
+    return reasons
+
+
 def _leg_run(c: dict[str, Any], reads: _Reads) -> dict[str, Any] | None:
     """The workflow run behind a check's details URL, or None when it cannot be read."""
     m = JOB_URL.match(c.get("detailsUrl") or "")
@@ -324,11 +372,20 @@ def _is_not_found(exc: Exception) -> bool:
     return "(HTTP 404)" in answer or "HTTP 404:" in answer
 
 
+NO_BASE_WORKFLOW = "the base branch has no workflow named "
+
+
 def _base_workflow(gh: claims.Run, base: str, ci: str) -> tuple[set[str], str | None]:
     """The paths of the base branch's workflow files named `ci`, and why not when there is none
     (fails closed)."""
+    files, why = _base_files(gh, base, ci)
+    return set(files), why
+
+
+def _base_files(gh: claims.Run, base: str, ci: str) -> tuple[dict[str, str], str | None]:
+    """The base branch's workflow files named `ci` (path to text), and why not."""
     ref = urllib.parse.quote(base, safe="")
-    found: set[str] = set()
+    found: dict[str, str] = {}
     try:
         where = WORKFLOWS_DIR.rstrip("/")
         listing = json.loads(gh(["api", f"repos/{{owner}}/{{repo}}/contents/{where}?ref={ref}"]))
@@ -342,19 +399,19 @@ def _base_workflow(gh: claims.Run, base: str, ci: str) -> tuple[set[str], str | 
             try:
                 data = json.loads(gh(["api", f"repos/{{owner}}/{{repo}}/contents/{q}?ref={ref}"]))
             except (RuntimeError, OSError) as exc:
-                return set(), f"the workflows of the base branch cannot be read: {_read_error(exc)}"
+                return {}, f"the workflows of the base branch cannot be read: {_read_error(exc)}"
             text = base64.b64decode(data["content"]).decode("utf-8")
             doc = yaml.safe_load(text)
             name = doc.get("name") if isinstance(doc, dict) else None
             if (name if isinstance(name, str) else path) == ci:
-                found.add(path)
+                found[path] = text
     except (RuntimeError, OSError) as exc:
         if _is_not_found(exc):
-            return set(), f"the base branch has no workflow named {ci}"
-        return set(), f"the workflows of the base branch cannot be read: {_read_error(exc)}"
+            return {}, NO_BASE_WORKFLOW + ci
+        return {}, f"the workflows of the base branch cannot be read: {_read_error(exc)}"
     except (ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as exc:
-        return set(), f"the workflows of the base branch cannot be read: {_read_error(exc)}"
-    return (found, None) if found else (set(), f"the base branch has no workflow named {ci}")
+        return {}, f"the workflows of the base branch cannot be read: {_read_error(exc)}"
+    return (found, None) if found else ({}, NO_BASE_WORKFLOW + ci)
 
 
 def _profile_rules(
@@ -1323,6 +1380,9 @@ def decide(
         reasons += _heavy_reasons(
             checks, names, heavy, changes, ci, lambda: _base_workflow(gh, base, ci),
             lambda c: _leg_run(c, reads), head,
+        )
+        reasons += _heavy_job_reasons(
+            gh, reads, base, ci, heavy, str(pr["number"]), read_decisions
         )
     return reasons + _claim_reasons(pr, session, gh)
 
