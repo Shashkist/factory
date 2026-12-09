@@ -62,8 +62,9 @@ def _first_claimed(claim: Any, comments: Any) -> Any:
     follow `stolen_from` back through the issue's older claim comments (by `createdAt`, oldest
     first) and keep the earliest readable time of that chain. A retraction has no `claimed`
     (it was edited in place), so its `createdAt` is when it was claimed. The chain ends at a
-    `stolen_from` that is not a string, and at a comment released by a session that is neither
-    the one named nor the claimer (the issue went back to ready, a plain claim starts anew)."""
+    `stolen_from` that is not a string, and at the stealer's release (a `released` comment that
+    keeps `stolen_from` naming the session followed: the issue went back to ready, a plain claim
+    starts anew). Stood-down and superseded retractions have no such `stolen_from`."""
     if not isinstance(claim, dict):
         return None
     if not isinstance(comments, list):
@@ -76,7 +77,6 @@ def _first_claimed(claim: Any, comments: Any) -> Any:
     chain = sorted(((p, at) for p, at in parsed if p is not None), key=lambda x: x[1])
     start = max((i for i, (p, _) in enumerate(chain) if p.get("session") == claim.get("session")),
                 default=len(chain))
-    me = claim.get("session")
     first, best = claim.get("claimed"), _when(claim.get("claimed"))
     who = claim.get("stolen_from")
     while isinstance(who, str) and who:  # `start` strictly decreases, so this ends
@@ -85,14 +85,14 @@ def _first_claimed(claim: Any, comments: Any) -> Any:
             break
         i = older[-1]
         between = chain[i + 1:start]
-        if any("released" in p and p.get("session") not in (who, me) for p, _ in between):
+        if any("released" in p and p.get("stolen_from") == who for p, _ in between):
             break
         p, at = chain[i]
         raw = at if "released" in p and not _when(p.get("claimed")) else p.get("claimed")
         then = _when(raw)
         if then is not None and (best is None or then < best):
             first, best = raw, then
-        start, me, who = i, who, p.get("stolen_from")
+        start, who = i, p.get("stolen_from")
     return first
 
 

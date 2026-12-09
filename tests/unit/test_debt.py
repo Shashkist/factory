@@ -274,6 +274,27 @@ def test_first_claimed_stops_at_a_release_by_the_stealer() -> None:
     assert got == "2026-11-03T00:00:00Z"
 
 
+def _stood_down(id_: int, at: str, session: str) -> dict[str, Any]:
+    return {"id": id_, "createdAt": at, "body": claims.retraction(session, "stood down: lost")}
+
+
+def test_first_claimed_ignores_a_third_sessions_stand_down() -> None:
+    a = _cmt(1, "2026-11-10T09:00:00Z", session="a")
+    x = _stood_down(2, "2026-11-10T09:00:02Z", "x")
+    b = _cmt(3, "2026-11-20T00:00:00Z", session="b", stolen_from="a")
+    got = debt._first_claimed(claims.parse_claim(b["body"]), [a, x, b])
+    assert got == "2026-11-10T09:00:00Z"
+
+
+def test_first_claimed_ignores_the_old_holders_later_stand_down() -> None:
+    a = _cmt(1, "2026-11-10T00:00:00Z", session="a")
+    b = _cmt(2, "2026-11-20T00:00:00Z", session="b", stolen_from="a")
+    down = _stood_down(3, "2026-11-21T00:00:00Z", "a")
+    c = _cmt(4, "2026-11-26T00:00:00Z", session="c", stolen_from="b")
+    got = debt._first_claimed(claims.parse_claim(c["body"]), [a, b, down, c])
+    assert got == "2026-11-10T00:00:00Z"
+
+
 @pytest.mark.parametrize("bad", [5, ["a"], {"s": 1}, True])
 def test_first_claimed_ends_the_chain_at_a_non_string_stolen_from(bad: Any) -> None:
     a = _cmt(1, "2026-11-01T00:00:00Z", session="a")
