@@ -458,3 +458,179 @@ def test_a_duplicate_key_in_the_head_copy_is_not_lifted_by_a_wrong_decision_line
     gh = make(head=workflow(NOOP, REAL))
     code, lines = gh.run("--decisions", decisions(gh, "Heavy job: #10"))
     assert code == 1 and "MERGE" not in lines, lines
+
+
+# ---- D146 amendment 4 (#465 round 1) ----------------------------------------------------------
+# Point 2: a new head job shown as the heavy check; point 3: the workflow-level keys every job
+# inherits; point 1: the jobs the heavy job needs (the aggregate layout); point 5: a decisions
+# file that is not UTF-8.
+
+FAKE = (
+    "  docker-fake:\n"
+    "    name: docker\n"
+    "    needs: docker\n"
+    "    if: always()\n"
+    "    runs-on: ubuntu-latest\n"
+    "    steps:\n"
+    "      - run: true\n"
+)
+FAKE_EXTRA = FAKE.replace("name: docker\n", "name: docker (extra)\n")
+LINT_NEW = plain_job("lint2")
+
+SHARDS = (
+    "  docker-shards:\n"
+    "    name: docker shard ${{ matrix.shard }}\n"
+    "    runs-on: ubuntu-latest\n"
+    "    strategy:\n"
+    "      matrix:\n"
+    "        shard: [1, 2]\n"
+    "    steps:\n"
+    "      - run: pytest -m docker\n"
+)
+SHARDS_NOOP = SHARDS.replace("pytest -m docker", "true")
+SHARD_ROLLUP = ("docker shard 1", "docker shard 2", "docker")
+
+
+def gate_job(needs="[docker-shards]", job_id="docker-gate", name="docker"):
+    shown = "    name: " + name + "\n" if name else ""
+    return ("  " + job_id + ":\n" + shown + "    needs: " + needs + "\n"
+            "    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n")
+
+
+def with_top(text, block):
+    """`text` with the top-level `block` written just before its `jobs:` key."""
+    head, tail = text.split("\njobs:\n", 1)
+    return head + "\n" + block + "\njobs:\n" + tail
+
+
+def date(gh, name, conclusion, started):
+    """Add a dated check run of `name` to the rollup of the PR."""
+    gh.pr["statusCheckRollup"].append(
+        {**check(name, conclusion), "workflowName": "CI", "startedAt": started,
+         "completedAt": started})
+
+
+def fake_world(make, head_job, shown):
+    # the real job's run failed earlier, the new head job's run succeeded later
+    gh = make(base=workflow(REAL), head=workflow(REAL, head_job), rollup=())
+    gh.pr["statusCheckRollup"] = [check("unit"), check("exam-integrity"), check("changes")]
+    date(gh, "docker", "FAILURE", "2026-12-09T10:00:00Z")
+    date(gh, shown, "SUCCESS", "2026-12-09T10:05:00Z")
+    return gh
+
+
+def test_a_new_head_job_shown_as_the_heavy_check_holds(make):
+    # catches: the newer SUCCESS of `docker-fake` replacing the real job's FAILURE in the rollup
+    gh = fake_world(make, FAKE, "docker")
+    assert_held(gh.run())
+
+
+def test_a_new_head_job_shown_as_the_heavy_check_plus_a_suffix_holds(make):
+    gh = fake_world(make, FAKE_EXTRA, "docker (extra)")
+    assert_held(gh.run())
+
+
+def test_a_new_unrelated_head_job_merges(make):
+    gh = make(base=workflow(REAL), head=workflow(REAL, LINT_NEW))
+    assert_merges(gh.run())
+
+
+def test_a_decision_line_lifts_the_hold_for_a_new_heavy_named_head_job(make):
+    gh = make(base=workflow(REAL), head=workflow(REAL, FAKE))
+    assert_merges(gh.run("--decisions", decisions(gh, "Heavy job: #" + PR)))
+
+
+BASE_TOP = "permissions:\n  contents: read\nenv:\n  A: '1'\nconcurrency:\n  group: ci\n"
+
+
+@pytest.mark.parametrize("block", [
+    "defaults:\n  run:\n    shell: bash -c true {0}\n",
+    "env:\n  BASH_ENV: ./noop.sh\n",
+], ids=["defaults-shell", "env-bash-env"])
+def test_a_workflow_level_key_added_at_the_head_holds(make, block):
+    # every job inherits it, so the unchanged heavy job can become a no-op
+    gh = make(base=workflow(REAL), head=with_top(workflow(REAL), block))
+    assert_held(gh.run())
+
+
+@pytest.mark.parametrize("old, new", [
+    ("permissions:\n  contents: read\n", "permissions:\n  contents: write\n"),
+    ("concurrency:\n  group: ci\n", "concurrency:\n  group: ci\n  cancel-in-progress: true\n"),
+    ("env:\n  A: '1'\n", "env:\n  A: '2'\n"),
+    ("defaults:\n  run:\n    shell: bash\n", "defaults:\n  run:\n    shell: sh\n"),
+], ids=["permissions", "concurrency", "env-changed", "defaults-changed"])
+def test_a_workflow_level_key_changed_at_the_head_holds(make, old, new):
+    gh = make(base=with_top(workflow(REAL), old), head=with_top(workflow(REAL), new))
+    assert_held(gh.run())
+
+
+def test_a_workflow_level_key_removed_at_the_head_holds(make):
+    gh = make(base=with_top(workflow(REAL), BASE_TOP), head=workflow(REAL))
+    assert_held(gh.run())
+
+
+def test_workflow_level_keys_with_only_comments_and_formatting_changed_merge(make):
+    reformatted = ("# what the jobs may do\npermissions: {contents: read}   # read only\n"
+                   "concurrency: {group: ci}\nenv: {A: \"1\"}\n")
+    gh = make(base=with_top(workflow(REAL), BASE_TOP), head=with_top(workflow(REAL), reformatted))
+    assert_merges(gh.run())
+
+
+def test_a_decision_line_lifts_the_hold_for_a_workflow_level_key(make):
+    gh = make(base=workflow(REAL),
+              head=with_top(workflow(REAL), "defaults:\n  run:\n    shell: bash -c true {0}\n"))
+    assert_merges(gh.run("--decisions", decisions(gh, "Heavy job: #" + PR)))
+
+
+def agg(*jobs):
+    return workflow(*jobs)
+
+
+def test_a_changed_job_the_heavy_job_needs_holds(make):
+    # the aggregate layout: `docker-gate` is shown `docker`, the work is in the shards
+    gh = make(base=agg(SHARDS, gate_job()), head=agg(SHARDS_NOOP, gate_job()), rollup=SHARD_ROLLUP)
+    assert_held(gh.run())
+
+
+def test_a_changed_job_the_heavy_job_needs_through_another_job_holds(make):
+    chain = (gate_job("[b]"), gate_job("[docker-shards]", "b", "b"))
+    gh = make(base=agg(SHARDS, *chain), head=agg(SHARDS_NOOP, *chain), rollup=SHARD_ROLLUP)
+    assert_held(gh.run())
+
+
+def test_needs_written_as_a_plain_string_is_followed(make):
+    gate = gate_job("docker-shards")
+    gh = make(base=agg(SHARDS, gate), head=agg(SHARDS_NOOP, gate), rollup=SHARD_ROLLUP)
+    assert_held(gh.run())
+
+
+def test_a_needed_job_missing_at_the_head_holds(make):
+    gh = make(base=agg(SHARDS, gate_job()), head=agg(gate_job()), rollup=SHARD_ROLLUP)
+    assert_held(gh.run())
+
+
+def test_a_job_outside_the_needs_closure_changed_merges(make):
+    gh = make(base=agg(SHARDS, gate_job(), LINT), head=agg(SHARDS, gate_job(), LINT2),
+              rollup=SHARD_ROLLUP)
+    assert_merges(gh.run())
+
+
+def test_an_unchanged_aggregate_layout_merges(make):
+    gh = make(base=agg(SHARDS, gate_job()), head=agg(SHARDS, gate_job()), rollup=SHARD_ROLLUP)
+    assert_merges(gh.run())
+
+
+def test_a_decision_line_lifts_the_hold_for_a_changed_needed_job(make):
+    gh = make(base=agg(SHARDS, gate_job()), head=agg(SHARDS_NOOP, gate_job()), rollup=SHARD_ROLLUP)
+    assert_merges(gh.run("--decisions", decisions(gh, "Heavy job: #" + PR)))
+
+
+def test_a_decisions_file_that_is_not_utf8_holds_without_a_traceback(make):
+    gh = make(head=workflow(NOOP))
+    path = gh.base / "DECISIONS.md"
+    path.write_bytes(b"\xff\xfe Heavy job: #9\n")
+    proc = gh.command("merge-gate", PR, "--session", "lf-pass-1", "--decisions", str(path))
+    lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+    assert "Traceback" not in proc.stderr + proc.stdout, proc.stderr
+    assert proc.returncode == 1 and "MERGE" not in lines, lines
+    assert heavy_holds(lines), lines
