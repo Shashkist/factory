@@ -43,10 +43,14 @@ import pytest
 from merge_gate_world import (
     CODE_FILE,
     EXAM_FILE,
+    GATE_FILE,
     HERE,
+    INTEGRITY_FILE,
     Gate,
+    caller,
     check,
     ci_run,
+    ci_yml,
     holds,
     job_url,
     real_run,
@@ -67,6 +71,15 @@ def leg(name, workflow, conclusion="SUCCESS", status="COMPLETED"):
 
 def workflow_file(name):
     return "name: " + name + "\non:\n  pull_request:\njobs:\n  docker:\n    runs-on: x\n"
+
+
+def head_ci_yml():
+    """`ci.yml` of the world: the default callers of the D29 checks plus the heavy job."""
+    return ci_yml(
+        caller("acceptance", GATE_FILE),
+        caller("exam-integrity", INTEGRITY_FILE, if_="github.event_name == 'pull_request'"),
+        "  docker:\n    runs-on: x\n",
+    )
 
 
 class World(Gate):
@@ -94,9 +107,16 @@ class World(Gate):
             {"type": "file", "name": f, "path": WORKFLOWS + "/" + f}
             for f in self.base_workflows
         ]
+        head = self.pr["headRefOid"]
         for contents in state["contents"].values():
             for f, wf in self.base_workflows.items():
-                contents[WORKFLOWS + "/" + f + "@" + ref] = workflow_file(wf)
+                path = WORKFLOWS + "/" + f
+                # D146 amendment 1: a PR that leaves the file alone has the same heavy job at
+                # the head as at the base, so the head copy of the path is the base copy. The
+                # head's ci.yml also keeps the callers the D29 checks are bound to.
+                text = head_ci_yml() if (f, wf) == ("ci.yml", "CI") else workflow_file(wf)
+                contents[path + "@" + ref] = text
+                contents[path + "@" + head] = text
             contents[WORKFLOWS + "@" + ref] = {"__json__": listing}
         self.state_path.write_text(json.dumps(state), encoding="utf-8")
 
