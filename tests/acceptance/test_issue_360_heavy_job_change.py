@@ -634,3 +634,148 @@ def test_a_decisions_file_that_is_not_utf8_holds_without_a_traceback(make):
     assert "Traceback" not in proc.stderr + proc.stdout, proc.stderr
     assert proc.returncode == 1 and "MERGE" not in lines, lines
     assert heavy_holds(lines), lines
+
+
+# ---- D146 amendment 5 (PR #466 round 2): every head job outside the compared set whose shown
+# name is, or may be, the heavy check holds, whether its id is new or existed at the base, in
+# whichever file is `ship.ci`; base and head are parsed alike, so an unchanged file never holds.
+
+LINT_AS_DOCKER = (
+    "  lint:\n    name: docker\n    needs: docker\n    if: always()\n"
+    "    runs-on: ubuntu-latest\n    steps:\n      - run: true\n"
+)
+MATRIX_NAMED = (
+    "  docker-fake:\n    name: ${{ matrix.n }}\n    needs: docker\n    if: always()\n"
+    "    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        n: [docker]\n"
+    "    steps:\n      - run: true\n"
+)
+EXPR_NAMED = MATRIX_NAMED.replace("${{ matrix.n }}", "${{ 'docker' }}")
+EXTRA_NAMED = MATRIX_NAMED.replace("${{ matrix.n }}", "extra").replace("[docker]", "[extra]")
+FAILED_AT = "2026-12-09T10:00:00Z"
+PASSED_AT = "2026-12-09T10:05:00Z"
+
+
+def ship_world(make, base, head, ship_file, passed=True):
+    """The heavy check failed at 10:00 and (when `passed`) succeeded at 10:05; `ship_file` is
+    `ci.yml` (workflow `CI`) or `build.yml` (workflow `Build`, `ship.ci: Build`)."""
+    if ship_file == CI_YML:
+        gh = make(base=workflow(REAL, *base), head=workflow(REAL, *head), rollup=())
+        wf = "CI"
+    else:
+        def renamed(text):
+            return "name: Build\n" + text.split("\n", 1)[1]
+
+        gh = make(profile=KEYS + "ship:\n  ci: Build\n", rollup=(),
+                  base=renamed(workflow(REAL, *base)), head=renamed(workflow(REAL, *head)))
+        gh.base_path = BUILD_YML
+        sha = gh.pr["headRefOid"]
+        gh.ci_runs = [ci_run(sha, run_id=7001), ci_run(sha, run_id=7002, workflow="Build")]
+        gh.files[sha] = [CODE_FILE, BUILD_YML]
+        wf = "Build"
+    gh.pr["statusCheckRollup"] = [check("unit"), check("exam-integrity"), check("changes")]
+    runs = [("FAILURE", FAILED_AT)] + ([("SUCCESS", PASSED_AT)] if passed else [])
+    for conclusion, at in runs:
+        gh.pr["statusCheckRollup"].append(
+            {**check("docker", conclusion), "workflowName": wf, "startedAt": at,
+             "completedAt": at})
+    return gh
+
+
+def ended_in_failure(lines):
+    return [ln for ln in holds(lines) if "docker ended in failure" in ln]
+
+
+SHIP_FILES = pytest.mark.parametrize("ship_file", [CI_YML, BUILD_YML], ids=["ci.yml", "build.yml"])
+
+
+@SHIP_FILES
+def test_an_existing_job_renamed_at_the_head_to_the_heavy_check_holds(make, ship_file):
+    # catches: the "new job ids only" test, which skips a job id that exists at the base
+    gh = ship_world(make, (LINT,), (LINT_AS_DOCKER,), ship_file)
+    assert_held(gh.run(), ship_file)
+
+
+@SHIP_FILES
+def test_an_existing_job_left_unchanged_gets_only_the_failure_hold(make, ship_file):
+    gh = ship_world(make, (LINT,), (LINT,), ship_file, passed=False)
+    code, lines = gh.run()
+    assert code == 1 and "MERGE" not in lines, lines
+    assert ended_in_failure(lines), lines
+    assert not heavy_holds(lines, ship_file), lines
+
+
+@SHIP_FILES
+def test_a_decision_line_lifts_the_hold_for_a_renamed_existing_job(make, ship_file):
+    gh = ship_world(make, (LINT,), (LINT_AS_DOCKER,), ship_file)
+    assert_merges(gh.run("--decisions", decisions(gh, "Heavy job: #" + PR)))
+
+
+@SHIP_FILES
+def test_the_decision_line_for_a_renamed_existing_job_lifts_only_the_heavy_job_hold(
+    make, ship_file
+):
+    gh = ship_world(make, (LINT,), (LINT_AS_DOCKER,), ship_file, passed=False)
+    code, lines = gh.run("--decisions", decisions(gh, "Heavy job: #" + PR))
+    assert code == 1 and "MERGE" not in lines, lines
+    assert ended_in_failure(lines), lines
+    assert not heavy_holds(lines, ship_file), lines
+
+
+@pytest.mark.parametrize("job", [MATRIX_NAMED, EXPR_NAMED], ids=["matrix-name", "expression-name"])
+@pytest.mark.parametrize("ship_file", [BUILD_YML, CI_YML], ids=["build.yml", "ci.yml"])
+def test_a_new_head_job_named_by_an_expression_that_gives_the_heavy_check_holds(
+    make, ship_file, job
+):
+    # catches: an expression name read as a non-heavy literal; any `ship.ci` file, not ci.yml only
+    gh = ship_world(make, (), (job,), ship_file)
+    assert_held(gh.run(), ship_file)
+
+
+@SHIP_FILES
+def test_a_new_head_job_with_a_literal_non_heavy_name_and_an_unchanged_heavy_job_does_not_hold(
+    make, ship_file
+):
+    gh = ship_world(make, (), (EXTRA_NAMED,), ship_file, passed=False)
+    code, lines = gh.run()
+    assert code == 1 and "MERGE" not in lines, lines
+    assert ended_in_failure(lines), lines
+    assert not heavy_holds(lines, ship_file), lines
+
+
+@pytest.mark.parametrize("job", [MATRIX_NAMED, EXPR_NAMED], ids=["matrix-name", "expression-name"])
+@SHIP_FILES
+def test_a_decision_line_lifts_the_hold_for_an_expression_named_head_job(make, ship_file, job):
+    # older rules about names (D29) are other holds and may stand; the decision line lifts the
+    # heavy-job hold and nothing else
+    gh = ship_world(make, (), (job,), ship_file)
+    code, lines = gh.run("--decisions", decisions(gh, "Heavy job: #" + PR))
+    assert not heavy_holds(lines, ship_file), lines
+    assert code == (1 if holds(lines) else 0), (code, lines)
+    # the same head without the decision line is held on the heavy job
+    assert_held(gh.run(), ship_file)
+
+
+@pytest.mark.parametrize("job", [MATRIX_NAMED, EXPR_NAMED], ids=["matrix-name", "expression-name"])
+def test_the_decision_line_for_an_expression_named_head_job_lifts_only_the_heavy_job_hold(
+    make, job
+):
+    gh = ship_world(make, (), (job,), CI_YML, passed=False)
+    code, lines = gh.run("--decisions", decisions(gh, "Heavy job: #" + PR))
+    assert code == 1 and "MERGE" not in lines, lines
+    assert ended_in_failure(lines), lines
+    assert not heavy_holds(lines), lines
+
+
+@SHIP_FILES
+def test_an_unchanged_ship_ci_file_with_a_non_plain_int_in_the_heavy_job_does_not_hold(
+    make, ship_file
+):
+    # catches: base and head parsed by different loaders (`0_30` is an int to one, a string to
+    # the other), which makes an unchanged heavy job look changed
+    job = REAL + "    timeout-minutes: 0_30\n"
+    gh = ship_world(make, (), (), ship_file)
+    for side in ("base_text", "head_text"):
+        text = getattr(gh, side)
+        assert REAL in text
+        setattr(gh, side, text.replace(REAL, job))
+    assert_merges(gh.run())
