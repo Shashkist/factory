@@ -2225,3 +2225,11 @@ in force · factory · 2026-12-09 · revertible
 **Why.** The fixture was inconsistent with any real PR, and fixing it keeps every older exam as strict as it is. Narrowing the rule to PRs whose file list includes the path would not help: #223's default file list includes `ci.yml`.
 **Alternatives.** Hold only when the head file has some job but not the heavy one (lets a PR delete the heavy job); skip the rule when the base and head reads disagree on the callers (an exam-shaped special case).
 **Revert.** Revert the fixture commit together with the #360 code.
+
+**D146 amendment 2 (the #360 build, 2026-12-09).**
+
+**Context.** The implementer's code passes 52 of 53 #360 cases and 166 of 166 #190 and #223 cases. The case `test_the_ship_ci_file_missing_at_the_head_holds` cannot pass with any gate: the exam's `make` fixture only sets the head copy when `head is not None`, so `make(head=None)` leaves the head copy equal to the base copy, and the case really runs a PR that does not change the file (the right answer is MERGE). `test_a_missing_file_at_the_head_lifts_with_the_decision_line_too` passes only because of the same slip.
+**Decision.** The rule stays as written (a `ship.ci` file missing at the head counts as a changed heavy job and holds). The exam-writer makes one exam-only commit on `f/360-heavy-job-change`, before the code commit: `make` gets a distinct sentinel for "the file is missing at the head" (the fake answers the head read of that path as not found), and the two cases use it. No assertion changes and no case is removed; both cases stay as strict as their names say. The code commit is re-applied after it.
+**Why.** The case names and D146 already say what is meant; only the fixture did not do it.
+**Alternatives.** Drop the case (weakens the exam); treat `None` as missing in every caller of `make` (changes other cases' meaning).
+**Revert.** Revert the fixture commit together with the #360 code.
