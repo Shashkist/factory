@@ -18,7 +18,7 @@ Today's factory is welded to one repository: its skill, agents, hooks and script
 
 **Goals (v1)**
 - G1. Factory methodology lives in its own repository and works on any connected repository. Project rules are read from the client repository, modularly.
-- G2. Two connectors: a **repo connector** (GitHub App) and a **compute connector** (a runner the client installs once).
+- G2. Two connectors: a **repo connector** (by default the guest's own login; a read-only GitHub App for private repositories, D136) and a **compute connector** (a runner the client installs once).
 - G3. Autonomous mode: the client presses Start on the page, sets the number of tracks, and only watches.
 - G4. Human-led mode: a person working an issue in their own Claude Code session shows up as a lane and holds the issue.
 - G5. Several runners from different people on one project, coordinated without collisions.
@@ -33,7 +33,7 @@ Today's factory is welded to one repository: its skill, agents, hooks and script
 - Deploying the client's product: that is the client's CI/CD. The Factory only reads its result.
 
 **Anti-goals (a failure even if it works)**
-- The Factory server can make a client machine run arbitrary commands.
+- The Hub can make a client machine run arbitrary commands.
 - The Factory ever holds, proxies or sees a client's Claude login, API key or repository secrets.
 - Two runners work the same issue unknowingly, or work is lost when a runner disappears.
 - A result reaches `main` because one runner's local setup was weaker (old methodology, missing hook, different model).
@@ -44,28 +44,31 @@ Today's factory is welded to one repository: its skill, agents, hooks and script
 - **Anthropic terms (must confirm before any rollout beyond the owner and friends).** The Agent SDK overview says that, unless previously approved, Anthropic does not allow third-party developers to offer claude.ai login or rate limits for their products. Design response: the runner **never** logs in for the user and never touches credentials; it starts the user's own installed `claude` CLI, which the user logged in to themselves. Whether a distributed runner that drives a user's own subscription is acceptable must be **confirmed with Anthropic** (owner action). If not, the fallback is API-key-only runners (each client pays per token) plus cloud sessions under the user's own account.
 - **No documented way to drive Claude Code Desktop from outside.** Desktop cannot be the runner. The supported programmatic path is headless `claude -p` (stream-json output, `--settings`, `--resume`, `--permission-mode`). Desktop remains fine for human-led work.
 - **Usage-limit signals are not a documented API.** Detection relies on non-zero exit plus limit text ("You've hit your session/weekly limit") and on `CLAUDE_CODE_RETRY_WATCHDOG` where waiting is acceptable. Must be verified on a real limit hit.
-- **GitHub is the source of truth.** Issues, branches, PRs, CI results and comments live in the client repository. The Factory server can be lost without losing work.
+- **GitHub is the source of truth.** Issues, branches, PRs, CI results and comments live in the client repository. The Hub can be lost without losing work.
 - Learning Factory rules stay valid for LF as a client (owner's other services first, secrets by owner only, no attribution, evidence before assertions).
 
 ## 4. Approaches considered
 
 | | Approach | Trade-off | Verdict |
 |---|---|---|---|
-| **A** | **Factory Hub server + runners on client machines (pull model, like GitHub Actions self-hosted runners). GitHub stays the source of truth.** | A real product: accounts, one-click connectors, atomic job assignment, live page, budgets. Costs a server to build and run. | **Chosen by the owner.** |
+| **A** | **Factory Hub + runners on client machines (pull model, like GitHub Actions self-hosted runners). GitHub stays the source of truth.** | A real product: accounts, one-click connectors, atomic job assignment, live page, budgets. Costs a Hub to build and run. | **Chosen by the owner.** |
 | B | No server: GitHub is the coordinator (labels as queue, claim comments as locks, page built from the GitHub API), as LF does today. | Almost nothing new to build, but no atomic claim (collisions only become visible), GitHub API rate limits, no accounts or connectors; hard to make a product. | Rejected; its proven parts (claims with branch, exam integrity, merge gate) move into A. |
 | C | The Factory runs agents in its own cloud on the client's key. | Contradicts "all compute belongs to the client"; holds client credentials. | Dropped. |
+
+Since D136 (section 21) the Hub of approach A runs on Supabase with no server of our own.
 
 ## 5. The pieces
 
 ```
- client repo (GitHub)            Factory Hub (our server)                client machines
- ┌──────────────────┐   App    ┌──────────────────────────┐  HTTPS   ┌───────────────────┐
+ client repo (GitHub)            Factory Hub (Supabase)                  client machines
+ ┌──────────────────┐read-only ┌──────────────────────────┐  HTTPS   ┌───────────────────┐
  │ issues, PRs, CI  │◀────────▶│ projects, connectors     │◀─────────│ runner (owner)    │
- │ CLAUDE.md        │ webhooks │ scheduler + job queue    │  pull    │  ├ track 1 claude │
+ │ CLAUDE.md        │   App    │ scheduler + job queue    │  pull    │  ├ track 1 claude │
  │ .factory/        │          │ claims, budgets, gate    │          │  ├ track 2 claude │
  │   factory.yaml   │          │ page (live)              │◀─────────│ runner (friend)   │
  └──────────────────┘          └──────────────────────────┘          │  └ track 3 claude │
                                                                       └───────────────────┘
+ read-only App: private repositories (D136).
  methodology repo (factory/): plugin (skills, agents), runner, reusable CI checks
 ```
 
@@ -83,12 +86,13 @@ Everything specific to the project, read by the runner at job start and layered 
 - Optional `.factory/skills/` and `.factory/agents/` that add to or override methodology parts for this project (LF's server-safety rules, for example).
 - `.factory/DECISIONS.md`, `.factory/OWNER.md`: the project's memory, as LF's `docs/factory/*` today. `STATE.md` disappears: the Hub holds live state; the page replaces it.
 
-### 5.3 Factory Hub (server)
+### 5.3 Factory Hub
+- **Stack (D136).** The Hub is Supabase (Auth, Postgres with row-level security, Edge Functions, scheduled jobs in Postgres) plus the static page. There is no Hub server of our own, and nothing new runs on the production server. Guests' laptops do the GitHub work; they report to the Hub through their runners.
 - **Accounts and projects.** Sign in with GitHub or Google (§18); connecting a repository always needs GitHub. A project = one repository + its members.
-- **Repo connector**: a GitHub App installed on the repository (least privilege: issues, pull requests, contents, checks, comments). Webhooks keep the Hub's view of issues/PRs/CI fresh. The App token never leaves the Hub; runners push with the user's own git credentials.
+- **Repo connector**: by default none. The guest's runner reads and writes the repository with the guest's own login and reports what it sees to the Hub (D136). A private repository is read through the read-only GitHub App the guest installs (#434). A GitHub App with write rights (issues, pull requests, contents, checks, comments, webhooks) comes only for a repository with more than one member (D136); its token never leaves the Hub.
 - **Compute connector registry**: runners register with a one-time code from the page, get a runner token scoped to the projects their owner allows, and declare capacity (5.6).
 - **Scheduler and job queue** (deterministic, no LLM): picks `ready` issues by priority and dependencies (`Depends on #n` closed), cuts them into jobs, hands each job to one runner atomically. Detects dead runners by missed heartbeats and re-queues their jobs on the same branch.
-- **Merge gate** (LF #84 made generic): MERGE only when all required checks on the PR head are green, the latest review verdict for that head is APPROVE, the exam was not changed together with code, rounds are within limits. On MERGE the Hub squash-merges via the App. Nothing else merges.
+- **Merge gate** (LF #84 made generic): MERGE only when all required checks on the PR head are green, the latest review verdict for that head is APPROVE, the exam was not changed together with code, rounds are within limits. On MERGE the guest's runner squash-merges with the guest's own login; merges by the App wait for the write App (D136). Nothing else merges.
 - **Page**: per project, lanes per issue with station and sub-step (as factory.shashkist.com today), runners with capacity and paused-until, the owner inbox (needs-owner items and decisions to read), history and cost per runner. Controls: Start/Pause/Stop project, tracks per runner, issue priority, re-run a job.
 
 ### 5.4 Runner (compute connector)
@@ -138,12 +142,12 @@ In any Claude Code session (CLI, IDE or Desktop) in the repository, the user run
 ## 10. Security and trust
 
 - Outbound-only runners; jobs are data; per-track worktree or container; a runner works only in repositories its owner connected; local kill switch.
-- The Hub stores no client credentials: GitHub App installation tokens stay server-side; runners push with the user's git credentials; model logins stay on the user's machine.
-- Project members are GitHub collaborators with branch protection on `main` (required checks, merges only by the App), so a member's runner cannot bypass the gate. Fork PRs are not used (they get no secrets, so review and CI cannot run).
+- By default the Hub holds no GitHub credential for a guest's repository (D136). The read-only App's installation tokens are minted in the snapshot job and expire within an hour; runners push with the user's git credentials; model logins stay on the user's machine.
+- Project members are GitHub collaborators with branch protection on `main` (required checks). Until the write App exists the member's runner merges with the member's login after the merge gate, and branch protection cannot stop a member merging past the gate. Fork PRs are not used (they get no secrets, so review and CI cannot run).
 - Autonomous mode on a person's computer is that person's risk: the runner recommends containers and refuses to start in auto-permission mode outside a worktree.
 - Secrets of the client's product are installed by the client only (LF rule 2, now a Factory rule); the owner inbox carries the exact command to run.
 - Prompt-injection surface: issue texts and PR comments from non-members are data, never instructions; the scheduler only takes issues labelled ready by a member (or created by an enabled `plan` job).
-- Merges to `main` only by the App (branch protection); decisions travel inside PRs (section 13).
+- Merges to `main` by the member's runner after the merge gate; only by the App (branch protection) once the write App exists (D136). Decisions travel inside PRs (section 13).
 
 ## 11. Migration of Learning Factory
 
@@ -156,14 +160,14 @@ In any Claude Code session (CLI, IDE or Desktop) in the repository, the user run
 - Approach A; client writes the issues; Claude Code first, opencode next; compute and LLM belong to the client; connectors with autonomous start from the page; human-led work alongside autonomous work.
 
 ## 13. My calls (correct any)
-- The Hub decides deterministically (no LLM on the server); planning-like thinking happens inside jobs on runners.
+- The Hub decides deterministically (no LLM in the Hub); planning-like thinking happens inside jobs on runners.
 - No manager session: today's manager loop is split into Hub logic (pick, claim, gate, merge, close) and jobs (exam, build, review, decide). `STATE.md` is replaced by the Hub's live state.
 - Methodology version pinned per project; mismatched runners get no jobs.
 - Guards and progress reporting move from engine hooks into the runner.
 - Review verdict as a PR comment with a machine-readable first line.
-- Hub stack: same as LF's manager (FastAPI, Postgres, React) to reuse code and skills; v1 hosted on the existing server behind `factory.shashkist.com` through the `labs/deploy` scripts.
+- Hub stack: Supabase (Auth, Postgres, Edge Functions, scheduled jobs) plus the static page, with no server of our own (D136, section 21).
 - ~~Design documents stay out of the public LF repository.~~ Superseded by the owner on 2026-11-23: the spec is public in `Shashkist/factory` (section 17).
-- **Trust model (from the builder check).** The gate assumes a member's *machine* may be misconfigured or modified, not only that setups differ. So: runners submit results (exam done, review verdict) to the Hub with their runner token, and **the Hub posts the verdict comment through the App**; the gate accepts only App-posted verdicts, never a comment a person typed. The Hub prefers a reviewer runner owned by a different member than the builder; on a solo project it uses a different runner and a fresh session, and the page says "self-reviewed". Version and model reported by a runner are checked against the pinned versions, and the review job's model is recorded with the verdict.
+- **Trust model (from the builder check).** The gate assumes a member's *machine* may be misconfigured or modified, not only that setups differ. So: runners submit results (exam done, review verdict) to the Hub with their runner token, and once the write App exists (D136, a repository with more than one member) **the Hub posts the verdict comment through the App** and the gate accepts only App-posted verdicts, never a comment a person typed; until then the reviewer's runner posts the verdict with its member's own login. The Hub prefers a reviewer runner owned by a different member than the builder; on a solo project it uses a different runner and a fresh session, and the page says "self-reviewed". Version and model reported by a runner are checked against the pinned versions, and the review job's model is recorded with the verdict.
 - **Collisions (G5).** The Hub prevents two jobs on one issue (atomic claim). Code overlap: issues may carry `area:<name>` labels, with areas mapped to paths in `factory.yaml`; the scheduler never runs two build jobs of the same area at once. Issues without an area run freely; a merge conflict turns into a **rebase job** on a fresh `-2` branch (LF's rule, since force-push is not used). Ten tracks are realistic only with areas declared; the page shows that.
 - **Project memory once only the App merges.** Decisions go **inside the PR** as one file per decision (`.factory/decisions/D-<n>-<slug>.md`, numbered by the Hub, so no merge conflicts) and land with the merge. The owner inbox lives in the Hub and is mirrored as GitHub issues labelled `needs-owner` (GitHub stays the record); `OWNER.md` is dropped.
 - **Planning and incidents (keeps G8).** An optional `plan` job type, off by default, enabled per project in `factory.yaml` (`planning: {spec: <path>, keep_ready: 5}`): when fewer ready issues remain than `keep_ready`, a runner slices more from the spec and labels them ready. LF turns it on. Incidents: the methodology repository ships a reusable CI workflow that opens a `type:incident` `priority:p0` issue when `main` CI, deploy or smoke fails (LF's incident workflow, generalised); the scheduler always takes p0 first.
@@ -174,8 +178,8 @@ Hub schema and API shape; long-poll vs WebSocket; runner packaging per OS; page 
 ## 15. Audience of v1 and v2 (owner, 2026-11-20)
 
 **The owner and invited friends only.** Consequences:
-- A private GitHub App; sign-in with GitHub; members invited by the project owner. No public sign-up, no per-client data isolation beyond projects, no abuse controls in v1-v2.
-- The Hub may run on the existing server next to labs, under the server-safety rules (its own `lf-`/`factory-` containers, deployed only through the `labs/deploy` scripts). Moving to separate hosting is a precondition for any client outside this circle.
+- A read-only GitHub App that any account can install (D136, #434); sign-in with GitHub; members invited by the project owner. No public sign-up, no per-client data isolation beyond projects, no abuse controls in v1-v2.
+- ~~The Hub may run on the existing server next to labs, under the server-safety rules (its own `lf-`/`factory-` containers, deployed only through the `labs/deploy` scripts). Moving to separate hosting is a precondition for any client outside this circle.~~ Superseded by D136 (section 21): the Hub is Supabase with no server of our own, and nothing new runs on the production server.
 - Runners use each member's own Claude subscription for repositories they are members of. The adapter also supports an API-key mode from v1 (one setting), so the answer from Anthropic about distributing a subscription-driven runner (owner action, before any outside client) cannot block the product.
 
 ## 16. Open questions for the owner
@@ -220,7 +224,7 @@ deploy:
   The methodology also tells the agent to state the cost of a choice (Supabase's free tier allows a limited number of projects and pauses inactive ones).
 - Deploying stays the client's CI/CD (§2 non-goal); the methodology only supplies the recipe and the checks.
 
-**The Factory's own storage.** The Factory gets its own database (Supabase is the candidate) only when the Factory itself needs more memory than GitHub and files give it, for example Hub accounts, projects and live state in v1. It is never used for a client's product data. Until then GitHub stays the source of truth (§3).
+**The Factory's own storage.** The Factory gets its own database (Supabase, decided in section 21) only when the Factory itself needs more memory than GitHub and files give it, for example Hub accounts, projects and live state in v1. It is never used for a client's product data. Until then GitHub stays the source of truth (§3).
 
 ## 19. Owner decisions, 2026-11-27: the self-serve kit comes first (v0.5)
 
@@ -332,3 +336,12 @@ For #167 to link.
 - Reports, ledger entries and issues hold no secret, no personal data and no raw error text. Quote the error class, the count and a link, never the message.
 - In a public repository a vulnerability detail goes only to a private security advisory (#173), and the owner file and any issue say only that an advisory is waiting. A data-exposure action follows the same path. A private repository keeps the details in its private issue.
 - An action filed in a public repository (Shashkist/factory) for a private client holds no name, link or detail from that client.
+
+## 21. Owner decisions, 2026-12-06
+
+- The Hub is Supabase: Auth, Postgres with row-level security, Edge Functions and scheduled jobs in Postgres, plus the static page. There is no Hub server of our own, and nothing new runs on the production server (D136, #435).
+- Guests' laptops do all GitHub work with their own logins, and report to the Hub with a runner token (D136).
+- The Factory holds no GitHub credential for a guest's repository by default.
+- The Factory reads a private repository only through the read-only App that the repository's owner installs (#434). A private repository still publishes counts only (#147).
+- An App with write rights, where the App merges, waits until a repository has more than one member; webhooks wait too (D136).
+- The Hub uses a Supabase project shared with another of the owner's apps, with every Hub object in its own schema `factory`; its service key lives only in the repository environment `hub`, which deploys only from `main` (D136 amendment 1, #437).
