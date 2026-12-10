@@ -29,7 +29,11 @@ EXAM_GATE = "acceptance / gate"
 WORKFLOWS_REPO = "Shashkist/factory"
 CI_FILE = ".github/workflows/ci.yml"
 RAW = "Accept: application/vnd.github.raw+json"
-JOB_URL = re.compile(r"^https://github\.com/([^/\s]+/[^/\s]+)/actions/runs/(\d+)/job/(\d+)/?$")
+# Ids are canonical (no leading zero): GitHub never pads its own URLs, but its API answers a
+# padded job id with the job itself, so `job/0901` would be job 901 under another name (#365).
+JOB_URL = re.compile(
+    r"^https://github\.com/([^/\s]+/[^/\s]+)/actions/runs/([1-9]\d*)/job/([1-9]\d*)/?$"
+)
 VERDICT = re.compile(
     r"^Review round (\d+): (?:(APPROVE|CHANGES) at ([0-9a-fA-F]{7,40})"
     r"|(APPROVE) at ([0-9a-fA-F]{7,40}) \(rebase of ([0-9a-fA-F]{7,40})\))\s*$"

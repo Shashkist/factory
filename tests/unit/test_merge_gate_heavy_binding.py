@@ -74,6 +74,23 @@ def test_a_long_leg_name_does_not_cut_off_the_reason():
                                                   dict(_job("docker"), conclusion="failure"))[0]
 
 
+def test_a_zero_padded_id_is_not_an_actions_job():
+    older = _leg("docker", "SUCCESS", 801)
+    for padded in ("0801", "00801"):
+        forged = _leg("docker", "SUCCESS", padded)
+        reasons = _bound([forged], _job("docker"), rollup=[older, forged])
+        assert reasons and "did not conclude success" in reasons[0], padded
+    padded_run = dict(older, detailsUrl="https://github.com/o/r/actions/runs/01/job/801")
+    assert _bound([padded_run], _job("docker"), rollup=[older, padded_run])
+    for url in ("https://github.com/o/r/actions/runs/1/job/0801",
+                "https://github.com/o/r/actions/runs/0/job/801",
+                "https://github.com/o/r/actions/runs/1/job/0"):
+        assert merge_gate.JOB_URL.match(url) is None, url
+    # controls: the canonical ids still bind
+    assert merge_gate.JOB_URL.match("https://github.com/o/r/actions/runs/10/job/801/")
+    assert _bound([older], _job("docker"), rollup=[older]) == []
+
+
 def test_the_exam_check_binding_still_accepts_only_lowercase_success():
     upper = dict(_job("docker"), conclusion="SUCCESS")
     assert merge_gate.job_reason("docker", "1", "9", upper, "a" * 40)
