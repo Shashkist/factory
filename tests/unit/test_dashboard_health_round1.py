@@ -60,14 +60,15 @@ def test_live_folder_is_beside_the_profile_decisions_file(monkeypatch):
 
 
 @pytest.mark.parametrize("profile", [None, "ship: {}\n"])
-def test_without_profile_or_key_docs_then_dot_factory(monkeypatch, profile):
+def test_without_profile_docs_then_dot_factory_and_with_one_without_key_dot_factory_first(
+        monkeypatch, profile):
     base = "repos/o/a/contents"
     files = {f"{base}/.factory/retros/2026-12-01.facts.json": '{"a": 3}'}
     if profile:
         files[f"{base}/.factory/factory.yaml"] = profile
     calls = _fake_gh(monkeypatch, files)
     assert Source(None, "o/a").retro_facts() == [{"a": 3}]
-    assert f"{base}/docs/factory/retros" in calls
+    assert (f"{base}/docs/factory/retros" in calls) is (profile is None)
 
 
 def test_an_unreadable_facts_file_is_skipped_with_one_line(tmp_path: Path, capsys):

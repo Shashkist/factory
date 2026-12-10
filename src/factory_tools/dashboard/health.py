@@ -42,7 +42,9 @@ def _rounds(facts: dict[str, Any]) -> float | None:
 
 
 def _red(facts: dict[str, Any]) -> float | None:
-    red, runs = _dig(facts, "ci", "red_runs_on_main"), _dig(facts, "ci", "runs")
+    red = _dig(facts, "ci", "red_runs_on_main")
+    on_main = _dig(facts, "ci", "runs_on_main")
+    runs = on_main if on_main is not None else _dig(facts, "ci", "runs")   # older facts: all runs
     if red is None or not runs:
         return None
     return red / runs * 100
