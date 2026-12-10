@@ -29,7 +29,7 @@ def test_non_finite_numbers_are_missing(bad):
 def _fake_gh(monkeypatch, files: dict[str, str]):
     calls: list[str] = []
 
-    def gh_run(args, token=None):
+    def gh_run(args, token=None, text=True):
         path = args[1]
         calls.append(path)
         if path in files:

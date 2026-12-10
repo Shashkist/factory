@@ -43,8 +43,9 @@ def _rounds(facts: dict[str, Any]) -> float | None:
 
 def _red(facts: dict[str, Any]) -> float | None:
     red = _dig(facts, "ci", "red_runs_on_main")
-    on_main = _dig(facts, "ci", "runs_on_main")
-    runs = on_main if on_main is not None else _dig(facts, "ci", "runs")   # older facts: all runs
+    ci = facts.get("ci")
+    key = "runs_on_main" if isinstance(ci, dict) and "runs_on_main" in ci else "runs"
+    runs = _dig(facts, "ci", key)   # older facts without runs_on_main: all runs
     if red is None or not runs:
         return None
     return red / runs * 100

@@ -220,21 +220,30 @@ def private_token(repo: str, tokens: dict[str, str] | None = None) -> str:
     return known.get(owner) or os.environ.get(TOKEN_VAR, "").strip()
 
 
-def gh_run(args: list[str], token: str | None = None) -> str:
-    """Run gh; a `token` becomes GH_TOKEN for this call only (never an argument)."""
+class GhError(RuntimeError):
+    """A failed gh call; `stderr` is gh's own error text, apart from the command words."""
+
+    def __init__(self, message: str, stderr: str = "") -> None:
+        super().__init__(message)
+        self.stderr = stderr
+
+
+def gh_run(args: list[str], token: str | None = None, text: bool = True) -> Any:
+    """Run gh; a `token` becomes GH_TOKEN for this call only (never an argument).
+    With `text=False` the output is returned as bytes (the caller decodes it)."""
     env = {k: v for k, v in os.environ.items() if k not in SECRET_VARS}
     if token:
         env["GH_TOKEN"] = token
     try:
         proc = subprocess.run(
-            ["gh", *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=GH_TIMEOUT, env=env,
+            ["gh", *args], capture_output=True, timeout=GH_TIMEOUT, env=env,
         )
     except (subprocess.TimeoutExpired, OSError) as err:
-        raise RuntimeError("gh " + " ".join(args[:2]) + " failed: " + type(err).__name__) from err
+        raise GhError("gh " + " ".join(args[:2]) + " failed: " + type(err).__name__) from err
     if proc.returncode != 0:
-        raise RuntimeError("gh " + " ".join(args[:2]) + " failed: " + proc.stderr.strip())
-    return proc.stdout
+        detail = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise GhError("gh " + " ".join(args[:2]) + " failed: " + detail, detail)
+    return proc.stdout.decode("utf-8", errors="replace") if text else proc.stdout
 
 
 def gh_json(args: list[str], token: str | None = None) -> Any:
@@ -323,8 +332,8 @@ class Source:
         if self.fixtures:
             return read_text(self.fixtures / name)
         try:
-            return gh_run(["api", f"repos/{self.repo}/contents/docs/factory/{name}",
-                           "-H", "Accept: application/vnd.github.raw"])
+            return str(gh_run(["api", f"repos/{self.repo}/contents/docs/factory/{name}",
+                               "-H", "Accept: application/vnd.github.raw"]))
         except RuntimeError as err:
             print(f"warning: {name} of {self.repo} not read: {err}", file=sys.stderr)
             return ""
@@ -344,10 +353,10 @@ class Source:
                 except (KeyError, TypeError):
                     decisions = None
                 if isinstance(decisions, str) and decisions.strip():
-                    path = decisions.replace("\\", "/")
-                    parts = path.split("/")
-                    if not (path.startswith("/") or re.match(r"[A-Za-z]:", path)
-                            or ".." in parts or "?" in path or "#" in path):
+                    parts = decisions.split("/")
+                    if all(re.fullmatch(r"[A-Za-z0-9._-]+", x) and x not in (".", "..")
+                           for x in parts):
+                        path = decisions
                         return [str(PurePosixPath(path).parent / "retros")]
                     return [".factory/retros", "docs/factory/retros"]
                 return [".factory/retros", "docs/factory/retros"]
@@ -376,7 +385,8 @@ class Source:
                     except ValueError:
                         continue            # a body that cannot be parsed stays silent
                     except RuntimeError as err:
-                        gh_text = str(err).partition("failed: ")[2]
+                        gh_text = (err.stderr if isinstance(err, GhError)
+                                   else str(err).rpartition("failed: ")[2])
                         if not re.search(r"\bHTTP 404\b", gh_text) and not warned:
                             warned = True
                             print(f"warning: retros of {self.repo} not listed: "
@@ -388,7 +398,7 @@ class Source:
                     return []
                 names = facts_order(str(e.get("name", "")) for e in listing)[-2:]
                 texts = [gh_run(["api", f"{base}/{n}", "-H", "Accept: application/vnd.github.raw"],
-                                self.token or None) for n in names]
+                                self.token or None, text=False) for n in names]
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError) as err:
             print(f"warning: retro facts of {self.repo} not read: {type(err).__name__}",
                   file=sys.stderr)
