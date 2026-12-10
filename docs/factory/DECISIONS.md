@@ -2396,3 +2396,10 @@ Decides: #481 round 4
 **Why.** Per name, in sequence, three hung names take 30 s against the publish watchdog of `LF_PUBLISH_TIMEOUT_S` (30) + 15 = 45 s, and five or more names would pass the watchdog, so the publish could be killed with nothing written. One budget bounds a render whatever the number of names, and failing closed keeps D132's privacy rule.
 **Alternatives.** A shorter per-name timeout (still grows with the number of names); checking names in parallel with no overall budget (bounded only by the slowest answer, and parallel `gh` processes on a slow host); a budget tied to the watchdog (couples two settings).
 **Revert.** Revert the #430 squash commit; the exam's criterion 2 cases would then fail, so revert or loosen them with a new D-entry.
+
+## D153 · #444: a missing priority label in the run's own repository fails the create (amends D139)
+
+**Decision (2026-12-10, pass lf-t8v3).** In `retro actions`, when `gh issue create` in `--repo` (the run's own repository) fails because the priority label (now the profile's `labels.p0`..`labels.p3`, read with `pick.read_labels`, default `priority:<p>`) does not exist there, the create fails as it does for a missing `from:retro`: the candidate goes under `## Watched`, the later candidates are still opened, and the command exits 1. The ready and type labels stay warnings (D139). An issue sent to another repository keeps `priority:<p>` and a missing one there stays a warning, because that repository's profile is not read.
+**Why.** `pick` ranks by the priority label; an action opened without it in the own repository would rank last (or not at all) with only a stderr line to say so, which defeats the retro's priority. Failing the create keeps the action visible under `## Watched` for the next run, as `from:retro` already does.
+**Alternatives.** Keep it a warning (the issue opens but is mis-ranked); create the label (labels are never created except `from:retro`, D139).
+**Revert.** Revert the #444 squash commit; D139's warning applies again.
