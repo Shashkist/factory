@@ -153,8 +153,10 @@ if args[:2] == ["pr", "view"]:
     print(json.dumps({"number": int(key), **pr}))
 elif args[:2] == ["pr", "list"]:
     # #427: `gh pr list --state closed --limit N --json <fields>`, newest number first, the
-    # way the real gh lists closed (not merged) pull requests; the default limit is 30. Only
-    # --state, --limit and --json (and -R) are supported; --search is not (it would be refused).
+    # default limit 30 as the real gh. The real `--state closed` also returns merged pull
+    # requests; this fake lists only the closed, not merged, ones, and the gate must filter on
+    # `mergedAt`/`state` itself. Only --state, --limit and --json (and -R) are supported;
+    # --search is not (it would be refused).
     state = lookup(repo)
     if "pr_list_error" in state:
         fail(state["pr_list_error"])
