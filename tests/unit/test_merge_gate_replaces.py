@@ -339,10 +339,14 @@ def test_checked_comments_rejects_malformed(comments):
         _checked_comments(comments, "me")
 
 
-def test_checked_comments_accepts_good_and_none():
+def test_checked_comments_accepts_good():
     good = [{"author": None, "body": None, "createdAt": None}]
     assert _checked_comments(good, "me") == good
-    assert _checked_comments(None, "me") == []
+
+
+def test_checked_comments_rejects_null_or_missing():
+    with pytest.raises(ValueError, match="comments is not a list"):
+        _checked_comments(None, "me")
 
 
 @pytest.mark.parametrize("raw", [None, 20261124, "yesterday"])

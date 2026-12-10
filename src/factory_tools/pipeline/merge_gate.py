@@ -1108,8 +1108,6 @@ def _here(pr: dict[str, Any]) -> str:
 
 def _checked_comments(comments: Any, author: str) -> list[dict[str, Any]]:
     """The comments of a replaced PR; ValueError when the answer is malformed (D154)."""
-    if comments is None:
-        return []
     if not isinstance(comments, list):
         raise ValueError("comments is not a list")
     for c in comments:
