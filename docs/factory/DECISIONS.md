@@ -2385,3 +2385,14 @@ Decides: #481 round 4
 **Why.** Verdicts posted after a PR closed did not happen in the closed PR's review, and ordering all replaced verdicts first (D134 item 2) let a late verdict count as an earlier round. Naming every closed PR of the issue keeps the author from choosing which earlier rounds the gate sees; holding only past the limit keeps the rule where the replaced verdicts matter.
 **Alternatives.** Read every closed PR of the issue without naming it (changes the gate for PRs whose `Replaces` names one PR on purpose, and criterion 3 forbids reading without a `Replaces` line); order replaced and own verdicts by posting time instead of the closedAt cut (a replaced PR's verdict posted after the new PR's would still count).
 **Revert.** Revert the #427 squash commit and 27bb4f5's one-line fixture change; D134 applies as before.
+
+## D152 · #430: one 10 s deadline for all visibility checks of one render; 6 s margin in the exam
+
+**Assumption (2026-12-10, pass lf-t8v3).** The exam (c3cfc43 on `f/430-live-steps-followups`, 28 cases) pins, and this entry records:
+1. The deadline of criterion 2 is one overall budget of 10 s (`visibility.GH_TIMEOUT`'s value) for all visibility checks of one render, not 10 s per name. Names not answered by the deadline count as private, so their text is redacted.
+2. The exam's margin is 6 s above the deadline, for process start and writing on a loaded Windows or CI host. Code that waits 10 s per name in sequence (three hung names: 30 s) fails it.
+3. A hung `gh` is one that sleeps far past the deadline (120 s) and prints nothing. The tool's own warning lines are not pinned.
+4. Criterion 3 as worded is already met (the hook loads 4 `factory_tools` modules today); the exam pins it through a case that the hook does not import `factory_tools.visibility`, which is imported lazily inside `asked_private`.
+**Why.** Per name, in sequence, three hung names take 30 s against the publish watchdog of `LF_PUBLISH_TIMEOUT_S` (30) + 15 = 45 s, and five or more names would pass the watchdog, so the publish could be killed with nothing written. One budget bounds a render whatever the number of names, and failing closed keeps D132's privacy rule.
+**Alternatives.** A shorter per-name timeout (still grows with the number of names); checking names in parallel with no overall budget (bounded only by the slowest answer, and parallel `gh` processes on a slow host); a budget tied to the watchdog (couples two settings).
+**Revert.** Revert the #430 squash commit; the exam's criterion 2 cases would then fail, so revert or loosen them with a new D-entry.
