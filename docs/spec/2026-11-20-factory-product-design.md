@@ -83,7 +83,8 @@ Everything specific to the project, read by the runner at job start and layered 
 - Optional `.factory/skills/` and `.factory/agents/` that add to or override methodology parts for this project (LF's server-safety rules, for example).
 - `.factory/DECISIONS.md`, `.factory/OWNER.md`: the project's memory, as LF's `docs/factory/*` today. `STATE.md` disappears: the Hub holds live state; the page replaces it.
 
-### 5.3 Factory Hub (server)
+### 5.3 Factory Hub
+- **Stack (D136).** The Hub is Supabase (Auth, Postgres with row-level security, Edge Functions, scheduled jobs in Postgres) plus the static page. There is no Hub server of our own, and nothing new runs on the production server. Guests' laptops do the GitHub work; they report to the Hub through their runners.
 - **Accounts and projects.** Sign in with GitHub or Google (§18); connecting a repository always needs GitHub. A project = one repository + its members.
 - **Repo connector**: a GitHub App installed on the repository (least privilege: issues, pull requests, contents, checks, comments). Webhooks keep the Hub's view of issues/PRs/CI fresh. The App token never leaves the Hub; runners push with the user's own git credentials.
 - **Compute connector registry**: runners register with a one-time code from the page, get a runner token scoped to the projects their owner allows, and declare capacity (5.6).
@@ -161,7 +162,7 @@ In any Claude Code session (CLI, IDE or Desktop) in the repository, the user run
 - Methodology version pinned per project; mismatched runners get no jobs.
 - Guards and progress reporting move from engine hooks into the runner.
 - Review verdict as a PR comment with a machine-readable first line.
-- Hub stack: same as LF's manager (FastAPI, Postgres, React) to reuse code and skills; v1 hosted on the existing server behind `factory.shashkist.com` through the `labs/deploy` scripts.
+- Hub stack: Supabase (Auth, Postgres, Edge Functions, scheduled jobs) plus the static page, with no server of our own (D136, section 21).
 - ~~Design documents stay out of the public LF repository.~~ Superseded by the owner on 2026-11-23: the spec is public in `Shashkist/factory` (section 17).
 - **Trust model (from the builder check).** The gate assumes a member's *machine* may be misconfigured or modified, not only that setups differ. So: runners submit results (exam done, review verdict) to the Hub with their runner token, and **the Hub posts the verdict comment through the App**; the gate accepts only App-posted verdicts, never a comment a person typed. The Hub prefers a reviewer runner owned by a different member than the builder; on a solo project it uses a different runner and a fresh session, and the page says "self-reviewed". Version and model reported by a runner are checked against the pinned versions, and the review job's model is recorded with the verdict.
 - **Collisions (G5).** The Hub prevents two jobs on one issue (atomic claim). Code overlap: issues may carry `area:<name>` labels, with areas mapped to paths in `factory.yaml`; the scheduler never runs two build jobs of the same area at once. Issues without an area run freely; a merge conflict turns into a **rebase job** on a fresh `-2` branch (LF's rule, since force-push is not used). Ten tracks are realistic only with areas declared; the page shows that.
@@ -332,3 +333,10 @@ For #167 to link.
 - Reports, ledger entries and issues hold no secret, no personal data and no raw error text. Quote the error class, the count and a link, never the message.
 - In a public repository a vulnerability detail goes only to a private security advisory (#173), and the owner file and any issue say only that an advisory is waiting. A data-exposure action follows the same path. A private repository keeps the details in its private issue.
 - An action filed in a public repository (Shashkist/factory) for a private client holds no name, link or detail from that client.
+
+## 21. Owner decisions, 2026-12-06
+
+- Guests' laptops do all GitHub work with their own logins, and report to the Hub with a runner token (D136).
+- The Factory holds no GitHub credential for a guest's repository by default.
+- Private repositories are read only through the read-only App the guest installs (#434).
+- An App with write rights, where the App merges, waits until a repository has more than one member (#435).
