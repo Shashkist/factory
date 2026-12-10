@@ -187,6 +187,9 @@ declare
   v_runner uuid;
   v_id bigint;
 begin
+  -- Lock the project row, so a flip to private waits for this event and then redacts it.
+  perform 1 from factory.projects where id = p_project_id for share;
+
   select r.id
     into v_runner
     from factory.runners r
@@ -250,7 +253,9 @@ security definer
 set search_path = ''
 as $$
 begin
-  if new.visibility = 'private' then
+  -- Only a real change to private: re-saving a project that is already private (an idempotent
+  -- upsert, a multi-row update) keeps the events written while it was private.
+  if new.visibility = 'private' and old.visibility is distinct from 'private' then
     update factory.repo_state set issues = null where project_id = new.id and issues is not null;
     update factory.events
        set detail = null,
