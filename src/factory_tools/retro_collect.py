@@ -21,8 +21,8 @@ from pathlib import Path
 from typing import Any
 
 from factory_tools import debt as debt_mod
+from factory_tools import pick, retro
 from factory_tools import profile as profile_mod
-from factory_tools import retro
 
 JSON_NAME = "retro-facts.json"
 MD_NAME = "retro-facts.md"
@@ -576,7 +576,12 @@ def _flatten(node: Any, prefix: str = "") -> list[tuple[str, Any]]:
 
 
 def collect(
-    repo: str, since: date, until: date, root: Path, prof: profile_mod.ShippingProfile | None
+    repo: str,
+    since: date,
+    until: date,
+    root: Path,
+    prof: profile_mod.ShippingProfile | None,
+    debt_label: str = debt_mod.DEFAULT_LABEL,
 ) -> dict[str, Any]:
     owned = prof.owner_files if prof else profile_mod.OwnerFiles()
     limits = prof.limits if prof else profile_mod.Limits()
@@ -605,7 +610,7 @@ def collect(
         "errors": _errors(until, listed),
         "debt": _debt(
             until, listed,
-            prof.labels.get("debt", debt_mod.DEFAULT_LABEL) if prof else debt_mod.DEFAULT_LABEL,
+            debt_label,
             prof.debt.max_age_days if prof and prof.debt else profile_mod.Debt().max_age_days,
         ),
     }
@@ -650,7 +655,12 @@ def run_command(args: Any) -> int:
     until = args.today or datetime.now(UTC).date()
     try:
         since = since_last(root, prof) if args.since == "last" else args.since
-        text, md = render(collect(args.repo, since, until, root, prof))
+        text, md = render(
+            collect(
+                args.repo, since, until, root, prof,
+                pick.read_labels(args.profile).get("debt", debt_mod.DEFAULT_LABEL),
+            )
+        )
     except retro.NoVerdict as exc:
         print(scrub(f"no verdict: {exc}"), file=sys.stderr)
         return 4

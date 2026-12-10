@@ -84,3 +84,31 @@ def test_other_errors_raise_again(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rr, "_gh", fake)
     with pytest.raises(RuntimeError):
         rr._create_issue("o/n", "t", ["a"], "b")
+
+
+def test_fatal_label_fails_the_create_other_stays_a_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake(*args: str, stdin: str | None = None) -> str:
+        raise RuntimeError("gh issue failed: could not add label: 'prio/high' not found")
+
+    monkeypatch.setattr(rr, "_gh", fake)
+    with pytest.raises(RuntimeError):
+        rr._create_issue("o/n", "t", ["from:retro", "prio/high"], "b", ("from:retro", "prio/high"))
+
+
+def test_priority_label_from_the_profile_only_in_the_own_repo() -> None:
+    names = {"p1": "prio/high"}
+    assert rr._issue_labels(CAND, True, names)[1] == "prio/high"
+    assert rr._issue_labels(CAND, False, names)[1] == "priority:p1"
+    assert rr._issue_labels(CAND, True, {})[1] == "priority:p1"
+
+
+@pytest.mark.parametrize("key", ["ready", "blocked", "p3", "type:in-review"])
+def test_type_that_is_a_status_or_priority_key_is_a_problem(key: str) -> None:
+    _, bad = rr.parse_candidates([{**CAND, "type": key}])
+    assert len(bad) == 1 and "type" in bad[0] and key in bad[0]
+
+
+def test_debt_type_is_still_a_type() -> None:
+    assert rr.parse_candidates([{**CAND, "type": "debt"}])[1] == []
