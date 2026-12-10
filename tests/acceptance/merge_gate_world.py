@@ -279,6 +279,8 @@ class Gate:
         # #393: further pull requests of the repository, by number (text), served as `pr view`
         # fields next to #9 (the replaced PRs a `Replaces #n` line names). Empty by default.
         self.other_prs: dict[str, dict[str, Any]] = {}
+        # #427: an error text that makes `pr list` (the closed PRs of the repository) fail.
+        self.pr_list_error: str | None = None
         # #294: the parents a commit answer carries. By default every commit of the pull request
         # is linear (its parent is the commit before it in the list; the first one has an
         # unrelated parent). `parents` changes it per commit: a list of shas, or None to leave
@@ -385,6 +387,8 @@ class Gate:
             repo["ci_runs_raw"] = self.ci_runs_raw
         if self.commit_count is not None:
             repo["pulls"] = {"9": {"commits": self.commit_count}}
+        if self.pr_list_error:
+            repo["pr_list_error"] = self.pr_list_error
         if self.pulls_error:
             repo["pulls_error"] = self.pulls_error
         repo["file_page"] = self.file_page

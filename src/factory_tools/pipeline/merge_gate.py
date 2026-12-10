@@ -933,14 +933,40 @@ def _binding_reasons(checks: list[dict[str, Any]], exam_gate: str, reads: _Reads
     return reasons + reads.file_reasons + _matrix_reasons(checks, reads)
 
 
-def _verdicts(comments: list[dict[str, Any]], author: str) -> list[tuple[int, str, str, str]]:
-    """Verdicts as (round, kind, sha, rebased-from sha or "") in comment order."""
+def _time(raw: Any) -> datetime | None:
+    """An ISO time as an aware datetime; None when missing or unreadable."""
+    try:
+        then = datetime.fromisoformat(str(raw)) if raw else None
+    except ValueError:
+        return None
+    if then is None:
+        return None
+    return then if then.tzinfo else then.replace(tzinfo=UTC)
+
+
+def _verdicts(
+    comments: list[dict[str, Any]],
+    author: str,
+    closed_at: Any = None,
+    late: list[tuple[int, str]] | None = None,
+) -> list[tuple[int, str, str, str]]:
+    """Verdicts as (round, kind, sha, rebased-from sha or "") in comment order.
+
+    With `closed_at` (D151) a verdict posted after that time is left out and its (round, kind)
+    is appended to `late`; a verdict exactly at `closed_at` counts. No readable `closed_at`: all.
+    """
+    cut = _time(closed_at)
     found = []
     for c in sorted(comments, key=lambda c: c.get("createdAt", "")):
         if (c.get("author") or {}).get("login") != author:
             continue
         m = VERDICT.match((c.get("body") or "").split("\n", 1)[0])
         if m:
+            posted = _time(c.get("createdAt"))
+            if cut is not None and posted is not None and posted > cut:
+                if late is not None:
+                    late.append((int(m.group(1)), m.group(2) or m.group(4)))
+                continue
             kind = m.group(2) or m.group(4)
             sha = (m.group(3) or m.group(5)).lower()
             found.append((int(m.group(1)), kind, sha, (m.group(6) or "").lower()))
@@ -1099,11 +1125,14 @@ def _replaced_verdicts(
     author: str,
     issues: set[tuple[str, int]],
     ignored: list[str],
+    counted: set[int] | None = None,
 ) -> tuple[list[tuple[int, str, str, str]], list[str]]:
     """The author's verdicts on the PRs named by `Replaces #n`, and the HOLD reasons.
 
     Only a closed, unmerged PR of this repository that closes one of `issues` counts (D134);
-    any other reference adds one line to `ignored`. The PRs come in `createdAt` order.
+    any other reference adds one line to `ignored`. The PRs come in `createdAt` order. A PR's
+    verdicts count up to its `closedAt` (D151); each later one adds one line to `ignored`. The
+    numbers of the counted PRs are added to `counted`.
     """
     here = _here(pr)
     seen: set[int] = set()
@@ -1131,7 +1160,15 @@ def _replaced_verdicts(
             ignored.append(f"Replaces {shown} ignored: that PR is open, not closed")
         else:
             if closes & issues:
-                said = _verdicts(old.get("comments") or [], author)
+                late: list[tuple[int, str]] = []
+                said = _verdicts(old.get("comments") or [], author, old.get("closedAt"), late)
+                ignored += [
+                    f"replaced PR #{n}: the round {k} {kind} verdict was posted after the PR "
+                    "closed and is ignored"
+                    for k, kind in late
+                ]
+                if counted is not None:
+                    counted.add(n)
                 found.append((old.get("createdAt") or "", n, said))
             else:
                 names = ", ".join(
@@ -1141,6 +1178,41 @@ def _replaced_verdicts(
                     f"Replaces {shown} ignored: it closes {names}, not the issue this PR closes"
                 )
     return [v for _, _, vs in sorted(found, key=lambda f: f[:2]) for v in vs], reasons
+
+
+_CLOSED_LIMIT = 1000
+_CLOSED_FIELDS = "number,state,mergedAt,closedAt,closingIssuesReferences,body"
+
+
+def _unnamed_reasons(
+    pr: dict[str, Any], gh: claims.Run, issues: set[tuple[str, int]], named: set[int]
+) -> list[str]:
+    """HOLD reasons for closed, unmerged PRs of the issue that no `Replaces` names (D151)."""
+    here = _here(pr)
+    try:
+        rows = json.loads(
+            gh(["pr", "list", "--state", "closed", "--limit", str(_CLOSED_LIMIT),
+                "--json", _CLOSED_FIELDS])
+        )
+        if not isinstance(rows, list):
+            raise ValueError("not a list")
+        if len(rows) >= _CLOSED_LIMIT:
+            raise ValueError(f"the list is cut off at {_CLOSED_LIMIT} rows")
+        missing = sorted(
+            int(r["number"])
+            for r in rows
+            if not r.get("mergedAt")
+            and r.get("state") != "MERGED"
+            and int(r["number"]) not in named
+            and int(r["number"]) != int(pr["number"])
+            and closed_issues(r, here) & issues
+        )
+    except _READ_ERRORS as e:
+        return [f"the closed pull requests cannot be read: {_read_error(e)}"]
+    return [
+        f"closed PR #{n} closes the same issue and is not named by a Replaces line"
+        for n in missing
+    ]
 
 
 def _d_entries(path: str) -> list[tuple[int, str]]:
@@ -1294,7 +1366,7 @@ def _count_rounds(commits: list[tuple[str, bool, bool]], shas: set[str]) -> int:
     return rounds
 
 
-_OLD_FIELDS = "number,state,mergedAt,createdAt,body,comments,closingIssuesReferences"
+_OLD_FIELDS = "number,state,mergedAt,createdAt,closedAt,body,comments,closingIssuesReferences"
 _READ_ERRORS = (RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError)
 
 
@@ -1430,11 +1502,18 @@ def decide(
 
     own = _verdicts(pr.get("comments") or [], author)
     issues = closed_issues(pr, _here(pr))
+    counted: set[int] = set()
     earlier, unread = _replaced_verdicts(
-        pr, gh, author, issues, ignored if ignored is not None else []
+        pr, gh, author, issues, ignored if ignored is not None else [], counted
     )
     if any(v[0] > MAX_REVIEW_ROUNDS for v in own):
         reasons += unread  # D134 am. 1: an unreadable replaced PR holds only past the limit
+    if counted:
+        here = _here(pr)
+        named = {n for r, n in replaces_refs(pr.get("body") or "") if not r or r.lower() == here}
+        unnamed = _unnamed_reasons(pr, gh, issues, named)
+        if any(v[0] > MAX_REVIEW_ROUNDS for v in own):  # D151: only past the limit
+            reasons += unnamed
     verdicts = earlier + own
     covered = _covering(pr, run, repo, repo_decisions, records)
     for_head = [v for v in own if any(o.startswith(v[2]) for o in covered)]

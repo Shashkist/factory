@@ -75,7 +75,7 @@ def replaced(
         "body": "What.\n\nCloses #" + str(issue) + "\n",
         "state": state,
         "closed": state != "OPEN",
-        "closedAt": None if state == "OPEN" else "2026-11-23T12:00:00Z",
+        "closedAt": None if state == "OPEN" else "2026-11-25T12:00:00Z",
         "mergedAt": "2026-11-23T12:00:00Z" if merged else None,
         "closingIssuesReferences": [{"number": issue}],
         "headRefOid": head,

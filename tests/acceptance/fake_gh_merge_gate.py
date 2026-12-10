@@ -69,6 +69,10 @@ Run as: python fake_gh_merge_gate.py <gh args>, with FAKE_GH_STATE pointing at a
   `pulls` entry) is the uncapped number. `api [--paginate] repos/<o>/<r>/pulls/<n>/commits`
   lists all of them (`[{"sha": oid}, ...]`, one array per page of 100 with --paginate).
 * `issue view <n> --json comments` returns {"comments": [...]} (empty for an unknown issue).
+* `pr list --state closed|open|all [--limit N] --json <fields>` (#427) lists the repository's pull
+  requests of that state (closed = state CLOSED, merged ones are state MERGED), newest number
+  first, at most `--limit` (default 30, as the real gh), each with the requested fields. Any other
+  flag (for example `--search`) is refused. A repository entry `pr_list_error` makes it fail.
 * Anything that writes (pr merge, comment, review, edit, close, api -X ...) is recorded in
   `writes` and refused: the gate is read-only.
 Every call is recorded in `calls`, except compare calls (`workflow_calls`).
@@ -147,6 +151,35 @@ if args[:2] == ["pr", "view"]:
     if cap is not None and "commits" in pr:
         pr = {**pr, "commits": pr["commits"][:cap]}
     print(json.dumps({"number": int(key), **pr}))
+elif args[:2] == ["pr", "list"]:
+    # #427: `gh pr list --state closed --limit N --json <fields>`, newest number first, the
+    # way the real gh lists closed (not merged) pull requests; the default limit is 30. Only
+    # --state, --limit and --json (and -R) are supported; --search is not (it would be refused).
+    state = lookup(repo)
+    if "pr_list_error" in state:
+        fail(state["pr_list_error"])
+    rest = [a for a in args[2:] if a not in ("-R", "--repo")]
+    known_flags = ("--state", "-s", "--limit", "-L", "--json")
+    unsupported = [a for a in rest if a.startswith("-") and a not in known_flags]
+    if unsupported:
+        fail("unsupported pr list flag " + unsupported[0])
+
+    def flag(names, default=None):
+        return next((args[i + 1] for i, a in enumerate(args) if a in names), default)
+
+    want = flag(("--state", "-s"), "open").lower()
+    limit = int(flag(("--limit", "-L"), "30"))
+    fields = [f for f in (flag(("--json",)) or "").split(",") if f]
+    if not fields:
+        fail("pr list needs --json fields here")
+    rows = []
+    for key, pr in state["prs"].items():
+        st = str(pr.get("state") or "OPEN").upper()
+        if want in ("all", st.lower()) or (want == "closed" and st == "CLOSED"):
+            rows.append({"number": int(key), **pr})
+    rows.sort(key=lambda r: -r["number"])
+    save()
+    print(json.dumps([{f: r.get(f) for f in fields} for r in rows[:limit]]))
 elif args[:2] == ["run", "list"]:
     state = lookup(repo)
     if s.get("resolved") and repo.lower() != s["resolved"].lower():
