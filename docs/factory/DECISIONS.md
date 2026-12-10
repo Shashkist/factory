@@ -2305,3 +2305,9 @@ Decides: #360 round 5
 Order (L1): a fresh branch `f/405-health-row-followups-2` from main holds the #405 exam commit b397f66, then the #177 fixture correction (exam-only), then the code commit 77b01d2; a replacement PR (`Replaces #469`, `Closes #405`).
 **Alternatives.** Keep `runs` as the denominator when both exist (fails #405 criterion 4); have the collector omit `runs_on_main` (fails the #405 collector cases); edit the #177 expected values (loosens an older exam).
 **Revert.** Drop the fixture line; the three cases fail again against a main-only denominator.
+
+## D148 · #365: scope split (the issue's six criteria here; the review notes added from #466 / #468 to #473)
+
+**Decision (2026-12-10, pass lf-p9h4).** #365 collected three comments from rounds 2-4 of #466 / #468 (#360) on top of its own six criteria: the reusable-workflow heavy check, the double base read, the parse-failure wording, the expression-named false hold, YAML 1.2 number forms, quote-only changes, the D29 reads through `_UniqueKeyLoader`, and exam cases for the round 3-4 manager fixes. Together they are well over one PR of about 400 lines, and the #360 rounds showed each heavy-job compare change costs a full exam and review round trip. #365 is built from its body only (criteria 1-6: heavy leg bound to its Actions job, non-Actions same-named checks foreign, D120 renamed `ship.ci` note, other-head HOLD wording, `docs/profile.md` and D83 Revert line, exam cases for 1, 2 and 4). The comments move to **#473** (p2, `Depends on #365`).
+**Alternatives.** One PR for everything (too large, both halves change `merge_gate.py` and would be reviewed together); one issue per note (eight small PRs on the same file, serialised anyway).
+**Revert.** Close #473 and move its criteria back into #365.
