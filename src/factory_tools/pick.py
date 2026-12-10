@@ -63,6 +63,10 @@ DEFAULT_LABELS = {
     "incident": "type:incident",
     "debt": debt.DEFAULT_LABEL,
 }
+# The keys of DEFAULT_LABELS (and of a profile's `labels`) that are not types, plus `done`,
+# which the starter profile and docs/profile.md carry. A type is never looked up among them.
+STATUS_KEYS = ("ready", "in-progress", "in-review", "needs-owner", "blocked", "done")
+PRIORITY_KEYS = ("p0", "p1", "p2", "p3")
 LIMIT = 200
 
 
