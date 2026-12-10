@@ -1,0 +1,41 @@
+name: Hub
+
+# Applies the Hub's database migrations (hub/supabase/migrations) to Supabase with
+# hub/deploy.sh. This is the only job that names the Supabase secrets. It runs on main
+# only, in the environment `hub`, which only main may deploy from (D136 amendment 1,
+# D150). Without the secret it prints one line and succeeds (owner item O5).
+# workflow_dispatch is there for the first deploy once O5 is done.
+on:
+  push:
+    branches: [main]
+    paths:
+      - hub/supabase/**
+      - hub/deploy.sh
+      - .github/workflows/hub.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Deploys run one at a time, in order; a newer one never cancels a running one.
+concurrency:
+  group: hub-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Hub migrations
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: hub
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Apply the migrations
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          command -v psql >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q postgresql-client; }
+          bash hub/deploy.sh
