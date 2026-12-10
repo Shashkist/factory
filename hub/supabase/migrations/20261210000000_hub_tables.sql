@@ -4,7 +4,8 @@
 -- changed. Row-level security is on for every table. anon and authenticated may only SELECT,
 -- under the policies below; nobody writes a table directly. Runners write progress through
 -- factory.runner_write_event(), which checks the runner token's hash. A member is identified by
--- the GitHub user id in the JWT (user_metadata.provider_id), never by an email.
+-- the GitHub user id of the caller's GitHub identity in auth.identities (D150 amendment 1),
+-- never by an email and never by the user-writable user_metadata.
 
 create schema if not exists factory;
 
@@ -49,12 +50,12 @@ create table if not exists factory.events (
   id bigint generated always as identity primary key,
   project_id uuid not null references factory.projects (id) on delete cascade,
   runner_id uuid not null references factory.runners (id) on delete cascade,
-  agent text,
-  role text,
-  station text,
-  substep text,
-  status text,
-  detail text,
+  agent text check (char_length(agent) <= 200),
+  role text check (char_length(role) <= 200),
+  station text check (char_length(station) <= 200),
+  substep text check (char_length(substep) <= 200),
+  status text check (char_length(status) <= 200),
+  detail text check (char_length(detail) <= 4000),
   at timestamptz not null default now()
 );
 
@@ -163,8 +164,9 @@ create policy repo_state_read on factory.repo_state
 -- Writes
 -- ---------------------------------------------------------------------------------------
 
--- A runner writes one progress event for a project in its allowed_projects. A wrong token or
--- a project that is not allowed raises the same error and writes nothing.
+-- A runner writes one progress event for a project in its allowed_projects whose member its
+-- owner is (spec 5.3: the projects their owner allows). A wrong token, a project that is not
+-- allowed or one the owner is not a member of raises the same error and writes nothing.
 create or replace function factory.runner_write_event(
   p_token text,
   p_project_id uuid,
@@ -189,7 +191,13 @@ begin
     into v_runner
     from factory.runners r
    where r.token_hash = encode(sha256(convert_to(coalesce(p_token, ''), 'utf8')), 'hex')
-     and p_project_id = any (r.allowed_projects);
+     and p_project_id = any (r.allowed_projects)
+     and exists (
+       select 1
+         from factory.members m
+        where m.project_id = p_project_id
+          and m.github_user_id = r.owner_github_user_id
+     );
 
   if v_runner is null then
     raise exception 'runner token not accepted for this project' using errcode = '42501';
@@ -227,6 +235,29 @@ drop trigger if exists repo_state_issues_public_only on factory.repo_state;
 create trigger repo_state_issues_public_only
   before insert or update on factory.repo_state
   for each row execute function factory.repo_state_issues_public_only();
+
+-- A project that turns private loses its published issue list at once: the titles of a private
+-- repository are never kept (#437), also when the repository was public when they were written.
+create or replace function factory.projects_private_clears_issues()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if new.visibility = 'private' then
+    update factory.repo_state set issues = null where project_id = new.id and issues is not null;
+  end if;
+  return new;
+end
+$$;
+
+revoke all on function factory.projects_private_clears_issues() from public;
+
+drop trigger if exists projects_private_clears_issues on factory.projects;
+create trigger projects_private_clears_issues
+  after update of visibility on factory.projects
+  for each row execute function factory.projects_private_clears_issues();
 
 -- ---------------------------------------------------------------------------------------
 -- Grants: the API roles read under row-level security and write only through functions
