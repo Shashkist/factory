@@ -12,7 +12,7 @@ Reuses the fakes and helpers of the #282 exam (`fake_gh_retro_labels.py`, the #1
 - Criterion 3: the priority label of an issue opened in the own repository is the profile's
   `labels.p0`..`labels.p3` (read as `pick` reads them), default `priority:<p>`.
 - Criterion 4: a candidate `type` that is a status or priority key of the profile (`ready`,
-  `in-progress`, `in-review`, `needs-owner`, `blocked`, `p0`..`p3`) is a usage error like a
+  `in-progress`, `in-review`, `needs-owner`, `blocked`, `done`, `p0`..`p3`) is a usage error like a
   `type` that is not a string: exit 2, `retro actions:` first on stderr naming the candidate and
   `type`, no `gh` call, nothing written, also with `--dry-run`. A type key (`bug`, `feature`,
   `chore`, `incident`, `debt`) still works.
@@ -243,8 +243,25 @@ def test_c3_pick_ranks_an_action_by_the_profile_priority_label(w: World) -> None
 # ---------------------------------- criterion 4: a type is looked up only among the type keys
 
 STATUS_AND_PRIORITY_KEYS = [
-    "ready", "in-progress", "in-review", "needs-owner", "blocked", "p0", "p1", "p2", "p3",
+    "ready", "in-progress", "in-review", "needs-owner", "blocked", "done", "p0", "p1", "p2", "p3",
 ]  # fmt: skip
+TYPE_KEYS = {"bug", "feature", "chore", "incident", "debt"}
+
+
+def test_c4_the_refused_keys_cover_every_status_and_priority_key_of_the_sources() -> None:
+    """A future status key must be added to the literal list above (and so refused)."""
+    from factory_tools import pick, repos
+
+    root = Path(__file__).resolve().parents[2]
+    default_keys = set(pick.DEFAULT_LABELS) - TYPE_KEYS
+    starter_keys = set(re.findall(r"^  ([\w-]+): ", repos.STARTER.split("labels:")[1], re.M))
+    doc = (root / "docs" / "profile.md").read_text(encoding="utf-8")
+    doc_keys = set()
+    for block in re.findall(r"^labels:\n((?:  .*\n)+)", doc, re.M):
+        doc_keys |= set(re.findall(r"^  ([\w-]+): ", block, re.M))
+    for keys in (default_keys, starter_keys - TYPE_KEYS, doc_keys - TYPE_KEYS):
+        assert keys <= set(STATUS_AND_PRIORITY_KEYS), keys - set(STATUS_AND_PRIORITY_KEYS)
+    assert "done" in starter_keys and "done" in doc_keys
 
 
 @pytest.mark.parametrize("flags", [(), ("--dry-run",)], ids=["live", "dry-run"])
