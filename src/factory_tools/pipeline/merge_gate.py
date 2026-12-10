@@ -247,6 +247,7 @@ def _heavy_reasons(
     run_of: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
     head: str = "",
     job_of: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
+    rollup: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     """The heavy check must have run on a workflow change (every leg SUCCESS); a SKIPPED one is
     believed without a workflow change only when the path-filter check concluded SUCCESS.
@@ -255,7 +256,9 @@ def _heavy_reasons(
     bound as D29 binds a check: its run (`run_of`) is of a file of the base branch named `ci`
     (`base_workflow()` gives those paths, or why there are none) and of the PR head `head`; a
     run that cannot be read holds. Its job (`job_of`) must be the leg's own (D29's `job_reason`,
-    with the leg's conclusion), else it holds (#365). A commit status never counts; a check run
+    with the leg's conclusion), else it holds (#365). One job backs one entry: job ids are counted
+    over the heavy entries of the whole `rollup` (default `checks`), before the newest-run filter
+    drops any. A commit status never counts; a check run
     with neither a details URL nor a workflow name counts as before (an older `gh`).
     """
     every = [c for c in checks if _is_heavy_leg(c, heavy)]
@@ -274,7 +277,7 @@ def _heavy_reasons(
         if why is not None:
             return [f"the {heavy} check cannot count: {why}"]
         ids: dict[str, int] = {}
-        for c in every:
+        for c in [c for c in (checks if rollup is None else rollup) if _is_heavy_leg(c, heavy)]:
             m = JOB_URL.match(str(c.get("detailsUrl") or ""))
             if m:
                 ids[m.group(3)] = ids.get(m.group(3), 0) + 1
@@ -283,7 +286,7 @@ def _heavy_reasons(
                 return [f"the {heavy} check cannot count: job {job_id} backs more than one check"]
         bound = []
         for c in legs:
-            if not c.get("detailsUrl") or str(c.get("status") or "").upper() != "COMPLETED":
+            if not c.get("detailsUrl"):
                 bound.append(c)
                 continue
             run = run_of(c) if run_of else None
@@ -293,15 +296,21 @@ def _heavy_reasons(
                 foreign.add(_clean(run.get("path")))
             elif str(run.get("head_sha") or "").lower() != head:
                 other_head.add(_clean(str(run.get("head_sha") or "?")[:7]))
+            elif str(c.get("status", "COMPLETED")).upper() != "COMPLETED":
+                bound.append(c)  # pending: the usual wording; only the job binding is skipped
             else:
                 m = JOB_URL.match(str(c["detailsUrl"]))
                 job = job_of(c) if job_of else None
+                if job is not None:  # the heavy-leg side compares the conclusion case-blind
+                    job = {**job, "conclusion": str(job.get("conclusion")).lower()}
+                name = str(c.get("name") or "")
                 why_job = job_reason(
-                    str(c.get("name") or ""), m.group(2) if m else "", m.group(3) if m else "",
+                    name, m.group(2) if m else "", m.group(3) if m else "",
                     job, head, _check_state(c).lower(),
                 )
                 if why_job:
-                    return [f"the {heavy} check cannot count: {_clean(why_job)}"]
+                    why_job = why_job.replace(name, _clean(name), 1)
+                    return [f"the {heavy} check cannot count: {why_job}"]
                 bound.append(c)
         legs = bound
     if workflow_change:
@@ -892,7 +901,7 @@ def job_reason(
         return f"{name}: job {job_id} is not for head {head[:7]}"
     if job["name"] != name:
         return f"{name}: job {job_id} is named {job['name']!r}, not the check name"
-    if job.get("status") != "completed" or str(job.get("conclusion")).lower() != want:
+    if job.get("status") != "completed" or job.get("conclusion") != want:
         return (
             f"{name}: job {job_id} is {job.get('status')}/{job.get('conclusion')},"
             f" not completed with {want}"
@@ -1482,7 +1491,7 @@ def decide(
     if heavy:
         reasons += _heavy_reasons(
             checks, names, heavy, changes, ci, lambda: _base_workflow(gh, base, ci),
-            lambda c: _leg_run(c, reads), head, lambda c: _leg_job(c, reads),
+            lambda c: _leg_run(c, reads), head, lambda c: _leg_job(c, reads), rollup,
         )
         reasons += _heavy_job_reasons(
             gh, reads, base, ci, heavy, str(pr["number"]), read_decisions
