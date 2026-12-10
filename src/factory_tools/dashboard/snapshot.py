@@ -234,16 +234,23 @@ def gh_run(args: list[str], token: str | None = None, text: bool = True) -> Any:
     env = {k: v for k, v in os.environ.items() if k not in SECRET_VARS}
     if token:
         env["GH_TOKEN"] = token
+    # Text mode (the default, as before) lets subprocess decode; bytes only when asked.
+    decode: dict[str, Any] = (
+        {"text": True, "encoding": "utf-8", "errors": "replace"} if text else {}
+    )
     try:
         proc = subprocess.run(
-            ["gh", *args], capture_output=True, timeout=GH_TIMEOUT, env=env,
+            ["gh", *args], capture_output=True, timeout=GH_TIMEOUT, env=env, **decode,
         )
     except (subprocess.TimeoutExpired, OSError) as err:
         raise GhError("gh " + " ".join(args[:2]) + " failed: " + type(err).__name__) from err
     if proc.returncode != 0:
-        detail = proc.stderr.decode("utf-8", errors="replace").strip()
+        stderr = proc.stderr
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode("utf-8", errors="replace")
+        detail = (stderr or "").strip()
         raise GhError("gh " + " ".join(args[:2]) + " failed: " + detail, detail)
-    return proc.stdout.decode("utf-8", errors="replace") if text else proc.stdout
+    return proc.stdout
 
 
 def gh_json(args: list[str], token: str | None = None) -> Any:
