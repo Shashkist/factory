@@ -15,17 +15,25 @@ How the exam gets its database (D150)
 
 The Supabase shape the exam supplies itself (tests/fixtures/issue_437/bootstrap.sql)
     Roles `anon`, `authenticated`, `service_role` (NOLOGIN) and schema `auth` with `auth.uid()`,
-    `auth.jwt()`, `auth.role()` reading `request.jwt.claims`. Nothing else, and no grant on
+    `auth.jwt()`, `auth.role()` reading `request.jwt.claims`, and a minimal `auth.identities`
+    (`id uuid`, `user_id uuid`, `provider text`, `provider_id text`, `identity_data jsonb`, as
+    Supabase has it, with no grant to the API roles; the seed writes one `github` row per test
+    user, as Supabase Auth does at sign-in). Nothing else, and no grant on
     schema `factory`: the migrations grant what the API roles need. A signed-in user is
     simulated as PostgREST does: `set local role authenticated` plus
     `set local request.jwt.claims = '<json>'`; an unauthenticated caller is `set local role anon`
     with no claims.
 
-How a claim carries the GitHub user id (decided here)
-    `{"sub": "<uuid>", "role": "authenticated", "user_metadata": {"provider_id": "1001"}}`, as
-    Supabase's GitHub provider sets it. Members are identified by that GitHub id (a bigint), read
-    as `(auth.jwt() -> 'user_metadata' ->> 'provider_id')::bigint`. `sub` is not used to find a
-    member.
+How the GitHub user id of a signed-in user is found (D150 amendment 1)
+    The claims the exam sets carry `sub` (and `role`) only: `{"sub": "<uuid>", "role":
+    "authenticated"}`. The member's GitHub id (a bigint) is read from `auth.identities`: the row
+    with `provider = 'github'` and `user_id = auth.uid()`, its `provider_id` cast to bigint
+    (builder's choice: a SECURITY DEFINER helper `factory.current_github_user_id()`, since the
+    API roles have no grant on `auth.identities`). It is NOT read from the claims: in Supabase
+    `user_metadata` is writable by the signed-in user, so a claim `user_metadata.provider_id`
+    (or `app_metadata.provider_id`) naming another member's GitHub id gives no access, and a
+    signed-in user with no `github` identity row (or only another provider's row) reads public
+    rows only.
 
 Interface the exam fixes (everything else is the builder's)
     Migrations: plain SQL files `hub/supabase/migrations/*.sql`, applied in file-name order;
@@ -137,6 +145,17 @@ PUBLIC_MARKERS = ["acme/b-public", "EV-B-PUBLIC", "PUBLIC-ISSUE-TITLE"]
 USER_A = ("aaaaaaaa-0000-4000-8000-000000000001", 1001)
 USER_B = ("bbbbbbbb-0000-4000-8000-000000000002", 1002)
 USER_C = ("cccccccc-0000-4000-8000-000000000003", 1003)
+# Signed in with another provider only (no `github` identity row): the id is not a GitHub id.
+USER_D = ("dddddddd-0000-4000-8000-000000000004", 1001)
+
+
+def _forged(github_id: int) -> dict[str, object]:
+    """Claims a signed-in user can write themselves, naming someone else's GitHub id."""
+    return {
+        "user_metadata": {"provider_id": str(github_id), "sub": str(github_id)},
+        "app_metadata": {"provider_id": str(github_id), "provider": "github"},
+    }
+
 
 REFUSED = re.compile(r"row-level security|permission denied", re.I)
 
@@ -170,18 +189,26 @@ class Hub:
         )
         return Res(p.returncode, p.stdout.strip(), p.stderr.strip())
 
-    def q(self, sql: str, role: str | None = None, user: tuple[str, int] | None = None) -> Res:
-        """Run `sql` in a transaction that is always rolled back, as `role` with `user`'s claims."""
+    def q(
+        self,
+        sql: str,
+        role: str | None = None,
+        user: tuple[str, int] | None = None,
+        extra_claims: dict[str, object] | None = None,
+    ) -> Res:
+        """Run `sql` in a transaction that is always rolled back, as `role` with `user`'s claims.
+
+        The claims carry `sub` and `role` only, plus `extra_claims` (for the cases that forge
+        `user_metadata` or `app_metadata`). The GitHub id in `user[1]` is the id the seed gives
+        that user in `auth.identities`; it is not put in the claims.
+        """
         assert self.error is None, self.error
         head = ["begin;"]
         if role:
             head.append(f"set local role {role};")
         if user:
-            claims = {
-                "sub": user[0],
-                "role": "authenticated",
-                "user_metadata": {"provider_id": str(user[1])},
-            }
+            claims: dict[str, object] = {"sub": user[0], "role": "authenticated"}
+            claims.update(extra_claims or {})
             head.append(f"set local request.jwt.claims = '{json.dumps(claims)}';")
         return self.raw("\n".join(head) + "\n" + sql + "\nrollback;\n")
 
@@ -292,9 +319,15 @@ def tables(hub: Hub) -> list[str]:
     return out.split() if out else []
 
 
-def dump(hub: Hub, table: str, role: str, user: tuple[str, int] | None = None) -> str:
+def dump(
+    hub: Hub,
+    table: str,
+    role: str,
+    user: tuple[str, int] | None = None,
+    extra_claims: dict[str, object] | None = None,
+) -> str:
     """All rows of factory.<table> as `role` sees them; a permission error is no rows."""
-    r = hub.q(f"select to_jsonb(t)::text from factory.{table} t;", role, user)
+    r = hub.q(f"select to_jsonb(t)::text from factory.{table} t;", role, user, extra_claims)
     if r.rc != 0:
         assert role == "anon" or "permission denied" in r.err, f"{table} as {role}: {r.err}"
         assert REFUSED.search(r.err), f"{table} as {role}: {r.err}"
@@ -453,8 +486,10 @@ def test_every_migration_statement_names_schema_factory_and_no_other() -> None:
         ):
             problems.append(f"{f.name}: names schema {m.group(1)!r}")
         for m in re.finditer(r"\bauth\s*\.\s*(\w+)", clean, re.I):
-            if m.group(1).lower() not in {"uid", "jwt", "role"}:
-                problems.append(f"{f.name}: reads auth.{m.group(1)} (only auth.uid/jwt/role)")
+            if m.group(1).lower() not in {"uid", "jwt", "role", "identities"}:
+                problems.append(
+                    f"{f.name}: reads auth.{m.group(1)} (only auth.uid/jwt/role/identities)"
+                )
     assert not problems, "\n".join(problems)
 
 
@@ -522,8 +557,13 @@ def test_c3_no_view_in_schema_factory_bypasses_row_level_security(hub: Hub) -> N
 # =====================================================================================
 
 
-def _view(hub: Hub, role: str, user: tuple[str, int] | None) -> dict[str, str]:
-    return {t: dump(hub, t, role, user) for t in tables(hub)}
+def _view(
+    hub: Hub,
+    role: str,
+    user: tuple[str, int] | None,
+    extra_claims: dict[str, object] | None = None,
+) -> dict[str, str]:
+    return {t: dump(hub, t, role, user, extra_claims) for t in tables(hub)}
 
 
 def _no_leak(view: dict[str, str], forbidden: list[str], who: str) -> None:
@@ -562,6 +602,34 @@ def test_c1_a_signed_in_user_who_is_a_member_of_nothing_reads_public_projects_on
     assert "EV-B-PUBLIC" in view["events"] and PP in view["repo_state"]
     assert view["members"].strip() == "", f"user C reads members: {view['members']}"
     assert view["runners"].strip() == "", f"user C reads runners: {view['runners']}"
+
+
+def test_c1_a_user_who_writes_another_member_s_github_id_into_their_claims_reads_nothing_of_it(
+    hub: Hub,
+) -> None:
+    # A forges B's id in user_metadata / app_metadata; B forges A's.
+    view = _view(hub, "authenticated", USER_A, _forged(1002))
+    _no_leak(view, B_MARKERS, "user A claiming B's id")
+    assert "acme/a-private" in view["projects"] and "EV-A-PRIVATE" in view["events"]
+    assert PA in view["members"] and "runner-a-name" in view["runners"], "A still reads own rows"
+    view = _view(hub, "authenticated", USER_B, _forged(1001))
+    _no_leak(view, A_MARKERS, "user B claiming A's id")
+    assert "acme/b-private" in view["projects"] and "runner-b-name" in view["runners"]
+    # a member of nothing claiming A's id reads public rows only
+    view = _view(hub, "authenticated", USER_C, _forged(1001))
+    _no_leak(view, A_MARKERS + B_MARKERS, "user C claiming A's id")
+    assert view["members"].strip() == "" and view["runners"].strip() == ""
+    assert "acme/b-public" in view["projects"]
+
+
+def test_c1_a_signed_in_user_with_no_github_identity_reads_only_public_rows(hub: Hub) -> None:
+    for claims in (None, _forged(1001)):
+        view = _view(hub, "authenticated", USER_D, claims)
+        _no_leak(view, A_MARKERS + B_MARKERS, "user D (no github identity)")
+        assert "acme/b-public" in view["projects"], "a public project is readable when signed in"
+        assert "EV-B-PUBLIC" in view["events"] and PP in view["repo_state"]
+        assert view["members"].strip() == "", f"user D reads members: {view['members']}"
+        assert view["runners"].strip() == "", f"user D reads runners: {view['runners']}"
 
 
 def test_c1_user_a_does_not_read_the_members_of_b_s_public_project(hub: Hub) -> None:

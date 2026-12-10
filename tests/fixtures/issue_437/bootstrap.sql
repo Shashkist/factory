@@ -1,7 +1,8 @@
 -- Exam-owned stand-in for the part of a Supabase project the Hub migrations rely on (#437).
 -- Run before the migrations, as the database owner, on a disposable database only.
 -- It gives the three API roles (NOLOGIN, as Supabase has them) and schema `auth` with the
--- helper functions defined as Supabase defines them: they read `request.jwt.claims`.
+-- helper functions defined as Supabase defines them: they read `request.jwt.claims`, and a minimal
+-- `auth.identities` shaped like Supabase's (Auth writes a row at GitHub sign-in).
 -- It grants nothing on schema `factory`: the migrations must do that themselves.
 
 drop schema if exists factory cascade;
@@ -45,6 +46,20 @@ language sql stable as $$
     nullif(current_setting('request.jwt.claims', true), '')
   )::jsonb
 $$;
+
+create table if not exists auth.identities (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null,
+  provider text not null,
+  provider_id text not null,
+  identity_data jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+  unique (provider_id, provider)
+);
+truncate auth.identities;
+
+-- As in Supabase, the API roles have no grant on auth.identities (the seed loads it as owner).
+revoke all on table auth.identities from anon, authenticated, service_role;
 
 grant usage on schema auth to anon, authenticated, service_role;
 grant execute on all functions in schema auth to anon, authenticated, service_role;
