@@ -49,3 +49,22 @@ def test_workflow_env_written_another_way_holds():
 def test_an_unchanged_odd_int_never_holds():
     t = "jobs:\n  docker:\n    runs-on: u\n    timeout-minutes: 0_30\n"
     assert not changed(t, t)
+
+
+@pytest.mark.parametrize("name", ['" "', '"\t"', '"  \n "', '""'])
+def test_a_blank_name_is_shown_as_the_job_id(name):
+    # D146 amendment 7: a job id `docker` with a name that is only white space is the heavy check.
+    head = BASE + f"  docker:\n    name: {name}\n    runs-on: u\n"
+    assert changed(BASE, head)
+
+
+def test_a_blank_name_on_another_job_id_does_not_hold():
+    assert not changed(BASE, BASE + '  b:\n    name: " "\n    runs-on: u\n')
+
+
+def test_a_matrix_leg_that_is_blank_is_shown_as_the_job_id():
+    head = BASE + (
+        '  docker:\n    name: "${{ matrix.n }}"\n    runs-on: u\n'
+        '    strategy:\n      matrix:\n        n: [" "]\n'
+    )
+    assert changed(BASE, head)

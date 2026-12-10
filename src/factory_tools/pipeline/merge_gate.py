@@ -340,14 +340,20 @@ def _heavy_job_reasons(
 def _check_names(job_id: Any, job: Any) -> list[str]:
     """The check names a job may be shown under, resolved the same way on both sides: its
     matrix legs when it is named only by matrix expressions, `_EXPR` (may be anything) for any
-    other expression, else its shown name."""
+    other expression, else its shown name. White space is normalised first (D146 amendment 6),
+    and a name that is empty after that is shown as the job id (amendment 7), as `name: ""` is."""
+    fallback = " ".join(str(job_id).split())
+
+    def shown(n: str) -> str:
+        return " ".join(n.split()) or fallback
+
     raw = job.get("name") if isinstance(job, dict) else None
     if "${{" in str(raw or ""):
         legs = _matrix_names(str(raw), job)
         if legs is not None:
-            return legs
+            return [shown(n) for n in legs]
         return [_EXPR]
-    return [_shown(job_id, job)]
+    return [shown(_shown(job_id, job))]
 
 
 _EXPR = "${{ expression }}"
