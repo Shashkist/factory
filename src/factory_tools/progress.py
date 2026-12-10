@@ -172,6 +172,15 @@ def _read_private(path: Path) -> frozenset[str] | None:
         return None
 
 
+def _usable_list(path: Path) -> bool:
+    """Whether `_repo_list` would use the list at `path` (it falls back on the same errors)."""
+    try:
+        _read_repo_list(str(path))
+    except Exception:
+        return False
+    return True
+
+
 def _repos_path() -> Path:
     """$LF_REPOS_FILE, else docs/factory/repos.yaml in the working directory."""
     env = os.environ.get("LF_REPOS_FILE")
@@ -215,10 +224,10 @@ def redact_private(
     listed = _read_private(_repos_path())  # read once: an unusable list is slow to refuse
     private = (listed or frozenset()) | asked
     # a named or present list that cannot be read now cannot say which repository a step with
-    # no saved repository belongs to
-    unusable = listed is None and (
-        bool(os.environ.get("LF_REPOS_FILE")) or _repos_path().is_file()
-    )
+    # no saved repository belongs to; unusable is what `_repo_list` falls back on, so a list that
+    # parses but has no owner/name row counts too
+    named = bool(os.environ.get("LF_REPOS_FILE")) or _repos_path().is_file()
+    unusable = named and (listed is None or not _usable_list(_repos_path()))
     names: dict[str, str] = {}
     out = []
     for e in events:

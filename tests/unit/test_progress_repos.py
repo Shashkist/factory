@@ -299,10 +299,17 @@ _UNUSABLE_LISTS = {
     "oversized": "x" * (progress.REPOS_FILE_MAX + 1),
     "unparsable": "- repo: acme/w\n  : [unclosed\n",
     "not-a-list": "repo: acme/w\n",
+    # parses, but no owner/name row: `_repo_list` falls back on these too (review round 2)
+    "empty-list": "[]\n",
+    "half-row": "- re\n",
+    "not-a-name": "- repo: not a name\n",
+    "empty-row": "- {}\n",
+    "string-row": "- acme/secret\n",
+    "half-name": "- repo: acme\n",
 }
 
 
-@pytest.mark.parametrize("kind", ["oversized", "unparsable", "not-a-list", "missing"])
+@pytest.mark.parametrize("kind", [*_UNUSABLE_LISTS, "missing"])
 @pytest.mark.parametrize("stored", [{"repo": ""}, {}, {"repo": None}, {"repo": 0}, {"repo": []}])
 def test_an_empty_repo_step_is_private_under_an_unusable_list(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, stored: dict[str, object]
@@ -315,6 +322,22 @@ def test_an_empty_repo_step_is_private_under_an_unusable_list(
     out = progress.redact_private(ev, frozenset())
     assert (out[0]["title"], out[0]["detail"], out[0]["substep"]) == ("", "", "private")
     assert out[0]["agent"] == "private-1"
+
+
+def test_an_empty_repo_step_is_private_under_an_empty_list_in_the_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "docs" / "factory").mkdir(parents=True)
+    (tmp_path / "docs" / "factory" / "repos.yaml").write_text("[]\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    ev = [{"kind": "step", "repo": "", "agent": "a", "title": "T", "detail": "D", "substep": "s"}]
+    assert progress.redact_private(ev, frozenset())[0]["title"] == ""
+    # control: a usable list with a public default publishes the same step
+    progress._repo_cache.clear()
+    (tmp_path / "docs" / "factory" / "repos.yaml").write_text(
+        "- repo: acme/open\n  default: true\n", encoding="utf-8"
+    )
+    assert progress.redact_private(ev, frozenset())[0]["title"] == "T"
 
 
 def test_a_named_public_step_stays_published_under_an_unusable_list(
