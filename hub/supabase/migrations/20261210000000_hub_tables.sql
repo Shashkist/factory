@@ -224,6 +224,7 @@ begin
       from factory.projects p
      where p.id = new.project_id
        and p.visibility = 'public'
+       for share
   ) then
     raise exception 'repo_state.issues is kept for public projects only' using errcode = '23514';
   end if;
@@ -236,8 +237,12 @@ create trigger repo_state_issues_public_only
   before insert or update on factory.repo_state
   for each row execute function factory.repo_state_issues_public_only();
 
--- A project that turns private loses its published issue list at once: the titles of a private
--- repository are never kept (#437), also when the repository was public when they were written.
+-- A project that turns private loses its published issue list and the text of its events at
+-- once: the titles of a private repository are never kept (#437), also when the repository was
+-- public when they were written. Events lose what the local publisher blanks for a private
+-- repository (redact_private): the detail and the agent name, and the substep unless it is
+-- `finished`. Events written while the project is private are kept as the runner sends them; the
+-- runner redacts before it sends (D150 amendment 2).
 create or replace function factory.projects_private_clears_issues()
 returns trigger
 language plpgsql
@@ -247,12 +252,15 @@ as $$
 begin
   if new.visibility = 'private' then
     update factory.repo_state set issues = null where project_id = new.id and issues is not null;
+    update factory.events
+       set detail = null,
+           agent = 'private',
+           substep = case when substep = 'finished' then substep else 'private' end
+     where project_id = new.id;
   end if;
   return new;
 end
 $$;
-
-revoke all on function factory.projects_private_clears_issues() from public;
 
 drop trigger if exists projects_private_clears_issues on factory.projects;
 create trigger projects_private_clears_issues
