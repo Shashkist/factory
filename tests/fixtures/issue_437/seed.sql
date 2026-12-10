@@ -3,6 +3,15 @@
 -- Raw runner tokens are the fake strings 'fx-token-runner-a' and 'fx-token-runner-b'; only
 -- their SHA-256 hex digests are stored.
 
+-- Supabase Auth writes one identity row per GitHub sign-in: user_id is the auth user (`sub`),
+-- provider_id the GitHub user id as text. User D signed in with another provider whose
+-- provider_id happens to read 1001: it must not count as a GitHub id.
+insert into auth.identities (user_id, provider, provider_id, identity_data) values
+  ('aaaaaaaa-0000-4000-8000-000000000001', 'github', '1001', '{"provider_id": "1001"}'),
+  ('bbbbbbbb-0000-4000-8000-000000000002', 'github', '1002', '{"provider_id": "1002"}'),
+  ('cccccccc-0000-4000-8000-000000000003', 'github', '1003', '{"provider_id": "1003"}'),
+  ('dddddddd-0000-4000-8000-000000000004', 'google', '1001', '{"provider_id": "1001"}');
+
 insert into factory.projects (id, repository, visibility) values
   ('a0000000-0000-4000-8000-0000000000a1', 'acme/a-private', 'private'),
   ('b0000000-0000-4000-8000-0000000000b1', 'acme/b-private', 'private'),
