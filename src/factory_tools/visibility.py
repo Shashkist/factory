@@ -25,12 +25,12 @@ SECRET_VARS = ("FACTORY_APP_TOKENS", "FACTORY_PRIVATE_READ_TOKEN", "FACTORY_APP_
 def _kill_tree(proc: subprocess.Popen[str]) -> None:
     """Kill the child and what it started (a hung child holds the pipes open)."""
     try:
-        if os.name == "nt":
+        if sys.platform == "win32":
             subprocess.run(
                 ["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=5
             )
         else:
-            os.killpg(proc.pid, signal.SIGKILL)
+            os.killpg(proc.pid, signal.SIGKILL)  # POSIX only
     except (OSError, subprocess.SubprocessError):
         pass
     try:
@@ -99,7 +99,7 @@ def private_among(
                 out.add(n)
         for n in out:
             if not futures[n].done():
-                print(f"warning: visibility of {n} not read in time, treated as private", file=sys.stderr)
+                print(f"warning: visibility of {n} not read in time, private", file=sys.stderr)
         return frozenset(out)
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
