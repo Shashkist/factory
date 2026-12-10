@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from factory_tools import progress
+from factory_tools import visibility as visibility_mod
 
 LF = "Shashkist/Learning_factory"
 FACTORY = "Shashkist/factory"
@@ -18,7 +19,7 @@ FACTORY = "Shashkist/factory"
 def no_repos_file(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("LF_REPOS_FILE", raising=False)
     progress._repo_cache.clear()
-    monkeypatch.setattr(progress.visibility, "reported_private", lambda repo: False)  # no real gh
+    monkeypatch.setattr(visibility_mod, "reported_private", lambda repo, ask=None: False)
 
 
 def listing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str) -> Path:
