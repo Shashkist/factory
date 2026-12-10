@@ -76,17 +76,21 @@ create table if not exists factory.repo_state (
 -- without recursing into its own policy)
 -- ---------------------------------------------------------------------------------------
 
--- The caller's GitHub user id from the JWT, or null (anon, or no numeric id).
+-- The caller's GitHub user id, or null (anon, or no GitHub identity). It comes from the
+-- identity Supabase Auth wrote at GitHub sign-in, never from the JWT's user_metadata, which
+-- the signed-in user can change (D150 amendment 1). Definer: the API roles cannot read
+-- auth.identities.
 create or replace function factory.current_github_user_id()
 returns bigint
 language sql
 stable
+security definer
 set search_path = ''
 as $$
-  select case
-    when (auth.jwt() -> 'user_metadata' ->> 'provider_id') ~ '^[0-9]{1,18}$'
-      then (auth.jwt() -> 'user_metadata' ->> 'provider_id')::bigint
-  end
+  select i.provider_id::bigint
+  from auth.identities i
+  where i.user_id = auth.uid() and i.provider = 'github' and i.provider_id ~ '^[0-9]{1,18}$'
+  limit 1
 $$;
 
 create or replace function factory.is_member(p_project_id uuid)

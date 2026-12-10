@@ -5,7 +5,7 @@ The Hub's data lives in a Supabase project, in its own schema `factory` (D136 an
 - `hub/supabase/migrations/`: the migrations, plain SQL named `<14-digit timestamp>_<name>.sql`, applied in file-name order. They create the tables `projects`, `members`, `runners`, `events` and `repo_state`, turn on row-level security for each, grant the API roles `anon` and `authenticated` reads only (under the policies), and add `factory.runner_write_event(...)`, the one write path for runners (it checks the runner token's SHA-256 hash and the runner's allowed projects). Every object is in schema `factory`; nothing outside it is created or changed.
 - `hub/deploy.sh`: applies the migrations that are not applied yet to the database at `SUPABASE_DB_URL`.
 
-Who reads what: a signed-in user reads the rows of the projects they are a member of and of public projects, the members of their own projects and the runners they own; an unauthenticated caller reads public projects, their events and their `repo_state` only. Nobody writes a table directly. Members are found by their GitHub user id (`user_metadata.provider_id` in the JWT); no email is stored, and `repo_state.issues` (issue titles) is refused for a private project.
+Who reads what: a signed-in user reads the rows of the projects they are a member of and of public projects, the members of their own projects and the runners they own; an unauthenticated caller reads public projects, their events and their `repo_state` only. Nobody writes a table directly. Members are found by their GitHub user id, taken from the GitHub identity Supabase Auth wrote at sign-in (`auth.identities`, `provider = 'github'`), never from the JWT's `user_metadata`, which the user can change (D150 amendment 1); no email is stored, and `repo_state.issues` (issue titles) is refused for a private project.
 
 ## Adding a migration
 
@@ -29,6 +29,4 @@ The deploy uses `psql` (the job installs the client if the runner lacks it) and 
 
 The deploy needs owner item O5 in `docs/factory/OWNER.md`: the environment `hub` and the secret `SUPABASE_DB_URL` in it. Until the secret exists, the job prints `Hub deploy skipped: the secret SUPABASE_DB_URL is missing (owner item O5).` and succeeds. GitHub's hosted runners have no IPv6, and Supabase's direct database address is IPv6 only, so `SUPABASE_DB_URL` should be the project's Session pooler connection string (port 5432). After O5, start the first deploy from the Actions tab (Hub, Run workflow) or with `gh workflow run hub.yml -R Shashkist/factory --ref main`.
 
-## Known limit
-
-The member check reads the GitHub id from `user_metadata`, as the exam fixes it (D150). Supabase lets a signed-in user change their own `user_metadata`, so before the page signs anyone in, the id should come from a claim the user cannot write (for example `app_metadata`, set by a custom access token hook from the GitHub identity). That is a change to `factory.current_github_user_id()` only.
+The exam's Supabase stand-in also creates a minimal `auth.identities`, so the member check runs as it does on Supabase.
