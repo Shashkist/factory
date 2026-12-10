@@ -172,6 +172,15 @@ def _read_private(path: Path) -> frozenset[str] | None:
         return None
 
 
+def _usable_list(path: Path) -> bool:
+    """Whether `_repo_list` would use the list at `path` (it falls back on the same errors)."""
+    try:
+        _read_repo_list(str(path))
+    except Exception:
+        return False
+    return True
+
+
 def _repos_path() -> Path:
     """$LF_REPOS_FILE, else docs/factory/repos.yaml in the working directory."""
     env = os.environ.get("LF_REPOS_FILE")
@@ -212,14 +221,21 @@ def redact_private(
     title, the detail and the agent name
     (the agent becomes private-1, private-2, ... in order of appearance) and the substep text
     (only `finished` is kept)."""
-    private = _private_repos() | asked
-    if not private:
-        return events
+    listed = _read_private(_repos_path())  # read once: an unusable list is slow to refuse
+    private = (listed or frozenset()) | asked
+    # a named or present list that cannot be read now cannot say which repository a step with
+    # no saved repository belongs to; unusable is what `_repo_list` falls back on, so a list that
+    # parses but has no owner/name row counts too
+    named = bool(os.environ.get("LF_REPOS_FILE")) or _repos_path().is_file()
+    unusable = named and (listed is None or not _usable_list(_repos_path()))
     names: dict[str, str] = {}
     out = []
     for e in events:
         repo = canon_repo(e.get("repo")) if e.get("kind") == "step" else None
-        if repo and repo.lower() in private:
+        if repo is not None and (
+            repo == "" or repo.lower() in private or (unusable and not e.get("repo"))
+        ):
+            # "" is a step with no repository when the list has no default: unknown is private
             agent = names.setdefault(str(e.get("agent")), f"private-{len(names) + 1}")
             e = {**e, "agent": agent, "title": "", "detail": ""}
             if e.get("substep") != "finished":

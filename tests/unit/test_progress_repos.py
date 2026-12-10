@@ -281,3 +281,68 @@ def test_no_env_and_no_list_gives_the_built_in_pair(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     assert progress._repo_list() == (progress.DEFAULT_REPOS, progress.DEFAULT_REPO)
+
+
+def test_a_no_repo_step_is_private_only_when_the_list_has_no_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ev = [{"kind": "step", "repo": "", "agent": "a", "title": "T", "detail": "D", "substep": "s"}]
+    listing(tmp_path, monkeypatch, "- repo: acme/open\n  default: false\n")
+    out = progress.redact_private(ev, frozenset())
+    assert (out[0]["title"], out[0]["detail"], out[0]["substep"]) == ("", "", "private")
+    progress._repo_cache.clear()
+    listing(tmp_path, monkeypatch, "- repo: acme/open\n  default: true\n")
+    assert progress.redact_private(ev, frozenset())[0]["title"] == "T"
+
+
+_UNUSABLE_LISTS = {
+    "oversized": "x" * (progress.REPOS_FILE_MAX + 1),
+    "unparsable": "- repo: acme/w\n  : [unclosed\n",
+    "not-a-list": "repo: acme/w\n",
+    # parses, but no owner/name row: `_repo_list` falls back on these too (review round 2)
+    "empty-list": "[]\n",
+    "half-row": "- re\n",
+    "not-a-name": "- repo: not a name\n",
+    "empty-row": "- {}\n",
+    "string-row": "- acme/secret\n",
+    "half-name": "- repo: acme\n",
+}
+
+
+@pytest.mark.parametrize("kind", [*_UNUSABLE_LISTS, "missing"])
+@pytest.mark.parametrize("stored", [{"repo": ""}, {}, {"repo": None}, {"repo": 0}, {"repo": []}])
+def test_an_empty_repo_step_is_private_under_an_unusable_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, stored: dict[str, object]
+) -> None:
+    if kind == "missing":
+        monkeypatch.setenv("LF_REPOS_FILE", str(tmp_path / "absent.yaml"))
+    else:
+        listing(tmp_path, monkeypatch, _UNUSABLE_LISTS[kind])
+    ev = [{"kind": "step", "agent": "a", "title": "T", "detail": "D", "substep": "s", **stored}]
+    out = progress.redact_private(ev, frozenset())
+    assert (out[0]["title"], out[0]["detail"], out[0]["substep"]) == ("", "", "private")
+    assert out[0]["agent"] == "private-1"
+
+
+def test_an_empty_repo_step_is_private_under_an_empty_list_in_the_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "docs" / "factory").mkdir(parents=True)
+    (tmp_path / "docs" / "factory" / "repos.yaml").write_text("[]\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    ev = [{"kind": "step", "repo": "", "agent": "a", "title": "T", "detail": "D", "substep": "s"}]
+    assert progress.redact_private(ev, frozenset())[0]["title"] == ""
+    # control: a usable list with a public default publishes the same step
+    progress._repo_cache.clear()
+    (tmp_path / "docs" / "factory" / "repos.yaml").write_text(
+        "- repo: acme/open\n  default: true\n", encoding="utf-8"
+    )
+    assert progress.redact_private(ev, frozenset())[0]["title"] == "T"
+
+
+def test_a_named_public_step_stays_published_under_an_unusable_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listing(tmp_path, monkeypatch, _UNUSABLE_LISTS["oversized"])
+    ev = [{"kind": "step", "repo": LF, "agent": "a", "title": "T", "detail": "D", "substep": "s"}]
+    assert progress.redact_private(ev, frozenset())[0]["title"] == "T"
