@@ -298,6 +298,103 @@ def _heavy_reasons(
     return []
 
 
+def _heavy_job_reasons(
+    gh: claims.Run, reads: _Reads, base: str, ci: str, heavy: str, pr: str, decisions: str,
+) -> list[str]:
+    """D146: a PR whose head changes a heavy job of the `ci` workflow file holds, unless the
+    decisions file has a line starting `Heavy job: #<pr>`. D120's lookup decides a base branch
+    without such a file, so the rule skips then."""
+    files, why = _base_files(gh, base, ci)
+    if why is not None:
+        if why.startswith(NO_BASE_WORKFLOW):
+            return []
+        return [f"the {heavy} job cannot be compared: {why}"]
+    line = re.compile(rf"Heavy job: #{re.escape(pr)}(?:[ .]|$)")
+    try:
+        with open(decisions, encoding="utf-8") as f:
+            if any(line.match(ln) for ln in f.read().splitlines()):
+                return []
+    except (OSError, UnicodeDecodeError):
+        pass
+    reasons = []
+    for path, text in sorted(files.items()):
+        try:
+            head_text = reads._api(
+                "-H", RAW,
+                f"repos/{{owner}}/{{repo}}/contents/{quote(path, safe='/')}?ref={reads.head}",
+            )
+            if head_text is None:
+                raise ValueError("not readable")
+            head_doc = yaml.load(head_text, Loader=_UniqueKeyLoader)
+            changed = _heavy_changed(yaml.load(text, Loader=_UniqueKeyLoader), head_doc, heavy)
+        except (ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError):
+            changed = True
+        if changed:
+            reasons.append(
+                f"the PR changes the {heavy} job in {path}; "
+                f'a decision line "Heavy job: #{pr}" must name it'
+            )
+    return reasons
+
+
+def _check_names(job_id: Any, job: Any) -> list[str]:
+    """The check names a job may be shown under, resolved the same way on both sides: its
+    matrix legs when it is named only by matrix expressions, `_EXPR` (may be anything) for any
+    other expression, else its shown name. White space is normalised first (D146 amendment 6),
+    and a name that is empty after that is shown as the job id (amendment 7), as `name: ""` is."""
+    fallback = " ".join(str(job_id).split())
+
+    def shown(n: str) -> str:
+        return " ".join(n.split()) or fallback
+
+    raw = job.get("name") if isinstance(job, dict) else None
+    if "${{" in str(raw or ""):
+        legs = _matrix_names(str(raw), job)
+        if legs is not None:
+            return [shown(n) for n in legs]
+        return [_EXPR]
+    return [shown(_shown(job_id, job))]
+
+
+_EXPR = "${{ expression }}"
+INHERITED = ("env", "defaults", "permissions", "concurrency")
+
+
+def _heavy_changed(base: Any, head: Any, heavy: str) -> bool:
+    """D146 amendment 4: a heavy job of the base file or a job it needs differs at the head, a
+    head job not in the base is shown as the heavy check, or a workflow-level key every job
+    inherits differs."""
+    base_jobs, head_jobs = base["jobs"], head["jobs"]
+    if not isinstance(head_jobs, dict):
+        raise ValueError("jobs is not a mapping")
+
+    want = " ".join(heavy.split())
+
+    def is_heavy(j: Any, job: Any) -> bool:
+        names = (" ".join(n.split()) for n in _check_names(j, job))
+        return any(n in (want, _EXPR) or n.startswith(want + " (") for n in names)
+
+    todo = [j for j, job in base_jobs.items() if is_heavy(j, job)]
+    group: set[Any] = set()
+    while todo:
+        j = todo.pop()
+        if j in group or j not in base_jobs:
+            continue
+        group.add(j)
+        needs = base_jobs[j].get("needs") or []
+        todo += [needs] if isinstance(needs, str) else list(needs)
+    if any(j not in head_jobs or head_jobs[j] != base_jobs[j] for j in group):
+        return True
+    # Every head job that is not in the compared set and is not the base's own unchanged job
+    # (new, or an existing one edited or renamed) holds when it is, or may be, the heavy check.
+    if any(
+        j not in group and base_jobs.get(j) != job and is_heavy(j, job)
+        for j, job in head_jobs.items()
+    ):
+        return True
+    return any(base.get(k) != head.get(k) for k in INHERITED)
+
+
 def _leg_run(c: dict[str, Any], reads: _Reads) -> dict[str, Any] | None:
     """The workflow run behind a check's details URL, or None when it cannot be read."""
     m = JOB_URL.match(c.get("detailsUrl") or "")
@@ -324,11 +421,20 @@ def _is_not_found(exc: Exception) -> bool:
     return "(HTTP 404)" in answer or "HTTP 404:" in answer
 
 
+NO_BASE_WORKFLOW = "the base branch has no workflow named "
+
+
 def _base_workflow(gh: claims.Run, base: str, ci: str) -> tuple[set[str], str | None]:
     """The paths of the base branch's workflow files named `ci`, and why not when there is none
     (fails closed)."""
+    files, why = _base_files(gh, base, ci)
+    return set(files), why
+
+
+def _base_files(gh: claims.Run, base: str, ci: str) -> tuple[dict[str, str], str | None]:
+    """The base branch's workflow files named `ci` (path to text), and why not."""
     ref = urllib.parse.quote(base, safe="")
-    found: set[str] = set()
+    found: dict[str, str] = {}
     try:
         where = WORKFLOWS_DIR.rstrip("/")
         listing = json.loads(gh(["api", f"repos/{{owner}}/{{repo}}/contents/{where}?ref={ref}"]))
@@ -342,19 +448,19 @@ def _base_workflow(gh: claims.Run, base: str, ci: str) -> tuple[set[str], str | 
             try:
                 data = json.loads(gh(["api", f"repos/{{owner}}/{{repo}}/contents/{q}?ref={ref}"]))
             except (RuntimeError, OSError) as exc:
-                return set(), f"the workflows of the base branch cannot be read: {_read_error(exc)}"
+                return {}, f"the workflows of the base branch cannot be read: {_read_error(exc)}"
             text = base64.b64decode(data["content"]).decode("utf-8")
             doc = yaml.safe_load(text)
             name = doc.get("name") if isinstance(doc, dict) else None
             if (name if isinstance(name, str) else path) == ci:
-                found.add(path)
+                found[path] = text
     except (RuntimeError, OSError) as exc:
         if _is_not_found(exc):
-            return set(), f"the base branch has no workflow named {ci}"
-        return set(), f"the workflows of the base branch cannot be read: {_read_error(exc)}"
+            return {}, NO_BASE_WORKFLOW + ci
+        return {}, f"the workflows of the base branch cannot be read: {_read_error(exc)}"
     except (ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as exc:
-        return set(), f"the workflows of the base branch cannot be read: {_read_error(exc)}"
-    return (found, None) if found else (set(), f"the base branch has no workflow named {ci}")
+        return {}, f"the workflows of the base branch cannot be read: {_read_error(exc)}"
+    return (found, None) if found else ({}, NO_BASE_WORKFLOW + ci)
 
 
 def _profile_rules(
@@ -406,7 +512,21 @@ def _remote_profile(gh: claims.Run, base: str) -> Any:
 
 
 class _NotPlain:
-    """An int written as YAML 1.1 reads it but GitHub shows differently (`010`, `1_000`)."""
+    """An int written as YAML 1.1 reads it but GitHub shows differently (`010`, `1_000`).
+
+    Equal when written the same, so an unchanged file compares equal to itself."""
+
+    def __init__(self, text: str = "") -> None:
+        self.text = text
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _NotPlain) and other.text == self.text
+
+    def __hash__(self) -> int:
+        return hash(self.text)
+
+    def __str__(self) -> str:
+        return self.text
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
@@ -429,10 +549,17 @@ class _UniqueKeyLoader(yaml.SafeLoader):
 
 def _plain_int(loader: yaml.SafeLoader, node: yaml.Node) -> Any:
     text = str(getattr(node, "value", ""))
-    return int(text) if re.fullmatch(r"0|-?[1-9][0-9]*", text) else _NotPlain()
+    return int(text) if re.fullmatch(r"0|-?[1-9][0-9]*", text) else _NotPlain(text)
+
+
+def _source_form(loader: yaml.SafeLoader, node: yaml.Node) -> Any:
+    """A bool, float or timestamp compares by how it is written (`true` is not `yes`)."""
+    return _NotPlain(str(getattr(node, "value", "")))
 
 
 _UniqueKeyLoader.add_constructor("tag:yaml.org,2002:int", _plain_int)
+for _tag in ("bool", "float", "timestamp"):
+    _UniqueKeyLoader.add_constructor(f"tag:yaml.org,2002:{_tag}", _source_form)
 
 
 class _Reads:
@@ -1323,6 +1450,9 @@ def decide(
         reasons += _heavy_reasons(
             checks, names, heavy, changes, ci, lambda: _base_workflow(gh, base, ci),
             lambda c: _leg_run(c, reads), head,
+        )
+        reasons += _heavy_job_reasons(
+            gh, reads, base, ci, heavy, str(pr["number"]), read_decisions
         )
     return reasons + _claim_reasons(pr, session, gh)
 
