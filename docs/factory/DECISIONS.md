@@ -2281,6 +2281,13 @@ Not changed: round 3 finding 3 (an unrelated base job named by a non-matrix expr
 
 Decides: #360 round 4
 
+**D146 amendment 7 (the manager's decision after round 4 of #468, 2026-12-10, pass lf-q7k3).**
+Round 4 (CHANGES at 7eeebe7) confirmed every round 1-3 repro fixed and found one more white-space form: a head job whose id is the heavy check and whose `name:` is only white space (`" "`, `"\t"`) merged, because the id fallback came before the normalisation (`name: ""` already held). The manager fixes it in one code commit (bac341c): in the heavy-job compare, a name (or matrix leg) that is empty after white space is normalised is shown as the job id, normalised the same way. The D29 ci.yml checks keep their own name handling. `docs/tools.md` now states amendments 6 and 7 (round 4 finding 5). Unit cases in `tests/unit/test_merge_gate_heavy_forms.py`. A fresh reviewer verifies bac341c as round 5 and re-runs the round 1-4 repros (L9).
+Not changed (to #365): round 4 finding 2 (quoted vs plain forms of YAML 1.2 numbers that YAML 1.1 reads as strings, `"1e3"` to `1e3`, compare equal; needs a base heavy job that already branches on such a value), finding 3 (a quote-only change such as `true` to `"true"` holds; fails closed), finding 4 (the shared loader also changes the D29 ci.yml reads of `name: false`, `on`/`yes`, `1.10` and duplicate `true:`/`True:` keys; no exam covers it).
+Why a manager fix again: the finding is a two-line instance of amendment 6 point 1's own rule, and the fix is pinned by unit cases; another branch with exam commits first costs a full round trip for the same rule (L11). Revert: drop the fallback in `_check_names`.
+
+Decides: #360 round 5
+
 ## D147 · #405: the #177 exam's `make_facts` fixture sets `ci.runs_on_main` with `ci.runs`; no assertion changes
 
 **Decision (2026-12-10, pass lf-m5x2).** #405 adds the fact `ci.runs_on_main`, and the red CI tile divides by it when present (issue criterion 4). The #177 exam's `make_facts` starts from the real collector's output, overrides `ci.runs` (20) and `ci.red_runs_on_main`, and leaves the collector's own `runs_on_main`. Three #177 cases then see 100% and 166.7% where they expect 30% and 50% (`test_c1_tile_shows_the_value_of_the_newest_retro[red]`, `test_c1_a_single_retro_shows_the_value_and_no_arrow`, `test_c2_private_tile_shows_the_numbers_and_the_arrow[red]`). This is a fixture inconsistency, not a contradiction of what #177 asserts: the #177 cases mean "20 runs on main, k red". The exam-writer corrects only the fixture so `runs_on_main` follows the `runs` override; every #177 expected value stays as it is (no case is loosened).
