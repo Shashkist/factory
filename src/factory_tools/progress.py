@@ -43,7 +43,7 @@ if __name__ == "__main__" and not __package__:
     # place, and the script's own folder must not shadow the standard library
     sys.path[0] = str(Path(__file__).resolve().parents[1])
 
-from factory_tools import hook_io, visibility  # noqa: E402
+from factory_tools import hook_io  # noqa: E402
 
 SCHEMA = 1
 STATIONS = ("plan", "exam", "build", "check", "ship")
@@ -206,12 +206,11 @@ def asked_private() -> frozenset[str]:
     """Lower-case names of the listed repositories GitHub reports private (or unclear), asked
     once per name through the shared fail-closed check; a name the list marks private is not
     asked. Called once per render."""
+    from factory_tools import visibility  # lazy: the hook never asks, so it does not load this
+
     listed = _private_repos()
-    return frozenset(
-        n.lower()
-        for n in _repo_list()[0]
-        if n.lower() not in listed and visibility.reported_private(n)
-    )
+    todo = [n for n in _repo_list()[0] if n.lower() not in listed]
+    return frozenset(n.lower() for n in visibility.private_among(todo))
 
 
 def redact_private(
