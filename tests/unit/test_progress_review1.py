@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from factory_tools import progress
+from factory_tools import visibility as visibility_mod
 
 BS = chr(92)
 KEY = "AKIA" + "ABCD" * 4
@@ -15,7 +16,7 @@ LISTED = "https://github.com/Shashkist/factory/pull/3"
 @pytest.fixture(autouse=True)
 def builtin_repos(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("LF_REPOS_FILE", raising=False)
-    monkeypatch.setattr(progress.visibility, "reported_private", lambda repo: False)  # no real gh
+    monkeypatch.setattr(visibility_mod, "reported_private", lambda repo, ask=None: False)
 
 
 @pytest.mark.parametrize(
