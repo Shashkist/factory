@@ -273,9 +273,17 @@ def _heavy_reasons(
         paths, why = base_workflow()
         if why is not None:
             return [f"the {heavy} check cannot count: {why}"]
+        ids: dict[str, int] = {}
+        for c in every:
+            m = JOB_URL.match(str(c.get("detailsUrl") or ""))
+            if m:
+                ids[m.group(3)] = ids.get(m.group(3), 0) + 1
+        for job_id, n in sorted(ids.items()):
+            if n > 1:
+                return [f"the {heavy} check cannot count: job {job_id} backs more than one check"]
         bound = []
         for c in legs:
-            if not c.get("detailsUrl"):
+            if not c.get("detailsUrl") or str(c.get("status") or "").upper() != "COMPLETED":
                 bound.append(c)
                 continue
             run = run_of(c) if run_of else None
@@ -289,11 +297,11 @@ def _heavy_reasons(
                 m = JOB_URL.match(str(c["detailsUrl"]))
                 job = job_of(c) if job_of else None
                 why_job = job_reason(
-                    _clean(c.get("name")), m.group(2) if m else "", m.group(3) if m else "",
+                    str(c.get("name") or ""), m.group(2) if m else "", m.group(3) if m else "",
                     job, head, _check_state(c).lower(),
                 )
                 if why_job:
-                    return [f"the {heavy} check cannot count: {why_job}"]
+                    return [f"the {heavy} check cannot count: {_clean(why_job)}"]
                 bound.append(c)
         legs = bound
     if workflow_change:
