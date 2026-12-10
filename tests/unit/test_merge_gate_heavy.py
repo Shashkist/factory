@@ -182,15 +182,32 @@ def test_a_leg_with_a_details_url_counts_only_when_its_run_is_a_base_file_of_the
     leg = {**run_of("docker", "SUCCESS", "CI"), "detailsUrl": "https://github.com/o/r/actions/runs/1/job/2"}
     base = lambda: ({".github/workflows/ci.yml"}, None)  # noqa: E731
 
-    def reasons(run):
+    job = {"run_id": 1, "head_sha": "a" * 40, "name": "docker", "status": "completed",
+           "conclusion": "success"}
+
+    def reasons(run, the_job=job):
         return merge_gate._heavy_reasons(
-            [leg], WF, "docker", None, "CI", base, lambda c: run, "a" * 40
+            [leg], WF, "docker", None, "CI", base, lambda c: run, "a" * 40, lambda c: the_job
         )
 
     assert reasons({"path": ".github/workflows/ci.yml", "head_sha": "A" * 40}) == []
     assert reasons({"path": ".github/workflows/evil.yml", "head_sha": "a" * 40})
-    assert reasons({"path": ".github/workflows/ci.yml", "head_sha": "b" * 40})
+    assert "another head" in reasons({"path": ".github/workflows/ci.yml", "head_sha": "b" * 40})[0]
     assert "cannot be read" in reasons(None)[0]
+
+
+def test_a_leg_whose_job_is_not_its_own_holds():
+    leg = {**run_of("docker", "SUCCESS", "CI"), "detailsUrl": "https://github.com/o/r/actions/runs/1/job/2"}
+    base = lambda: ({".github/workflows/ci.yml"}, None)  # noqa: E731
+    run = {"path": ".github/workflows/ci.yml", "head_sha": "a" * 40}
+    job = {"run_id": 1, "head_sha": "a" * 40, "name": "docker", "status": "completed",
+           "conclusion": "failure"}
+    for the_job in (None, job):
+        reasons = merge_gate._heavy_reasons(
+            [leg], WF, "docker", None, "CI", base, lambda c: run, "a" * 40,
+            lambda c, j=the_job: j,
+        )
+        assert reasons and "job 2" in reasons[0]
 
 
 def test_author_controlled_names_are_cleaned_in_a_hold_line():
