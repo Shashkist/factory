@@ -261,6 +261,11 @@ def parse_candidates(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
             not isinstance(c["kind"], str) or c["kind"] not in KINDS
         ):
             bad.append(f"{name}: kind is not methodology or code")
+        elif (
+            isinstance(c.get("type"), str)
+            and c["type"].removeprefix("type:") in _NOT_TYPES
+        ):
+            bad.append(f"{name}: type {c['type']} is a status or priority key, not a type")
         elif nope := next(
             (k for k in _TEXT_FIELDS if c.get(k) is not None and not isinstance(c[k], str)), None
         ):
@@ -273,18 +278,30 @@ def parse_candidates(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
 _MISSING_LABEL = re.compile(r"could not add label: '(.*)' not found")
 
 
+_NOT_TYPES = ("ready", "in-progress", "in-review", "needs-owner", "blocked", "p0", "p1", "p2", "p3")
+
+
+def _priority_label(c: dict[str, Any], own: bool, names: dict[str, str]) -> str:
+    """The priority label: the profile's in the own repository, `priority:<p>` elsewhere."""
+    p = str(c["priority"])
+    return names.get(p, f"priority:{p}") if own else f"priority:{p}"
+
+
 def _issue_labels(c: dict[str, Any], own: bool, names: dict[str, str]) -> list[str]:
     """The labels of an opened issue: ready and type only in the own repository. `names` is
     the lenient `labels` map of the profile (as `pick` reads it)."""
-    labels = [LABEL, f"priority:{c['priority']}"]
+    labels = [LABEL, _priority_label(c, own, names)]
     if own:
         kind = str(c.get("type") or "feature").removeprefix("type:") or "feature"
         labels += [names.get("ready", pick.READY), names.get(kind, f"type:{kind}")]
     return labels
 
 
-def _create_issue(repo: str, title: str, labels: list[str], body: str) -> str:
-    """`gh issue create`; a label the repo lacks is a warning, the issue is made without it."""
+def _create_issue(
+    repo: str, title: str, labels: list[str], body: str, fatal: tuple[str, ...] = (LABEL,)
+) -> str:
+    """`gh issue create`; a label the repo lacks is a warning, the issue is made without it,
+    except the `fatal` ones (the create fails)."""
     while True:
         args = ["issue", "create", "-R", repo, "--title", title]
         for lb in labels:
@@ -293,7 +310,7 @@ def _create_issue(repo: str, title: str, labels: list[str], body: str) -> str:
             return _gh(*args, "--body-file", "-", stdin=body)
         except RuntimeError as exc:
             m = _MISSING_LABEL.search(str(exc))
-            if not m or m.group(1) not in labels or m.group(1) == LABEL:
+            if not m or m.group(1) not in labels or m.group(1) in fatal:
                 raise
             labels = [lb for lb in labels if lb != m.group(1)]
             print(f"retro actions: warning: label {m.group(1)} not in {repo}", file=sys.stderr)
@@ -567,7 +584,9 @@ def _run_actions(args: Any) -> int:
                     print(f"retro actions: warning: {exc}", file=sys.stderr)
         try:
             labels = _issue_labels(c, repo.lower() == args.repo.lower(), names)
-            url = _create_issue(repo, title, labels, body)
+            own = repo.lower() == args.repo.lower()
+            fatal = (LABEL, labels[1]) if own else (LABEL,)
+            url = _create_issue(repo, title, labels, body, fatal)
         except RuntimeError as exc:
             print(f"retro actions: {exc}", file=sys.stderr)
             code = 1
