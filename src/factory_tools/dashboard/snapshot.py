@@ -368,7 +368,9 @@ class Source:
                     base = f"repos/{self.repo}/contents/{path}"
                     try:
                         listing = gh_json(["api", base], self.token or None)
-                    except (RuntimeError, ValueError) as err:
+                    except ValueError:
+                        continue            # a body that cannot be parsed stays silent
+                    except RuntimeError as err:
                         if "404" not in str(err) and not warned:
                             warned = True
                             print(f"warning: retros of {self.repo} not listed: "
