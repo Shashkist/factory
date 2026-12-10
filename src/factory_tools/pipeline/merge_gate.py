@@ -362,10 +362,11 @@ def _heavy_changed(base: Any, head: Any, heavy: str) -> bool:
     if not isinstance(head_jobs, dict):
         raise ValueError("jobs is not a mapping")
 
+    want = " ".join(heavy.split())
+
     def is_heavy(j: Any, job: Any) -> bool:
-        return any(
-            n in (heavy, _EXPR) or n.startswith(heavy + " (") for n in _check_names(j, job)
-        )
+        names = (" ".join(n.split()) for n in _check_names(j, job))
+        return any(n in (want, _EXPR) or n.startswith(want + " (") for n in names)
 
     todo = [j for j, job in base_jobs.items() if is_heavy(j, job)]
     group: set[Any] = set()
@@ -518,6 +519,9 @@ class _NotPlain:
     def __hash__(self) -> int:
         return hash(self.text)
 
+    def __str__(self) -> str:
+        return self.text
+
 
 class _UniqueKeyLoader(yaml.SafeLoader):
     """A safe loader that refuses a mapping with the same key twice (loaders keep the last)."""
@@ -542,7 +546,14 @@ def _plain_int(loader: yaml.SafeLoader, node: yaml.Node) -> Any:
     return int(text) if re.fullmatch(r"0|-?[1-9][0-9]*", text) else _NotPlain(text)
 
 
+def _source_form(loader: yaml.SafeLoader, node: yaml.Node) -> Any:
+    """A bool, float or timestamp compares by how it is written (`true` is not `yes`)."""
+    return _NotPlain(str(getattr(node, "value", "")))
+
+
 _UniqueKeyLoader.add_constructor("tag:yaml.org,2002:int", _plain_int)
+for _tag in ("bool", "float", "timestamp"):
+    _UniqueKeyLoader.add_constructor(f"tag:yaml.org,2002:{_tag}", _source_form)
 
 
 class _Reads:
