@@ -56,6 +56,10 @@ PUBLIC_VISIBILITY_EXAMS = frozenset(
         "test_issue_481_live_view_freshness",
         "test_issue_487_live_view_leftovers",
         "test_factory_crew",
+        "test_issue_551_redaction_gaps",
+        "test_issue_140_live",
+        "test_issue_376_progress_repos_file",
+        "test_issue_117_progress_hook_import_path",
     }
 )
 
