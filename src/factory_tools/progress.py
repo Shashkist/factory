@@ -213,13 +213,12 @@ def redact_private(
     (the agent becomes private-1, private-2, ... in order of appearance) and the substep text
     (only `finished` is kept)."""
     private = _private_repos() | asked
-    if not private:
-        return events
     names: dict[str, str] = {}
     out = []
     for e in events:
         repo = canon_repo(e.get("repo")) if e.get("kind") == "step" else None
-        if repo and repo.lower() in private:
+        if repo is not None and (repo == "" or repo.lower() in private):
+            # "" is a step with no repository when the list has no default: unknown is private
             agent = names.setdefault(str(e.get("agent")), f"private-{len(names) + 1}")
             e = {**e, "agent": agent, "title": "", "detail": ""}
             if e.get("substep") != "finished":
