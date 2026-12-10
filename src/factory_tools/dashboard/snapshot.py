@@ -344,8 +344,12 @@ class Source:
                 except (KeyError, TypeError):
                     decisions = None
                 if isinstance(decisions, str) and decisions.strip():
-                    parent = PurePosixPath(decisions.replace("\\", "/")).parent
-                    return [str(parent / "retros")]
+                    path = decisions.replace("\\", "/")
+                    parts = path.split("/")
+                    if not (path.startswith("/") or re.match(r"[A-Za-z]:", path)
+                            or ".." in parts or "?" in path or "#" in path):
+                        return [str(PurePosixPath(path).parent / "retros")]
+                    return [".factory/retros", "docs/factory/retros"]
                 return [".factory/retros", "docs/factory/retros"]
         except (RuntimeError, yaml.YAMLError):
             pass
@@ -357,11 +361,12 @@ class Source:
         if not self.readable:
             return []
         try:
+            texts: list[bytes | str]
             if self.fixtures:
                 folder = self.fixtures / "retros"
                 found_files = folder.glob("*.facts.json") if folder.is_dir() else []
                 names = facts_order(p.name for p in found_files)[-2:]
-                texts = [read_text(folder / n) for n in names]
+                texts = [(folder / n).read_bytes() for n in names]
             else:
                 listing, base, warned = None, "", False
                 for path in self._retro_folders():
@@ -371,7 +376,8 @@ class Source:
                     except ValueError:
                         continue            # a body that cannot be parsed stays silent
                     except RuntimeError as err:
-                        if "404" not in str(err) and not warned:
+                        gh_text = str(err).partition("failed: ")[2]
+                        if not re.search(r"\bHTTP 404\b", gh_text) and not warned:
                             warned = True
                             print(f"warning: retros of {self.repo} not listed: "
                                   f"{type(err).__name__}", file=sys.stderr)
@@ -390,8 +396,8 @@ class Source:
         found = []
         for name, text in zip(names, texts, strict=True):
             try:
-                data = json.loads(text)
-            except (ValueError, RecursionError) as err:
+                data = json.loads(text.decode("utf-8") if isinstance(text, bytes) else text)
+            except (ValueError, RecursionError) as err:   # UnicodeDecodeError is a ValueError
                 print(f"warning: retro facts {name} of {self.repo} skipped: {type(err).__name__}",
                       file=sys.stderr)
                 continue
@@ -586,7 +592,7 @@ def main(argv: list[str] | None = None) -> int:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "snapshot.json").write_text(
-        json.dumps(snap, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        json.dumps(snap, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8"
     )
     static = Path(__file__).resolve().parent / "static"
     for name in ("app.js", "styles.css", "theme.js"):

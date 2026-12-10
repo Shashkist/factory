@@ -67,9 +67,9 @@ def test_an_unparseable_listing_body_is_silent(monkeypatch, capsys):
 
 
 def test_a_non_404_listing_failure_warns_once_and_a_404_is_silent(monkeypatch, capsys):
-    _failing_listing(monkeypatch, RuntimeError("gh: API rate limit exceeded (HTTP 403)"))
+    _failing_listing(monkeypatch, RuntimeError("gh api repos failed: gh: rate limit (HTTP 403)"))
     assert Source(None, "o/a").retro_facts() == []
     assert len(capsys.readouterr().err.strip().splitlines()) == 1
-    _failing_listing(monkeypatch, RuntimeError("gh: Not Found (HTTP 404)"))
+    _failing_listing(monkeypatch, RuntimeError("gh api repos failed: gh: Not Found (HTTP 404)"))
     assert Source(None, "o/a").retro_facts() == []
     assert capsys.readouterr().err == ""
