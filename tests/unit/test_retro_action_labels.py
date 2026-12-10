@@ -112,3 +112,32 @@ def test_type_that_is_a_status_or_priority_key_is_a_problem(key: str) -> None:
 
 def test_debt_type_is_still_a_type() -> None:
     assert rr.parse_candidates([{**CAND, "type": "debt"}])[1] == []
+
+
+def test_done_and_a_renamed_status_label_are_not_types() -> None:
+    assert len(rr.parse_candidates([{**CAND, "type": "done"}])[1]) == 1
+    assert len(rr.parse_candidates([{**CAND, "type": "type:done"}])[1]) == 1
+    names = {"bug": "status:blocked", "feature": "prio/high", "p1": "prio/high"}
+    for kind in ("bug", "feature"):
+        assert len(rr.parse_candidates([{**CAND, "type": kind}], names)[1]) == 1
+    assert rr.parse_candidates([{**CAND, "type": "chore"}], names)[1] == []
+
+
+def test_the_default_label_keys_are_split_into_status_priority_and_type_keys() -> None:
+    others = set(pick.DEFAULT_LABELS) - {*pick.STATUS_KEYS, *pick.PRIORITY_KEYS}
+    assert others == {"incident", "debt"}
+
+
+def test_a_missing_priority_label_is_fatal_only_in_the_own_repository(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake(*args: str, stdin: str | None = None) -> str:
+        if "priority:p1" in args:
+            raise RuntimeError("gh issue failed: could not add label: 'priority:p1' not found")
+        return "https://github.com/o/n/issues/1"
+
+    monkeypatch.setattr(rr, "_gh", fake)
+    labels = rr._issue_labels(CAND, False, {})
+    with pytest.raises(RuntimeError):
+        rr._create_issue("o/n", "t", labels, "b", ("from:retro", "priority:p1"))
+    assert rr._create_issue("o/n", "t", labels, "b", ("from:retro",)).endswith("/1")

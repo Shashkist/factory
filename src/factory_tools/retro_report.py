@@ -241,7 +241,9 @@ def _gh(*args: str, stdin: str | None = None) -> str:
 _TEXT_FIELDS = ("body", "repo", "type", "public_title", "public_body")
 
 
-def parse_candidates(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
+def parse_candidates(
+    raw: Any, names: dict[str, str] | None = None
+) -> tuple[list[dict[str, Any]], list[str]]:
     """The candidates ranked (p0 first, ties in file order), and the problems found."""
     if not isinstance(raw, list):
         return [], ["the candidates file is not a JSON list"]
@@ -261,10 +263,7 @@ def parse_candidates(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
             not isinstance(c["kind"], str) or c["kind"] not in KINDS
         ):
             bad.append(f"{name}: kind is not methodology or code")
-        elif (
-            isinstance(c.get("type"), str)
-            and c["type"].removeprefix("type:") in _NOT_TYPES
-        ):
+        elif isinstance(c.get("type"), str) and _is_not_a_type(c["type"], names or {}):
             bad.append(f"{name}: type {c['type']} is a status or priority key, not a type")
         elif nope := next(
             (k for k in _TEXT_FIELDS if c.get(k) is not None and not isinstance(c[k], str)), None
@@ -278,7 +277,15 @@ def parse_candidates(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
 _MISSING_LABEL = re.compile(r"could not add label: '(.*)' not found")
 
 
-_NOT_TYPES = ("ready", "in-progress", "in-review", "needs-owner", "blocked", "p0", "p1", "p2", "p3")
+def _is_not_a_type(value: str, names: dict[str, str]) -> bool:
+    """A type is a type key: never a status or priority key, nor a name that resolves to the
+    label of one (in the profile's `labels`, or by default)."""
+    kind = value.removeprefix("type:")
+    keys = (*pick.STATUS_KEYS, *pick.PRIORITY_KEYS)
+    if kind in keys:
+        return True
+    taken = {names.get(k) or pick.DEFAULT_LABELS.get(k) for k in keys}
+    return names.get(kind, f"type:{kind}") in taken
 
 
 def _priority_label(c: dict[str, Any], own: bool, names: dict[str, str]) -> str:
@@ -496,7 +503,9 @@ def _run_actions(args: Any) -> int:
         text = report.read_text(encoding="utf-8")
     except (OSError, ValueError) as exc:
         return _usage(f"retro actions: cannot read the input: {exc}")
-    ranked, bad = parse_candidates(raw)
+    pp = Path(getattr(args, "profile", profile_mod.DEFAULT_PATH))
+    names = pick.read_labels(pp)
+    ranked, bad = parse_candidates(raw, names)
     if bad:
         return _usage("retro actions: nothing posted. " + "; ".join(bad))
     texts: dict[int, tuple[str, str]] = {}  # id(candidate) -> the title and body that are sent
@@ -564,8 +573,6 @@ def _run_actions(args: Any) -> int:
         watched.append("- " + _watch_line(c, repo))
     code = 0
     labelled: set[str] = set()
-    pp = Path(getattr(args, "profile", profile_mod.DEFAULT_PATH))
-    names = pick.read_labels(pp)
     for repo, c, title, text_sent in todo[:room]:
         if args.dry_run:
             print(f"would open {repo} {title}")
@@ -583,9 +590,9 @@ def _run_actions(args: Any) -> int:
                 if "already exists" not in str(exc):
                     print(f"retro actions: warning: {exc}", file=sys.stderr)
         try:
-            labels = _issue_labels(c, repo.lower() == args.repo.lower(), names)
             own = repo.lower() == args.repo.lower()
-            fatal = (LABEL, labels[1]) if own else (LABEL,)
+            labels = _issue_labels(c, own, names)
+            fatal = (LABEL, _priority_label(c, own, names)) if own else (LABEL,)
             url = _create_issue(repo, title, labels, body, fatal)
         except RuntimeError as exc:
             print(f"retro actions: {exc}", file=sys.stderr)
