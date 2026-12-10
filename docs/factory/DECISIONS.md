@@ -2313,4 +2313,16 @@ Order (L1): a fresh branch `f/405-health-row-followups-2` from main holds the #4
 **Alternatives.** One PR for everything (too large, both halves change `merge_gate.py` and would be reviewed together); one issue per note (eight small PRs on the same file, serialised anyway).
 **Revert.** Close #473 and move its criteria back into #365.
 
+**D148 amendment 2 (the manager's decision after round 2 of #474, 2026-12-10, pass lf-k7m2; amendment 1 follows below).**
+Round 2 (CHANGES at aee5780, the last round by the limit) confirmed every round 1 repro fixed and found one more way for a single job to back two entries: the job-id count ran over the checks the newest-run filter kept, so a newer forged entry naming the older attempt's job hid a re-run's FAILURE (the older twin was dropped before the count). The manager fixes it in one code commit on the same branch, with unit cases:
+1. Job ids are counted over the heavy entries of the whole rollup, before the newest-run filter.
+2. A leg with no `status` key reads as completed, as in `_check_reasons` and `_newest_runs`; a pending leg skips only the job binding, never the run binding (round 2 note 2, a regression of the round 1 fix).
+3. The HOLD line cleans the leg name, not the whole sentence, so a long name cannot cut the reason off (note 4).
+4. `job_reason` compares the job's conclusion as before (exactly `success`) for D29's exam-check binding; only the heavy-leg binding compares it case-insensitively, if at all (note 5).
+A fresh reviewer verifies the fix as round 3 and re-runs the round 1 and round 2 repros (L9).
+Not changed (to #473): round 2 note 3, binding a job to the run's attempt (`run_attempt`), which first needs a check of how "re-run failed jobs" numbers the jobs it carries over.
+Why a manager fix and not a `-2` branch with exam commits first: the finding is one more instance of round 1's rule (one job, one entry), the fix moves one count, and unit cases pin it; another re-sequence costs a full round trip for the same rule (L11). Alternatives: merge at round 2 with point 1 as a follow-up (the gate needs an APPROVE at the head, and the reviewer proved the bypass); a `-2` branch with the repros as exam cases. Revert: count over the kept checks again and restore the old `status` read.
+
+Decides: #365 round 3
+
 **D148 amendment 1 (#365 criterion 1, the unbound CheckRun).** A CheckRun with `workflowName` equal to the `ship.ci` workflow name and no `detailsUrl` still counts as a leg, as before; only a leg that has a details URL is bound to its Actions job (run id, head, name, conclusion). Why: the #223 exam pins MERGE on exactly that leg shape (`test_the_real_heavy_check_of_the_ship_ci_workflow_merges` and its siblings), and holding it would loosen nothing but contradict an older exam; on GitHub `workflowName` comes from the check suite's workflow run and a third-party app cannot set it, and GitHub Actions check runs always carry a details URL, so the shape only comes from fakes. A same-named check whose details URL is not an Actions job URL is foreign (criterion 2). Alternatives: hold the unbound leg (needs the #223 fixtures changed first, a separate exam round trip). Revert: add the unbound shape to the holds and give the #223 fake a details URL.
