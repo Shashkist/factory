@@ -289,3 +289,11 @@ def test_unnamed_unreadable_list_holds_saying_so() -> None:
     for rows in (None, "not json", "{}"):
         got = unnamed(rows, set())
         assert len(got) == 1 and "cannot be read" in got[0] and "closed" in got[0]
+
+
+def test_a_list_cut_off_at_the_limit_is_a_read_failure() -> None:
+    others = [closed_row(100 + i, closingIssuesReferences=[{"number": 7}]) for i in range(1000)]
+    got = unnamed(others, set())
+    assert len(got) == 1 and "cannot be read" in got[0] and "closed" in got[0]
+    got = unnamed(others[:999], set())
+    assert got == []

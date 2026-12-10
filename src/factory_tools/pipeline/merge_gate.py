@@ -1180,6 +1180,7 @@ def _replaced_verdicts(
     return [v for _, _, vs in sorted(found, key=lambda f: f[:2]) for v in vs], reasons
 
 
+_CLOSED_LIMIT = 1000
 _CLOSED_FIELDS = "number,state,mergedAt,closedAt,closingIssuesReferences,body"
 
 
@@ -1190,10 +1191,13 @@ def _unnamed_reasons(
     here = _here(pr)
     try:
         rows = json.loads(
-            gh(["pr", "list", "--state", "closed", "--limit", "1000", "--json", _CLOSED_FIELDS])
+            gh(["pr", "list", "--state", "closed", "--limit", str(_CLOSED_LIMIT),
+                "--json", _CLOSED_FIELDS])
         )
         if not isinstance(rows, list):
             raise ValueError("not a list")
+        if len(rows) >= _CLOSED_LIMIT:
+            raise ValueError(f"the list is cut off at {_CLOSED_LIMIT} rows")
         missing = sorted(
             int(r["number"])
             for r in rows
