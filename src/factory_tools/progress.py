@@ -212,12 +212,20 @@ def redact_private(
     title, the detail and the agent name
     (the agent becomes private-1, private-2, ... in order of appearance) and the substep text
     (only `finished` is kept)."""
-    private = _private_repos() | asked
+    listed = _read_private(_repos_path())  # read once: an unusable list is slow to refuse
+    private = (listed or frozenset()) | asked
+    # a named or present list that cannot be read now cannot say which repository a step with
+    # no saved repository belongs to
+    unusable = listed is None and (
+        bool(os.environ.get("LF_REPOS_FILE")) or _repos_path().is_file()
+    )
     names: dict[str, str] = {}
     out = []
     for e in events:
         repo = canon_repo(e.get("repo")) if e.get("kind") == "step" else None
-        if repo is not None and (repo == "" or repo.lower() in private):
+        if repo is not None and (
+            repo == "" or repo.lower() in private or (unusable and not e.get("repo"))
+        ):
             # "" is a step with no repository when the list has no default: unknown is private
             agent = names.setdefault(str(e.get("agent")), f"private-{len(names) + 1}")
             e = {**e, "agent": agent, "title": "", "detail": ""}
