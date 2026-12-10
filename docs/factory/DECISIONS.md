@@ -1173,7 +1173,7 @@ in force · factory · 2026-12-01 · revertible
 5. Follow-up #223: the heavy check is matched by name only, so a new workflow with a trivial job of the same name satisfies it; bind it to the `ship.ci` workflow.
 6. The spec (section 5.2) and `docs/profile.md` list both keys; the skill's ship step says where the gate reads the profile.
 **Alternatives.** Keep the working-directory default and make the skill pass `--profile <clone>/.factory/factory.yaml` (the PR's head or a stale clone decides the rule); read the profile at the PR's head (a PR could drop its own rule); per-repository keys in `repos.yaml` like LF's `docker_check` (a second place for project facts, which the profile is for).
-**Revert.** Read `.factory/factory.yaml` from the working directory again in `_profile_keys()` and drop the contents call; correct the #190 exam cases that pin the base-branch read.
+**Revert.** Read `.factory/factory.yaml` from the working directory again in `_profile_rules()` and drop the contents call; correct the #190 exam cases that pin the base-branch read.
 
 ## D95 · #154: a verdict that re-approves a rebase names the head it re-approves
 in force · factory · 2026-12-02 · revertible
@@ -1697,6 +1697,7 @@ in force · factory · 2026-12-04 · revertible
 1. A heavy-check leg (the profile's `heavy_check`, or that name plus ` (` and a leg) counts only when its check run's `workflowName` equals the profile's `ship.ci` (default `CI`, read from the base profile) exactly, and that workflow exists on the base branch: a file under `.github/workflows/` read at the base ref whose top-level `name:` equals `ship.ci` (a file without `name:` is named by its path, as GitHub does).
 2. A same-named leg of another workflow is ignored for the rule. When no leg from `ship.ci` is green the HOLD line names the heavy check and the workflow(s) the foreign leg(s) came from. No such workflow file on the base branch holds, with a line saying so. A read failure of the workflow files holds (fail closed, the gate's shared read-error tuple).
 3. A check run entry with no `workflowName` key at all (an older `gh`, and the #190 exam's fixtures) is counted as before; an entry that has the key with a different or empty value does not count. Every other gate rule is unchanged.
+4. The base `ship.ci` workflow file is found by its `name:`, so a PR that renames that workflow file (or its `name:`) holds (fails closed) because no base run can be matched to it, and is merged by hand (#365).
 **Why.** The #190 exam's fixtures carry no `workflowName`, so older exams stay exactly as strict as they were. Real `gh pr view --json statusCheckRollup` always gives `workflowName` for an Actions check run, so the hole of the issue is closed.
 **Alternatives.** Match by the job's run URL and the run's workflow path; treat a missing key as foreign, which needs the #190 exam's fixtures changed first (follow-up).
 **Revert.** Revert the #223 commits.
