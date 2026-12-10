@@ -41,7 +41,7 @@ def test_gh_child_environment_drops_the_secrets(monkeypatch):
     seen = {}
 
     class P:
-        returncode, stdout, stderr = 0, "", ""
+        returncode, stdout, stderr = 0, b"", b""
 
     def fake(cmd, **kw):
         seen.update(kw["env"])

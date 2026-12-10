@@ -16,7 +16,7 @@ import statistics
 import subprocess
 import sys
 from collections.abc import Callable, Iterable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
@@ -180,12 +180,18 @@ _FACTS = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:-(\d+))?\.facts\.json$")
 
 def facts_order(names: Iterable[str]) -> list[str]:
     """The facts file names (`<date>.facts.json`, `<date>-<n>.facts.json`) oldest first, by date
-    then number (no suffix is 1); other names are ignored."""
+    then number (no suffix is 1, and newer than `-1` of the same date); names with an impossible
+    date and other names are ignored."""
     keyed = []
     for name in names:
         m = _FACTS.match(name)
-        if m:
-            keyed.append(((m.group(1), int(m.group(2) or 1)), name))
+        if not m:
+            continue
+        try:
+            date.fromisoformat(m.group(1))
+        except ValueError:
+            continue
+        keyed.append(((m.group(1), int(m.group(2) or 1), m.group(2) is None), name))
     return [n for _, n in sorted(keyed)]
 
 
@@ -214,20 +220,36 @@ def private_token(repo: str, tokens: dict[str, str] | None = None) -> str:
     return known.get(owner) or os.environ.get(TOKEN_VAR, "").strip()
 
 
-def gh_run(args: list[str], token: str | None = None) -> str:
-    """Run gh; a `token` becomes GH_TOKEN for this call only (never an argument)."""
+class GhError(RuntimeError):
+    """A failed gh call; `stderr` is gh's own error text, apart from the command words."""
+
+    def __init__(self, message: str, stderr: str = "") -> None:
+        super().__init__(message)
+        self.stderr = stderr
+
+
+def gh_run(args: list[str], token: str | None = None, text: bool = True) -> Any:
+    """Run gh; a `token` becomes GH_TOKEN for this call only (never an argument).
+    With `text=False` the output is returned as bytes (the caller decodes it)."""
     env = {k: v for k, v in os.environ.items() if k not in SECRET_VARS}
     if token:
         env["GH_TOKEN"] = token
+    # Text mode (the default, as before) lets subprocess decode; bytes only when asked.
+    decode: dict[str, Any] = (
+        {"text": True, "encoding": "utf-8", "errors": "replace"} if text else {}
+    )
     try:
         proc = subprocess.run(
-            ["gh", *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=GH_TIMEOUT, env=env,
+            ["gh", *args], capture_output=True, timeout=GH_TIMEOUT, env=env, **decode,
         )
     except (subprocess.TimeoutExpired, OSError) as err:
-        raise RuntimeError("gh " + " ".join(args[:2]) + " failed: " + type(err).__name__) from err
+        raise GhError("gh " + " ".join(args[:2]) + " failed: " + type(err).__name__) from err
     if proc.returncode != 0:
-        raise RuntimeError("gh " + " ".join(args[:2]) + " failed: " + proc.stderr.strip())
+        stderr = proc.stderr
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode("utf-8", errors="replace")
+        detail = (stderr or "").strip()
+        raise GhError("gh " + " ".join(args[:2]) + " failed: " + detail, detail)
     return proc.stdout
 
 
@@ -317,24 +339,35 @@ class Source:
         if self.fixtures:
             return read_text(self.fixtures / name)
         try:
-            return gh_run(["api", f"repos/{self.repo}/contents/docs/factory/{name}",
-                           "-H", "Accept: application/vnd.github.raw"])
+            return str(gh_run(["api", f"repos/{self.repo}/contents/docs/factory/{name}",
+                               "-H", "Accept: application/vnd.github.raw"]))
         except RuntimeError as err:
             print(f"warning: {name} of {self.repo} not read: {err}", file=sys.stderr)
             return ""
 
     def _retro_folders(self) -> list[str]:
         """Candidate retros folders of the repository: beside the decisions file of its profile
-        (`owner_files.decisions`), else `docs/factory/retros` then `.factory/retros`."""
+        (`owner_files.decisions`); a profile without it: `.factory/retros` (where
+        `factory-tools retro` writes) then `docs/factory/retros`; no profile: `docs/factory/retros`
+        first."""
         try:
             text = gh_run(["api", f"repos/{self.repo}/contents/.factory/factory.yaml",
                            "-H", "Accept: application/vnd.github.raw"], self.token or None)
             data = yaml.safe_load(text)
-            decisions = data["owner_files"]["decisions"]
-            if isinstance(decisions, str) and decisions.strip():
-                parent = PurePosixPath(decisions.replace("\\", "/")).parent
-                return [str(parent / "retros")]
-        except (RuntimeError, yaml.YAMLError, KeyError, TypeError):
+            if isinstance(data, dict):
+                try:
+                    decisions = data["owner_files"]["decisions"]
+                except (KeyError, TypeError):
+                    decisions = None
+                if isinstance(decisions, str) and decisions.strip():
+                    parts = decisions.split("/")
+                    if all(re.fullmatch(r"[A-Za-z0-9._-]+", x) and x not in (".", "..")
+                           for x in parts):
+                        path = decisions
+                        return [str(PurePosixPath(path).parent / "retros")]
+                    return [".factory/retros", "docs/factory/retros"]
+                return [".factory/retros", "docs/factory/retros"]
+        except (RuntimeError, yaml.YAMLError):
             pass
         return ["docs/factory/retros", ".factory/retros"]
 
@@ -344,18 +377,27 @@ class Source:
         if not self.readable:
             return []
         try:
+            texts: list[bytes | str]
             if self.fixtures:
                 folder = self.fixtures / "retros"
                 found_files = folder.glob("*.facts.json") if folder.is_dir() else []
                 names = facts_order(p.name for p in found_files)[-2:]
-                texts = [read_text(folder / n) for n in names]
+                texts = [(folder / n).read_bytes() for n in names]
             else:
-                listing, base = None, ""
+                listing, base, warned = None, "", False
                 for path in self._retro_folders():
                     base = f"repos/{self.repo}/contents/{path}"
                     try:
                         listing = gh_json(["api", base], self.token or None)
-                    except (RuntimeError, ValueError):
+                    except ValueError:
+                        continue            # a body that cannot be parsed stays silent
+                    except RuntimeError as err:
+                        gh_text = (err.stderr if isinstance(err, GhError)
+                                   else str(err).rpartition("failed: ")[2])
+                        if not re.search(r"\bHTTP 404\b", gh_text) and not warned:
+                            warned = True
+                            print(f"warning: retros of {self.repo} not listed: "
+                                  f"{type(err).__name__}", file=sys.stderr)
                         continue
                     if isinstance(listing, list):
                         break
@@ -363,7 +405,7 @@ class Source:
                     return []
                 names = facts_order(str(e.get("name", "")) for e in listing)[-2:]
                 texts = [gh_run(["api", f"{base}/{n}", "-H", "Accept: application/vnd.github.raw"],
-                                self.token or None) for n in names]
+                                self.token or None, text=False) for n in names]
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError) as err:
             print(f"warning: retro facts of {self.repo} not read: {type(err).__name__}",
                   file=sys.stderr)
@@ -371,8 +413,8 @@ class Source:
         found = []
         for name, text in zip(names, texts, strict=True):
             try:
-                data = json.loads(text)
-            except (ValueError, RecursionError) as err:
+                data = json.loads(text.decode("utf-8") if isinstance(text, bytes) else text)
+            except (ValueError, RecursionError) as err:   # UnicodeDecodeError is a ValueError
                 print(f"warning: retro facts {name} of {self.repo} skipped: {type(err).__name__}",
                       file=sys.stderr)
                 continue
@@ -567,7 +609,7 @@ def main(argv: list[str] | None = None) -> int:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "snapshot.json").write_text(
-        json.dumps(snap, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        json.dumps(snap, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8"
     )
     static = Path(__file__).resolve().parent / "static"
     for name in ("app.js", "styles.css", "theme.js"):

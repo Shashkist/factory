@@ -142,6 +142,7 @@ def make_facts(tpl: dict[str, Any], repo: str, retro: tuple, private: bool = Fal
     f["prs"]["items"] = [{**item, "number": base + k, "review_rounds": r} for k, r in enumerate(rounds)]
     f["prs"]["merged"] = len(rounds)
     f["ci"]["runs"] = 20
+    f["ci"]["runs_on_main"] = 20   # the 20 runs are the runs on main (#405, D147)
     f["ci"]["red_runs_on_main"] = red
     f["ci"]["flake_candidates"] = flakes
     f["passes"]["timeouts"] = timeouts

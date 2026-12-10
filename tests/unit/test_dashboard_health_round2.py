@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from factory_tools.dashboard import snapshot
 from factory_tools.dashboard.health import health, values
 from factory_tools.dashboard.snapshot import Source
 
@@ -49,3 +50,26 @@ def test_a_facts_file_that_is_not_an_object_is_skipped_with_one_line(tmp_path: P
     assert Source(tmp_path, "o/a").retro_facts() == [{"a": 1}]
     err = capsys.readouterr().err.strip().splitlines()
     assert len(err) == 1 and "2026-12-01.facts.json" in err[0] and "not an object" in err[0]
+
+
+def _failing_listing(monkeypatch, exc: Exception):
+    def gh_json(args, token=None):
+        if args[-1].endswith("factory.yaml"):
+            raise RuntimeError("404")
+        raise exc
+    monkeypatch.setattr(snapshot, "gh_json", gh_json)
+
+
+def test_an_unparseable_listing_body_is_silent(monkeypatch, capsys):
+    _failing_listing(monkeypatch, ValueError("Expecting value"))
+    assert Source(None, "o/a").retro_facts() == []
+    assert capsys.readouterr().err == ""
+
+
+def test_a_non_404_listing_failure_warns_once_and_a_404_is_silent(monkeypatch, capsys):
+    _failing_listing(monkeypatch, RuntimeError("gh api repos failed: gh: rate limit (HTTP 403)"))
+    assert Source(None, "o/a").retro_facts() == []
+    assert len(capsys.readouterr().err.strip().splitlines()) == 1
+    _failing_listing(monkeypatch, RuntimeError("gh api repos failed: gh: Not Found (HTTP 404)"))
+    assert Source(None, "o/a").retro_facts() == []
+    assert capsys.readouterr().err == ""
