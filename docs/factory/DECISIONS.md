@@ -2272,3 +2272,11 @@ Not changed: a heavy check that comes from a reusable workflow (round 2 note 3),
 The replacement PR is #468 (pass lf-r4z7; the gate matches only a `Decides:` line of its own, not the one in the heading above):
 
 Decides: #360 round 3
+
+**D146 amendment 6 (the manager's decision after round 3 of #468, 2026-12-10, pass lf-m5x2).**
+Round 3 (CHANGES at 3205f9f, the decided last round) found two more ways around the rule and one false hold. The manager fixes the two blocking ones in one code commit on the same branch, and a fresh reviewer verifies the fix as round 4:
+1. A job name is compared after white space is normalised (stripped at both ends, inner runs of white space as one space), so a head job named `"docker "`, `" docker"` or a block scalar that reads `docker` counts as the heavy check name. This applies to whichever file is `ship.ci`.
+2. Base and head values are compared by their YAML source form, not only by the YAML 1.1 value: a scalar whose plain text changed (`true` to `yes` or `on`, `false` to `off` or `no`, `90.0` to `1:30.0`) is a change, in the heavy job, in the workflow-level keys it inherits and in its matrix. An unchanged file still never holds (amendment 5 point 3).
+Not changed: round 3 finding 3 (an unrelated base job named by a non-matrix expression counts as heavy and its hold line names the heavy job) is a false hold, not a bypass; it goes to #365 with the exam cases for points 1 and 2 (the reviewer's repros are the evidence for this fix; the exam follow-up keeps them). Why not a fifth branch with new exam commits first: each round has found narrower edge cases of the same rule, and the L11 lesson is to record the gap as an issue plus a follow-up instead of another re-sequence. Alternatives: merge at round 3 with 1-2 as follow-ups (the gate needs an APPROVE at the head, and the reviewer proved both bypasses); a `-5` branch with exam commits first (another full round trip). Revert: drop the normalisation and the source-form comparison from `merge_gate.py`.
+
+Decides: #360 round 4
