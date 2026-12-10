@@ -6,6 +6,9 @@ from typing import Any
 import pytest
 
 from factory_tools.pipeline.merge_gate import (
+    _checked_comments,
+    _closed_at,
+    _pr_url_repo,
     _replaced_verdicts,
     _unnamed_reasons,
     closed_issues,
@@ -51,6 +54,7 @@ def old(created: str, comments: list[dict[str, Any]], **over: Any) -> dict[str, 
         "state": "CLOSED",
         "mergedAt": None,
         "createdAt": created,
+        "closedAt": "2026-02-01T00:00:00Z",
         "body": "Closes #5",
         "closingIssuesReferences": [{"number": 5}],
         "comments": comments,
@@ -223,13 +227,13 @@ def test_verdicts_after_closed_at_are_ignored_one_line_each() -> None:
     assert len(ignored) == 2 and all("#11" in x and "after" in x and "closed" in x for x in ignored)
 
 
-def test_a_verdict_exactly_at_closed_at_counts_and_a_missing_closed_at_cuts_nothing() -> None:
+def test_a_verdict_exactly_at_closed_at_counts_and_a_missing_closed_at_is_unreadable() -> None:
     prs = {"11": old("1", [verdict(1), verdict(2)], closedAt="2026-01-01T02:00:00Z")}
     (verdicts, _), ignored, _ = read(prs, "Replaces #11")
     assert [v[0] for v in verdicts] == [1, 2] and ignored == []
     prs = {"11": old("1", [verdict(1), verdict(2)], closedAt=None)}
-    (verdicts, _), ignored, _ = read(prs, "Replaces #11")
-    assert len(verdicts) == 2 and ignored == []
+    (verdicts, reasons), ignored, _ = read(prs, "Replaces #11")
+    assert verdicts == [] and len(reasons) == 1 and "#11 cannot be read" in reasons[0]
 
 
 def test_a_closed_at_without_a_zone_is_read_as_utc() -> None:
@@ -297,3 +301,55 @@ def test_a_list_cut_off_at_the_limit_is_a_read_failure() -> None:
     assert len(got) == 1 and "cannot be read" in got[0] and "closed" in got[0]
     got = unnamed(others[:999], set())
     assert got == []
+
+
+@pytest.mark.parametrize(
+    "url, base, repo",
+    [
+        ("https://github.com/O/R/pull/9/files", "https://github.com/o/r", "o/r"),
+        ("https://github.com/o/r/pull/9/", "https://github.com/o/r", "o/r"),
+        (None, "", ""),
+        ("https://example.com/x", "https://example.com/x", ""),
+    ],
+)
+def test_pr_url_repo(url, base, repo):
+    assert _pr_url_repo(url) == (base, repo)
+
+
+@pytest.mark.parametrize(
+    "comments",
+    [
+        "text",
+        [None],
+        [{"author": "me", "body": "x"}],
+        [{"author": {"login": 5}, "body": "x"}],
+        [{"author": {"login": "me"}, "body": 5}],
+        [{"author": {"login": "me"}, "body": "Review round 1: CHANGES at abc1234"}],
+        [
+            {
+                "author": {"login": "me"},
+                "body": "Review round 1: CHANGES at abc1234",
+                "createdAt": 20261124,
+            }
+        ],
+    ],
+)
+def test_checked_comments_rejects_malformed(comments):
+    with pytest.raises(ValueError):
+        _checked_comments(comments, "me")
+
+
+def test_checked_comments_accepts_good_and_none():
+    good = [{"author": None, "body": None, "createdAt": None}]
+    assert _checked_comments(good, "me") == good
+    assert _checked_comments(None, "me") == []
+
+
+@pytest.mark.parametrize("raw", [None, 20261124, "yesterday"])
+def test_closed_at_rejects(raw):
+    with pytest.raises(ValueError):
+        _closed_at(raw)
+
+
+def test_closed_at_accepts_iso():
+    assert _closed_at("2026-11-24T10:00:00Z") == "2026-11-24T10:00:00Z"
