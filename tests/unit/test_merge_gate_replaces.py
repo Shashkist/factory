@@ -5,7 +5,12 @@ from typing import Any
 
 import pytest
 
-from factory_tools.pipeline.merge_gate import _replaced_verdicts, closed_issues, replaces_refs
+from factory_tools.pipeline.merge_gate import (
+    _replaced_verdicts,
+    _unnamed_reasons,
+    closed_issues,
+    replaces_refs,
+)
 
 SHA = "a1b2c3d"
 URL = "https://github.com/o/r/pull/9"
@@ -206,3 +211,81 @@ def test_an_unreadable_replaced_pr_holds_past_the_limit(monkeypatch, tmp_path) -
         monkeypatch, tmp_path, [(1, "CHANGES", OLD), (2, "CHANGES", OLD), (3, "APPROVE", HEAD)]
     )
     assert any("replaced PR #7 cannot be read" in r for r in got)
+
+
+# --- D151 (#427): verdicts up to closedAt, every closed PR of the issue named -------------------
+
+
+def test_verdicts_after_closed_at_are_ignored_one_line_each() -> None:
+    prs = {"11": old("1", [verdict(1), verdict(2), verdict(3)], closedAt="2026-01-01T01:30:00Z")}
+    (verdicts, _), ignored, _ = read(prs, "Replaces #11")
+    assert [v[0] for v in verdicts] == [1]
+    assert len(ignored) == 2 and all("#11" in x and "after" in x and "closed" in x for x in ignored)
+
+
+def test_a_verdict_exactly_at_closed_at_counts_and_a_missing_closed_at_cuts_nothing() -> None:
+    prs = {"11": old("1", [verdict(1), verdict(2)], closedAt="2026-01-01T02:00:00Z")}
+    (verdicts, _), ignored, _ = read(prs, "Replaces #11")
+    assert [v[0] for v in verdicts] == [1, 2] and ignored == []
+    prs = {"11": old("1", [verdict(1), verdict(2)], closedAt=None)}
+    (verdicts, _), ignored, _ = read(prs, "Replaces #11")
+    assert len(verdicts) == 2 and ignored == []
+
+
+def test_a_closed_at_without_a_zone_is_read_as_utc() -> None:
+    prs = {"11": old("1", [verdict(1), verdict(2)], closedAt="2026-01-01T01:00:00")}
+    (verdicts, _), ignored, _ = read(prs, "Replaces #11")
+    assert [v[0] for v in verdicts] == [1] and len(ignored) == 1
+
+
+def test_counted_numbers_are_reported_only_for_counted_prs() -> None:
+    prs = {"11": old("1", [verdict(1)]), "12": old("1", [], state="OPEN")}
+    counted: set[int] = set()
+    gh = lambda a: json.dumps(prs[a[2]])  # noqa: E731
+    pr = {"body": "Replaces #11\nReplaces #12", "url": URL}
+    _replaced_verdicts(pr, gh, "me", {HERE}, [], counted)
+    assert counted == {11}
+
+
+def closed_row(n: int, **over: Any) -> dict[str, Any]:
+    return {
+        "number": n, "state": "CLOSED", "mergedAt": None, "closedAt": "2026-01-01T00:00:00Z",
+        "closingIssuesReferences": [{"number": 5}], "body": "", **over,
+    }
+
+
+def unnamed(rows: Any, named: set[int]) -> list[str]:
+    calls: list[list[str]] = []
+
+    def gh(args: list[str]) -> str:
+        calls.append(args)
+        if rows is None:
+            raise RuntimeError("gh failed: HTTP 502")
+        return rows if isinstance(rows, str) else json.dumps(rows)
+
+    got = _unnamed_reasons({"number": 9, "url": URL}, gh, {HERE}, named)
+    assert len(calls) == 1 and "--limit" in calls[0] and "1000" in calls[0]
+    return got
+
+
+def test_unnamed_closed_pr_of_the_issue_holds_naming_it() -> None:
+    rows = [closed_row(12), closed_row(11)]
+    got = unnamed(rows, {11})
+    assert len(got) == 1 and "#12" in got[0] and "not named" in got[0]
+
+
+def test_unnamed_skips_merged_other_issue_and_this_pr_itself() -> None:
+    rows = [
+        closed_row(12, state="MERGED", mergedAt="2026-01-01"),
+        closed_row(13, closingIssuesReferences=[{"number": 7}]),
+        closed_row(9),
+        closed_row(14, closingIssuesReferences=[], body="Closes #5"),
+    ]
+    got = unnamed(rows, set())
+    assert len(got) == 1 and "#14" in got[0]
+
+
+def test_unnamed_unreadable_list_holds_saying_so() -> None:
+    for rows in (None, "not json", "{}"):
+        got = unnamed(rows, set())
+        assert len(got) == 1 and "cannot be read" in got[0] and "closed" in got[0]
