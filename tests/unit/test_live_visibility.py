@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from factory_tools import progress
+from factory_tools import visibility as visibility_mod
 from factory_tools.dashboard import snapshot
 
 A = "acme/vault"
@@ -39,11 +40,11 @@ def test_odd_answers_are_private(monkeypatch: pytest.MonkeyPatch, answer: Any) -
 def test_asked_private_asks_each_unlisted_name_once(monkeypatch: pytest.MonkeyPatch) -> None:
     asked: list[str] = []
 
-    def fake(repo: str) -> bool:
+    def fake(repo: str, ask: object = None) -> bool:
         asked.append(repo)
         return repo == A
 
-    monkeypatch.setattr(progress.visibility, "reported_private", fake)
+    monkeypatch.setattr(visibility_mod, "reported_private", fake)
     assert progress.asked_private() == {A.lower()}
     assert sorted(asked) == sorted([A, B])  # the listed-private one is not asked
 
@@ -57,11 +58,11 @@ def test_redact_private_takes_the_answer_too() -> None:
 def test_render_asks_once_per_name(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[str] = []
 
-    def fake(repo: str) -> bool:
+    def fake(repo: str, ask: object = None) -> bool:
         calls.append(repo)
         return repo == A
 
-    monkeypatch.setattr(progress.visibility, "reported_private", fake)
+    monkeypatch.setattr(visibility_mod, "reported_private", fake)
     ev = {**step(A), "at": "2026-01-01T00:00:00+00:00", "role": "r", "station": "s"}
     ev |= {"status": "start", "issue": 1}
     progress.render([ev, {**ev}, {**ev, "repo": B}])

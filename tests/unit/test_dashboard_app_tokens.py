@@ -82,7 +82,10 @@ def test_visibility_gh_child_drops_every_secret(monkeypatch):
     seen = {}
 
     class P:
-        returncode, stdout, stderr = 0, "{}", ""
+        returncode = 0
+
+        def communicate(self, timeout=None):
+            return "{}", ""
 
     def fake(cmd, **kw):
         seen.update(kw["env"])
@@ -93,6 +96,6 @@ def test_visibility_gh_child_drops_every_secret(monkeypatch):
     assert snapshot.SECRET_VARS == visibility.SECRET_VARS
     for k in visibility.SECRET_VARS:
         monkeypatch.setenv(k, "x")
-    monkeypatch.setattr(visibility.subprocess, "run", fake)
+    monkeypatch.setattr(visibility.subprocess, "Popen", fake)
     visibility.gh_json(["repo", "view", "o/n"])
     assert seen and not set(visibility.SECRET_VARS) & set(seen)

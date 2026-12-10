@@ -666,6 +666,15 @@ def test_plain_file_run_needs_only_the_standard_library(tmp_path: Path) -> None:
     e = env({"LF_PROGRESS_FILE": str(tmp_path / "progress.jsonl")})
     e.pop("PYTHONPATH", None)
     e.pop("LF_REPOS_FILE", None)
+    if os.name != "nt":
+        # `-S` and no PYTHONPATH: no sitecustomize reaches this child, so the shared fake visibility
+        # answer cannot apply. Give it its own `gh` that says PUBLIC (the assertions do not change).
+        fake_bin = tmp_path / "fake_gh_bin"
+        fake_bin.mkdir()
+        fake_gh = fake_bin / "gh"
+        fake_gh.write_text("#!/bin/sh\necho '{\"visibility\": \"PUBLIC\"}'\n", encoding="utf-8")
+        fake_gh.chmod(0o755)
+        e["PATH"] = str(fake_bin) + os.pathsep + e.get("PATH", "")
     script = ROOT / "src" / "factory_tools" / "progress.py"
     r = subprocess.run(
         [sys.executable, "-S", str(script), "render", "--out", str(out)],

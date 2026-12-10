@@ -49,7 +49,8 @@ _IMPORT_LINE = re.compile(r"^import time:\s+\d+ \|\s+\d+ \|(\s*)(\S+)\s*$")
 
 def _env(progress_file: Path | None, home: Path) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("LF_")}
-    env["PYTHONPATH"] = str(SRC)
+    # the source tree first, then what the run had (conftest's fake `gh` folder, #430)
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (str(SRC), env.get("PYTHONPATH", "")) if p)
     env["HOME"] = env["USERPROFILE"] = str(home)
     env.pop("PYTHONSTARTUP", None)
     if progress_file is not None:
