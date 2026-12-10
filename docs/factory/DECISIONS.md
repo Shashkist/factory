@@ -2403,3 +2403,14 @@ Decides: #481 round 4
 **Why.** `pick` ranks by the priority label; an action opened without it in the own repository would rank last (or not at all) with only a stderr line to say so, which defeats the retro's priority. Failing the create keeps the action visible under `## Watched` for the next run, as `from:retro` already does.
 **Alternatives.** Keep it a warning (the issue opens but is mis-ranked); create the label (labels are never created except `from:retro`, D139).
 **Revert.** Revert the #444 squash commit; D139's warning applies again.
+
+## D154 · #431: every malformed answer about a replaced PR is a read failure, including an unreadable `closedAt`
+
+**Decision (2026-12-10, pass lf-n4p6).** Scope of #431 (follow-ups of #393 and #427 reviews):
+1. Criteria 1-4 as written: a replaced PR whose `comments`, a comment's `author`/`body`, or a verdict's `createdAt` has the wrong type (string, `None`, int), or an answer of `{}` or without `state`, gives `replaced PR #<n> cannot be read: ...` past the review-round limit and changes nothing within it (D134 item 5, amendment 1); no traceback.
+2. Added from the #485 review notes (comment on #431, note 3): a present but unreadable `closedAt` (not a string, or not an ISO 8601 time) is a read failure of that replaced PR too, the same as item 1; a missing `closedAt` on a replaced PR that is closed is also a read failure. Before this, an unreadable `closedAt` counted every verdict (D151 item 1 had no cut).
+3. docs/tools.md: which closing references feed `Decides:` (criterion 3), and "a counted `Replaces` line" for the naming rule (note 2). Exam docstrings say `--state closed` also returns merged PRs (note 6, exam-only).
+4. Not in scope: note 1 (an incomplete closed-PR list below the row limit), note 4 (verdict ordering, accepted under D151), note 5 (simplicity; the implementer may take the cheap parts).
+**Why.** The goal of #431 is "any malformed answer is a read failure"; an unreadable `closedAt` is a malformed answer, and counting every verdict on it is the less safe side (a late verdict counts as an earlier round). Notes 1 and 4 change what a well-formed answer means and need their own issue.
+**Alternatives.** Ignore `closedAt` when unreadable (today's behaviour, counts late verdicts); treat a missing `closedAt` as "still open" (a replaced PR is by definition closed).
+**Revert.** Revert the #431 squash commit; D151 item 1 and D134 amendment 1 apply as before.
