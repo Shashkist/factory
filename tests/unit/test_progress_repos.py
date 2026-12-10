@@ -281,3 +281,15 @@ def test_no_env_and_no_list_gives_the_built_in_pair(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     assert progress._repo_list() == (progress.DEFAULT_REPOS, progress.DEFAULT_REPO)
+
+
+def test_a_no_repo_step_is_private_only_when_the_list_has_no_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ev = [{"kind": "step", "repo": "", "agent": "a", "title": "T", "detail": "D", "substep": "s"}]
+    listing(tmp_path, monkeypatch, "- repo: acme/open\n  default: false\n")
+    out = progress.redact_private(ev, frozenset())
+    assert (out[0]["title"], out[0]["detail"], out[0]["substep"]) == ("", "", "private")
+    progress._repo_cache.clear()
+    listing(tmp_path, monkeypatch, "- repo: acme/open\n  default: true\n")
+    assert progress.redact_private(ev, frozenset())[0]["title"] == "T"
