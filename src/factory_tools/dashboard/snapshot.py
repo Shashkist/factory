@@ -16,7 +16,7 @@ import statistics
 import subprocess
 import sys
 from collections.abc import Callable, Iterable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
@@ -180,12 +180,18 @@ _FACTS = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:-(\d+))?\.facts\.json$")
 
 def facts_order(names: Iterable[str]) -> list[str]:
     """The facts file names (`<date>.facts.json`, `<date>-<n>.facts.json`) oldest first, by date
-    then number (no suffix is 1); other names are ignored."""
+    then number (no suffix is 1, and newer than `-1` of the same date); names with an impossible
+    date and other names are ignored."""
     keyed = []
     for name in names:
         m = _FACTS.match(name)
-        if m:
-            keyed.append(((m.group(1), int(m.group(2) or 1)), name))
+        if not m:
+            continue
+        try:
+            date.fromisoformat(m.group(1))
+        except ValueError:
+            continue
+        keyed.append(((m.group(1), int(m.group(2) or 1), m.group(2) is None), name))
     return [n for _, n in sorted(keyed)]
 
 
@@ -325,16 +331,23 @@ class Source:
 
     def _retro_folders(self) -> list[str]:
         """Candidate retros folders of the repository: beside the decisions file of its profile
-        (`owner_files.decisions`), else `docs/factory/retros` then `.factory/retros`."""
+        (`owner_files.decisions`); a profile without it: `.factory/retros` (where
+        `factory-tools retro` writes) then `docs/factory/retros`; no profile: `docs/factory/retros`
+        first."""
         try:
             text = gh_run(["api", f"repos/{self.repo}/contents/.factory/factory.yaml",
                            "-H", "Accept: application/vnd.github.raw"], self.token or None)
             data = yaml.safe_load(text)
-            decisions = data["owner_files"]["decisions"]
-            if isinstance(decisions, str) and decisions.strip():
-                parent = PurePosixPath(decisions.replace("\\", "/")).parent
-                return [str(parent / "retros")]
-        except (RuntimeError, yaml.YAMLError, KeyError, TypeError):
+            if isinstance(data, dict):
+                try:
+                    decisions = data["owner_files"]["decisions"]
+                except (KeyError, TypeError):
+                    decisions = None
+                if isinstance(decisions, str) and decisions.strip():
+                    parent = PurePosixPath(decisions.replace("\\", "/")).parent
+                    return [str(parent / "retros")]
+                return [".factory/retros", "docs/factory/retros"]
+        except (RuntimeError, yaml.YAMLError):
             pass
         return ["docs/factory/retros", ".factory/retros"]
 
@@ -350,12 +363,16 @@ class Source:
                 names = facts_order(p.name for p in found_files)[-2:]
                 texts = [read_text(folder / n) for n in names]
             else:
-                listing, base = None, ""
+                listing, base, warned = None, "", False
                 for path in self._retro_folders():
                     base = f"repos/{self.repo}/contents/{path}"
                     try:
                         listing = gh_json(["api", base], self.token or None)
-                    except (RuntimeError, ValueError):
+                    except (RuntimeError, ValueError) as err:
+                        if "404" not in str(err) and not warned:
+                            warned = True
+                            print(f"warning: retros of {self.repo} not listed: "
+                                  f"{type(err).__name__}", file=sys.stderr)
                         continue
                     if isinstance(listing, list):
                         break

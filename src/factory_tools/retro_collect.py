@@ -316,6 +316,7 @@ def _ci(repo: str, win: Window, default_branch: str = "main") -> dict[str, Any]:
     return {
         "runs": len(runs),
         "runs_capped": any(_capped(day) for day in per_day),
+        "runs_on_main": sum(1 for r in runs if r.get("headBranch") == default_branch),
         "red_runs_on_main": sum(
             1 for r in runs
             if r.get("headBranch") == default_branch and r.get("conclusion") == "failure"
