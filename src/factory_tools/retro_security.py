@@ -349,17 +349,18 @@ def _scan_commit(
 
 
 def _tag_findings(since: int) -> list[str]:
-    """``secret tag-message <rule>`` per annotated tag made strictly after ``since`` (unix time).
+    """``secret tag-message <rule>`` per annotated tag made in ``(since, HEAD's commit time]``.
 
     A tag on a tag is peeled all the way: every message in the chain is read.
     """
     fmt = "--format=%(objecttype) %(objectname) %(taggerdate:unix)"
     rows = _text(_git("for-each-ref", fmt, "refs/tags")).splitlines()
+    until = int(_text(_git("show", "-s", "--format=%ct", "HEAD")).strip())
     found = []
     for row in rows:
         kind, _, rest = row.partition(" ")
         tag, _, made = rest.partition(" ")
-        if kind != "tag" or not made.isdigit() or int(made) <= since:
+        if kind != "tag" or not made.isdigit() or not since < int(made) <= until:
             continue
         seen: set[str] = set()
         while tag and tag not in seen and len(seen) < 32:
@@ -525,6 +526,9 @@ def run_command(args: Any) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     try:
+        for target in (args.facts, args.candidates):
+            if target and (Path(target).is_dir() or not Path(target).resolve().parent.is_dir()):
+                raise OSError(target)
         if args.facts:
             facts = Path(args.facts)
             facts.write_text(merged, encoding="utf-8")

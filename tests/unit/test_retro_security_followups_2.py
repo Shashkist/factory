@@ -92,7 +92,7 @@ def test_tag_findings_by_tagger_date_and_peeled_chain(
 ) -> None:
     token = "gh" + "p_" + "A1b" * 12
     _git(tmp_path, "init", "-q")
-    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", "c", date="2026-11-01T10:00:00+00:00")
+    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", "c", date="2026-11-20T10:00:00+00:00")
     _git(tmp_path, "tag", "-a", "inner", "-m", f"n {token}", date="2026-11-10T10:00:00+00:00")
     _git(tmp_path, "tag", "-a", "outer", "-m", "clean", "inner", date="2026-11-10T10:00:00+00:00")
     _git(tmp_path, "tag", "-d", "inner")
@@ -106,7 +106,7 @@ def test_a_tag_dated_at_the_window_start_is_outside_it(
 ) -> None:
     token = "gh" + "p_" + "A1b" * 12
     _git(tmp_path, "init", "-q")
-    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", "c", date="2026-11-01T10:00:00+00:00")
+    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", "c", date="2026-11-20T10:00:00+00:00")
     _git(tmp_path, "tag", "-a", "t", "-m", f"n {token}", date="2026-11-10T10:00:00+00:00")
     monkeypatch.chdir(tmp_path)
     start = int(_git(tmp_path, "for-each-ref", "--format=%(taggerdate:unix)", "refs/tags/t"))
@@ -144,3 +144,29 @@ def test_report_head_comes_from_the_given_root(tmp_path: Path) -> None:
     sha = _git(tmp_path, "rev-parse", "HEAD")
     assert rr._head_lines(tmp_path) == [f"head: {sha}"]
     assert rr._head_lines(tmp_path / "missing") == []
+
+
+def test_a_tag_after_head_is_outside_the_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = "gh" + "p_" + "A1b" * 12
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", "c", date="2026-11-01T10:00:00+00:00")
+    _git(tmp_path, "tag", "-a", "late", "-m", f"n {token}", date="2026-11-10T10:00:00+00:00")
+    monkeypatch.chdir(tmp_path)
+    assert rs._tag_findings(0) == []
+
+
+def test_run_command_checks_every_target_before_writing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_scan(monkeypatch, ["unpinned-action f r"])
+    facts = tmp_path / "f.json"
+    facts.write_text("{}", encoding="utf-8")
+    args = _args(facts)
+    args.candidates = str(tmp_path / "gone" / "c.json")
+    assert rs.run_command(args) == 2
+    assert facts.read_text(encoding="utf-8") == "{}"
+    args.candidates = str(tmp_path)  # a directory
+    assert rs.run_command(args) == 2
+    assert facts.read_text(encoding="utf-8") == "{}"
