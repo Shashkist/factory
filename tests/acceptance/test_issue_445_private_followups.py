@@ -10,22 +10,60 @@
 # ruff: noqa: E501
 from __future__ import annotations
 
+import json
 import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 import yaml
 from helpers import ROOT
-from test_issue_129_connect_repo import run_connect_page
+from test_issue_6_dashboard import bare_env
+from test_issue_45_repo_tabs import NOW, live, make_world
+from test_issue_129_connect_repo import FACTORY, LF, harness_129, run_connect_page
 
 DOC = ROOT / "docs" / "tools.md"
 HEADING = "### Private repositories on the dashboard"
 REF = "${{ secrets.FACTORY_PRIVATE_READ_TOKEN }}"
 
 
-def connect_body(tmp_path, ship="main-ci") -> str:
-    s = run_connect_page(tmp_path, "acme/app", ship)
+SLUG = "factory-reader-445"
+
+
+def run_built_page(tmp_path: Path, slug: str | None, repo: str, ship: str) -> dict:
+    """Build the site (with FACTORY_APP_SLUG when a slug is given) and run the node fake browser of #129 against
+    the built index.html and the built app.js, submitting the connect form."""
+    node = shutil.which("node")
+    assert node, "node is required for the page exam"
+    repos, fx = make_world(tmp_path / "w", False, 0)
+    out, cwd = tmp_path / "w" / "site", tmp_path / "w" / "cwd"
+    cwd.mkdir()
+    e = bare_env()
+    if slug is not None:
+        e["FACTORY_APP_SLUG"] = slug
+    b = subprocess.run([sys.executable, "-m", "factory_tools.dashboard", "build", "--repos", str(repos), "--out", str(out),
+                        "--fixtures", str(fx), "--now", NOW], cwd=cwd, env=e, capture_output=True, text=True,
+                       encoding="utf-8", timeout=120)
+    assert b.returncode == 0, b.stdout + b.stderr
+    snap = json.loads((out / "snapshot.json").read_text(encoding="utf-8"))
+    scenario = tmp_path / "scenario.json"
+    step = {"now": NOW, "live": live("running", (LF, FACTORY)), "connect": {"repo": repo, "ship": ship}}
+    scenario.write_text(json.dumps({"now": NOW, "hash": "", "snapshot": snap, "steps": [step]}), encoding="utf-8")
+    h = harness_129(tmp_path)
+    p = subprocess.run([node, str(h), str(out / "index.html"), str(out / "app.js"), str(scenario)],
+                       capture_output=True, text=True, encoding="utf-8", timeout=120, cwd=tmp_path)
+    assert p.returncode == 0, p.stdout + p.stderr
+    s = json.loads(p.stdout.strip().splitlines()[-1])["steps"][0]
+    assert not [x for x in s["errors"] if not x.startswith("no tab")], s["errors"]
     assert len(s["opened"]) == 1, s["opened"]
+    return s
+
+
+def connect_body(tmp_path, ship="main-ci", slug: str | None = SLUG) -> str:
+    s = run_built_page(tmp_path, slug, "acme/app", ship)
     return parse_qs(urlparse(s["opened"][0]).query)["body"][0]
 
 
@@ -56,6 +94,20 @@ def test_c1_the_connect_body_says_a_private_repository_needs_the_read_only_app_a
     assert re.search(r"private", para, re.I), f"the Authorize repository guidance is not about a private repository:\n{para}"
     assert re.search(r"read-only", para, re.I) and re.search(r"\bApp\b", para), f"it does not name the read-only App:\n{para}"
     assert re.search(r"dashboard", para, re.I) and re.search(r"connected", para, re.I), f"it does not say to do it on the dashboard after it is connected:\n{para}"
+    assert "Authorize repository" in body, f"the button label does not come through literally:\n{body}"
+    assert len(lines) == 1 and re.search(r"[.!]\s*$", lines[0].strip()), f"the guidance is not one readable sentence line:\n{lines}"
+
+
+@pytest.mark.parametrize("ship", ["main-ci", "deploy-smoke"])
+def test_c1_built_without_a_slug_the_body_has_no_authorize_guidance_and_is_otherwise_unchanged(tmp_path, ship):
+    body = connect_body(tmp_path, ship, slug=None)
+    assert not re.search(r"authorize\s+repository", body, re.I), body
+    assert not re.search(r"apps/|installations|github\.com/apps", body, re.I), body
+    assert body.splitlines()[:2] == ["repo: acme/app", f"ship: {ship}"]
+    assert "Private repositories are shown on the dashboard as counts only." in body
+    assert "CI minutes for private repositories are limited by GitHub's plan." in body
+    main = parse_qs(urlparse(run_built_page(tmp_path / "again", None, "acme/app", ship)["opened"][0]).query)
+    assert main["labels"] == ["connect-repo"] and set(main) <= {"title", "body", "labels"}
 
 
 @pytest.mark.parametrize("ship", ["main-ci", "deploy-smoke"])
