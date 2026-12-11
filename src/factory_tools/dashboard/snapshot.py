@@ -568,7 +568,8 @@ def build(sources: list[Source], now: datetime) -> dict[str, Any]:
 AUTHORIZE = (  # (anchor in the static page, markup written after it)
     (
         '>Connect repository</button>',
-        '\n    <a class="btn" href="https://github.com/apps/{slug}/installations/new" '
+        '\n    <a id="authorize-app" class="btn" '
+        'href="https://github.com/apps/{slug}/installations/new" '
         'target="_blank" rel="noopener noreferrer">Authorize repository</a>',
     ),
     (
