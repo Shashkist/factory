@@ -973,11 +973,21 @@ def _verdicts(
     return found
 
 
-def _reapproves(v: tuple[int, str, str, str], nxt: tuple[int, str, str, str]) -> bool:
-    """An APPROVE followed by an APPROVE whose rebase marker names the same commit."""
-    if v[1] != "APPROVE" or nxt[1] != "APPROVE" or not nxt[3]:
+def _differ(a: str, b: str) -> bool:
+    """Two shas name different commits: neither is a prefix of the other (D159 item 1)."""
+    return not (a.startswith(b) or b.startswith(a))
+
+
+def _reapproves(
+    v: tuple[int, str, str, str], nxt: tuple[int, str, str, str], same_pr: bool = True
+) -> bool:
+    """An APPROVE followed by an APPROVE whose rebase marker names the same commit.
+
+    D159: the two shas must differ, and both verdicts must come from one PR (`same_pr`).
+    """
+    if not same_pr or v[1] != "APPROVE" or nxt[1] != "APPROVE" or not nxt[3]:
         return False
-    return v[2].startswith(nxt[3]) or nxt[3].startswith(v[2])
+    return _differ(v[2], nxt[2]) and (v[2].startswith(nxt[3]) or nxt[3].startswith(v[2]))
 
 
 def _re_approved(
@@ -985,14 +995,20 @@ def _re_approved(
     nxt: tuple[int, str, str, str],
     oids: list[str],
     after: tuple[int, str, str, str] | None = None,
+    same_pr: bool = True,
 ) -> bool:
     """Two APPROVEs of one round, both marked as a rebase of the same base, the second later.
 
     D98: the first sha must sit before the second in the commit list. D141: when neither sha is
     listed (a later rebase replaced both), the pair counts if the very next verdict `after` is an
-    APPROVE whose rebase marker names the second sha.
+    APPROVE whose rebase marker names the second sha. D159: the two shas must differ (neither a
+    prefix of the other), listed or not, and both verdicts must come from one PR (`same_pr`).
+    The MERGE/HOLD result is also guarded by the "was not a CHANGES verdict" and strictly
+    increasing round checks, so `after` mainly decides which reason is printed.
     """
-    if v[0] != nxt[0] or v[1] != "APPROVE" or nxt[1] != "APPROVE" or not v[3] or not nxt[3]:
+    if not same_pr or v[0] != nxt[0] or v[1] != "APPROVE" or nxt[1] != "APPROVE":
+        return False
+    if not v[3] or not nxt[3] or not _differ(v[2], nxt[2]):
         return False
     if not (v[3].startswith(nxt[3]) or nxt[3].startswith(v[3])):
         return False
@@ -1577,6 +1593,7 @@ def decide(
         if past_limit:  # D151: only past the limit
             reasons += unnamed
     verdicts = earlier + own
+    mine = {id(v) for v in own}  # D159 item 2: tells a replaced PR's verdict from this PR's
     covered = _covering(pr, run, repo, repo_decisions, records)
     for_head = [v for v in own if any(o.startswith(v[2]) for o in covered)]
     if not for_head or for_head[-1][1] != "APPROVE":
@@ -1611,9 +1628,11 @@ def decide(
         again: list[bool] = []
         for i, (v, nxt) in enumerate(zip(tail, tail[1:], strict=False)):
             after = tail[i + 2] if i + 2 < len(tail) else None
-            again.append(_re_approved(v, nxt, oids, after) and not (again and again[-1]))
+            one = (id(v) in mine) == (id(nxt) in mine)
+            again.append(_re_approved(v, nxt, oids, after, one) and not (again and again[-1]))
         for (v, nxt), re in zip(zip(tail, tail[1:], strict=False), again, strict=True):
-            if v[1] != "CHANGES" and not (re or _reapproves(v, nxt)):
+            one = (id(v) in mine) == (id(nxt) in mine)
+            if v[1] != "CHANGES" and not (re or _reapproves(v, nxt, one)):
                 reasons.append(f"review round {v[0]} was not a CHANGES verdict, more followed")
         for (a, b), re in zip(zip(tail, tail[1:], strict=False), again, strict=True):
             if b[0] <= a[0] and not re:
