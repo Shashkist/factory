@@ -101,6 +101,19 @@ def test_tag_findings_by_tagger_date_and_peeled_chain(
     assert rs._tag_findings(1_900_000_000) == []  # tags older than the window
 
 
+def test_a_tag_dated_at_the_window_start_is_outside_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = "gh" + "p_" + "A1b" * 12
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", "c", date="2026-11-01T10:00:00+00:00")
+    _git(tmp_path, "tag", "-a", "t", "-m", f"n {token}", date="2026-11-10T10:00:00+00:00")
+    monkeypatch.chdir(tmp_path)
+    start = int(_git(tmp_path, "for-each-ref", "--format=%(taggerdate:unix)", "refs/tags/t"))
+    assert rs._tag_findings(start) == []  # dated exactly at the start: not scanned
+    assert rs._tag_findings(start - 1) == ["secret tag-message github-token"]  # one second later
+
+
 def test_changes_carries_the_old_mode_and_a_removed_gitlink_is_skipped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

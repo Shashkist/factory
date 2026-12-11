@@ -91,7 +91,8 @@ def _safe(value: Any, placeholder: str = "redacted") -> str:
 def _window(since: str) -> tuple[str | None, date, int]:
     """The base of the range (None: all of HEAD's history) and the start date of the window.
 
-    The third value is the start as a unix time. The range is the commits reachable from HEAD and
+    The third value is the last second outside the window (unix time): a tag is in the window
+    only when dated strictly after it. The range is the commits reachable from HEAD and
     not from the base. A ref is its own base; for a date the base is the newest commit on HEAD's
     first-parent line committed before that date.
     """
@@ -107,8 +108,8 @@ def _window(since: str) -> tuple[str | None, date, int]:
         for row in rows:
             sha, _, stamp = row.partition(" ")
             if stamp.isdigit() and int(stamp) < floor:
-                return sha, start, floor
-        return None, start, floor
+                return sha, start, floor - 1
+        return None, start, floor - 1
     rev = _text(_git("rev-parse", "--verify", "-q", f"{since}^{{commit}}", ok=(0, 1, 128))).strip()
     if not rev:
         raise NoVerdict("unknown start of the window")
@@ -348,7 +349,7 @@ def _scan_commit(
 
 
 def _tag_findings(since: int) -> list[str]:
-    """``secret tag-message <rule>`` per annotated tag made at or after ``since`` (unix time).
+    """``secret tag-message <rule>`` per annotated tag made strictly after ``since`` (unix time).
 
     A tag on a tag is peeled all the way: every message in the chain is read.
     """
@@ -358,7 +359,7 @@ def _tag_findings(since: int) -> list[str]:
     for row in rows:
         kind, _, rest = row.partition(" ")
         tag, _, made = rest.partition(" ")
-        if kind != "tag" or not made.isdigit() or int(made) < since:
+        if kind != "tag" or not made.isdigit() or int(made) <= since:
             continue
         seen: set[str] = set()
         while tag and tag not in seen and len(seen) < 32:
