@@ -197,15 +197,19 @@ def profile_label(resolved: Path, root: Path) -> str:
 
 def run_command(args: Any) -> int:
     today = args.today or datetime.now(UTC).date()
-    prof, root, problems = load_context(args.profile)
-    if problems:
-        for p in problems:
-            print(p, file=sys.stderr)
-        return 4
     try:
+        prof, root, problems = load_context(args.profile)
+        if problems:
+            for p in problems:
+                print(p, file=sys.stderr)
+            return 4
         due, why = decide(args.repo, prof, today, root)
     except NoVerdict as exc:
         print(f"no verdict: {exc}", file=sys.stderr)
+        return 4
+    except OSError as exc:  # D161: a stat or read error never prints a path, never exits 1
+        name = type(exc).__name__
+        print(f"no verdict: cannot read the profile or the retros folder ({name})", file=sys.stderr)
         return 4
     print(why)
     return 0 if due else 1

@@ -164,6 +164,31 @@ def test_an_unreadable_profile_never_echoes_the_absolute_argument(
             assert part not in text
 
 
+@pytest.mark.parametrize("method", ["is_file", "exists", "is_dir"])
+def test_a_filesystem_error_is_no_verdict_without_a_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    method: str,
+) -> None:
+    (tmp_path / ".factory").mkdir()
+    f = tmp_path / ".factory" / "factory.yaml"
+    f.write_text('methodology: "0.1"\n', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    def denied(self: Path, *a: object, **k: object) -> bool:
+        raise PermissionError(13, "Access is denied", str(self.resolve()))
+
+    monkeypatch.setattr(Path, method, denied)
+    args = argparse.Namespace(today=None, profile=str(f.resolve()), repo="o/r")
+    assert retro.run_command(args) == 4
+    out = capsys.readouterr()
+    assert "cannot read the profile or the retros folder (PermissionError)" in out.err
+    for text in (out.out, out.err):
+        for part in {str(tmp_path), tmp_path.as_posix(), str(tmp_path.resolve())}:
+            assert part not in text
+
+
 def test_readme_label_drops_dot_dot_segments() -> None:
     assert retro.readme_label("docs/../docs/factory/DECISIONS.md") == (
         "docs/factory/retros/README.md"
