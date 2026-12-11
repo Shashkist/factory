@@ -13,6 +13,7 @@ from typing import Any
 
 import yaml
 
+from factory_tools import claim_hooks
 from factory_tools.sense import BUILTIN_IDS
 
 DEFAULT_PATH = ".factory/factory.yaml"
@@ -148,6 +149,7 @@ class ShippingProfile(Profile):
     changes_check: str | None = None
     docs_check: str = "report"
     sensors: tuple[Sensor, ...] = ()
+    claim_hooks: dict[str, str] = field(default_factory=dict)
 
 
 def _join(base: str, key: str | int) -> str:
@@ -351,6 +353,20 @@ class _Validator:
         marker = self.string(m["quarantine"], _join(path, "quarantine"), True)
         return Flaky(quarantine=marker) if marker is not None else None
 
+    def claim_hooks(self, value: Any, path: str) -> dict[str, str] | None:
+        m = self.mapping(value, path, set(claim_hooks.KEYS))
+        if m is None:
+            return None
+        out: dict[str, str] = {}
+        for key, template in m.items():
+            if not isinstance(template, str):
+                self.err(_join(path, key), "must be a string")
+            elif problem := claim_hooks.template_problem(template):
+                self.err(_join(path, key), problem)
+            else:
+                out[key] = template
+        return out
+
     def docs_check(self, value: Any, path: str) -> str | None:
         if value in ("report", "enforce"):
             return str(value)
@@ -405,7 +421,7 @@ class _Validator:
 
     def profile(self, data: Any) -> ShippingProfile | None:
         extra = {"ship", "retro", "debt", "flaky", "heavy_check", "changes_check", "docs_check"}
-        extra.add("sensors")
+        extra.update({"sensors", "claim_hooks"})
         names = {f.name for f in fields(Profile)} | extra
         m = self.mapping(data, "", names)
         if m is None:
@@ -442,6 +458,8 @@ class _Validator:
             kw["flaky"] = self.flaky(m["flaky"], "flaky")
         if "docs_check" in m:
             kw["docs_check"] = self.docs_check(m["docs_check"], "docs_check")
+        if "claim_hooks" in m:
+            kw["claim_hooks"] = self.claim_hooks(m["claim_hooks"], "claim_hooks")
         if "sensors" in m:
             kw["sensors"] = self.sensors(m["sensors"], "sensors")
         for key in ("heavy_check", "changes_check"):
