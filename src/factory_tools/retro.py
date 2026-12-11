@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import posixpath
 import re
 import subprocess
 import sys
@@ -114,7 +115,7 @@ def _readme_date(readme: Path, label: str) -> date | None:
 
 def readme_label(decisions: str) -> str:
     """The README named relative to the repository root, never by an absolute path."""
-    return (Path(decisions).parent / "retros" / "README.md").as_posix()
+    return posixpath.normpath((Path(decisions).parent / "retros" / "README.md").as_posix())
 
 
 def last_retro_date(folder: Path, label: str) -> date | None:
@@ -175,8 +176,13 @@ def load_context(
     root = resolved.parent.parent if resolved.parent.name == ".factory" else Path.cwd()
     if not path.is_file():
         return None, root, []
-    prof, problems = profile_mod.load_profile(path)
     label = profile_label(resolved, root)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        # The reason by class only: the message of an OSError repeats the path (D160).
+        return None, root, [f"{label}: (file): cannot read the file ({type(exc).__name__})"]
+    prof, problems = profile_mod.load_profile_text(text)
     return prof, root, [f"{label}: {p.path or '(file)'}: {p.message}" for p in problems]
 
 

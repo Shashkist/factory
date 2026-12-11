@@ -146,6 +146,31 @@ def test_profile_problem_lines_never_echo_the_absolute_argument(
     assert not any(str(tmp_path) in p or tmp_path.as_posix() in p for p in problems)
 
 
+def test_an_unreadable_profile_never_echoes_the_absolute_argument(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / ".factory").mkdir()
+    f = tmp_path / ".factory" / "factory.yaml"
+    f.write_bytes(b"\xff\xfe")
+    monkeypatch.chdir(tmp_path)
+    prof, _, problems = retro.load_context(str(f.resolve()))
+    assert prof is None
+    assert problems == [".factory/factory.yaml: (file): cannot read the file (UnicodeDecodeError)"]
+    args = argparse.Namespace(today=None, profile=str(f.resolve()), repo="o/r")
+    assert retro.run_command(args) == 4
+    out = capsys.readouterr()
+    for text in (out.out, out.err):
+        for part in {str(tmp_path), tmp_path.as_posix(), str(tmp_path.resolve())}:
+            assert part not in text
+
+
+def test_readme_label_drops_dot_dot_segments() -> None:
+    assert retro.readme_label("docs/../docs/factory/DECISIONS.md") == (
+        "docs/factory/retros/README.md"
+    )
+    assert retro.readme_label("./docs/factory/DECISIONS.md") == "docs/factory/retros/README.md"
+
+
 @pytest.mark.parametrize(
     "reply",
     [
