@@ -1184,13 +1184,15 @@ def _replaced_verdicts(
     issues: set[tuple[str, int]],
     ignored: list[str],
     counted: set[int] | None = None,
+    origin: dict[int, int] | None = None,
 ) -> tuple[list[tuple[int, str, str, str]], list[str]]:
     """The author's verdicts on the PRs named by `Replaces #n`, and the HOLD reasons.
 
     Only a closed, unmerged PR of this repository that closes one of `issues` counts (D134);
     any other reference adds one line to `ignored`. The PRs come in `createdAt` order. A PR's
     verdicts count up to its `closedAt` (D151); each later one adds one line to `ignored`. The
-    numbers of the counted PRs are added to `counted`.
+    numbers of the counted PRs are added to `counted`; `origin` maps each returned verdict's
+    `id()` to the number of the PR it was posted on (D159 item 2).
     """
     here = _here(pr)
     seen: set[int] = set()
@@ -1238,6 +1240,8 @@ def _replaced_verdicts(
                 ]
                 if counted is not None:
                     counted.add(n)
+                if origin is not None:
+                    origin.update((id(v), n) for v in said)
                 created = old.get("createdAt")
                 found.append((created if isinstance(created, str) else "", n, said))
             else:
@@ -1578,8 +1582,9 @@ def decide(
     own = _verdicts(own_comments, author)
     issues = closed_issues(pr, _here(pr))
     counted: set[int] = set()
+    origin: dict[int, int] = {}  # D159 item 2: id() of each verdict -> the PR it was posted on
     earlier, unread = _replaced_verdicts(
-        pr, gh, author, issues, ignored if ignored is not None else [], counted
+        pr, gh, author, issues, ignored if ignored is not None else [], counted, origin
     )
     past_limit = any(v[0] > MAX_REVIEW_ROUNDS for v in own)
     if past_limit:
@@ -1591,7 +1596,7 @@ def decide(
         if past_limit:  # D151: only past the limit
             reasons += unnamed
     verdicts = earlier + own
-    mine = {id(v) for v in own}  # D159 item 2: tells a replaced PR's verdict from this PR's
+    origin.update((id(v), 0) for v in own)  # 0: this PR (a replaced PR has its own number)
     covered = _covering(pr, run, repo, repo_decisions, records)
     for_head = [v for v in own if any(o.startswith(v[2]) for o in covered)]
     if not for_head or for_head[-1][1] != "APPROVE":
@@ -1626,7 +1631,8 @@ def decide(
         again: list[bool] = []
         for i, (v, nxt) in enumerate(zip(tail, tail[1:], strict=False)):
             after = tail[i + 2] if i + 2 < len(tail) else None
-            one = (id(v) in mine) == (id(nxt) in mine)
+            pr_of = origin.get(id(v))  # unknown origin never pairs (fails closed)
+            one = pr_of is not None and pr_of == origin.get(id(nxt))
             again.append(_re_approved(v, nxt, oids, after, one) and not (again and again[-1]))
         for (v, nxt), re in zip(zip(tail, tail[1:], strict=False), again, strict=True):
             if v[1] != "CHANGES" and not (re or _reapproves(v, nxt)):
