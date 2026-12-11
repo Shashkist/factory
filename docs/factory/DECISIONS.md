@@ -2507,3 +2507,11 @@ Decides: #451 round 3
 **Revert.** Make the guidance line unconditional and loosen #434's without-slug case for the connect body.
 
 Decides: #445 exam contradiction with #434
+
+## D163 · #452: a tag is in the window when its tagger date is after the window's start, not at it
+
+**Decision (2026-12-11, pass lf-r3k8).** The #452 exam's rule 1 says a tag object is scanned "at or after the start of the window (the committer date of the `--since` commit)". The older #304 exam case `test_tag_message_of_a_commit_before_the_window_is_not_reported` tags the `--since` commit itself with a tagger date equal to that commit's date and expects no finding; PR #506's code (`>=`) reported it (CI run 48812869742, 1 failed of 7742). #304 stays as strict as it is: a tag is in the window only when its tagger date is **strictly after** the start, the same way the `--since` commit itself is outside the commit range (`base..HEAD`). A tag made in the same second as the previous retro's HEAD belongs to that retro. No #452 case dates a tag exactly at the start (its cases use D1 before, D3 and D5 inside), so every #452 case keeps its meaning; the words "at or after" in the #452 exam's docstring are superseded by this entry (docstring only, no assertion; not re-edited, to avoid a third branch for prose). No exam is loosened.
+**Alternatives.** Keep `>=` and loosen #304's case (weakens an older exam, not required by the spec); fix the #452 docstring first on a `-2` branch (an extra PR round for prose no test reads).
+**Revert.** Compare with `>=` again and loosen the #304 case.
+
+Decides: #452 exam boundary contradiction with #304
