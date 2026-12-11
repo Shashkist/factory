@@ -2496,3 +2496,11 @@ in force · factory · 2026-12-11 · revertible
 **Revert.** Revert the #451 squash commit; D160 applies as before.
 
 Decides: #451 round 3
+
+## D162 · #445: the connect body names Authorize repository only when the page has that button
+
+**Decision (2026-12-11, pass lf-q4t8).** #445 criterion 1 ("the connect body says, for a private repository, that its counts need the read-only App: click Authorize repository on the dashboard after it is connected") contradicts the #434 exam case `test_c1_without_a_slug_there_is_no_authorize_button_and_no_other_address`, which forbids the text `Authorize repository` (and `apps/`, `installations`) in every built site file when no App slug is set. #434 stays as strict as it is: the guidance line is added to the connect body **only when the built page holds the Authorize repository link** (an App slug was set at build time), and `app.js` takes the button's label from that link on the page (for example by an `id` the build gives the link), so `app.js` carries neither the literal nor an App address. Built without a slug, the connect body is exactly as before. Why: without the App there is no button to click, and private counts come from the `FACTORY_PRIVATE_READ_TOKEN` fallback, so telling a user to click a button the page lacks is wrong; splitting the literal across two strings passes both exams but defeats #434's intent. The #445 exam is corrected first, in an exam-only commit on `f/445-private-repo-followups-2`: the positive cases build the page with an App slug, and a new case checks that without a slug the body never mentions Authorize repository and is otherwise unchanged. No older exam is loosened.
+**Alternatives.** Keep the split string (defeats #434); name the App without the button text when no slug is set (advice for an App the dashboard cannot install); loosen #434 for `app.js` (weakens an older exam, not required by the spec).
+**Revert.** Make the guidance line unconditional and loosen #434's without-slug case for the connect body.
+
+Decides: #445 exam contradiction with #434
