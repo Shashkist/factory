@@ -278,10 +278,15 @@ document.getElementById("connect-form").addEventListener("submit", function (ev)
     return;
   }
   msg.textContent = "";
+  // The build adds #authorize-app only when the read-only App is set up: name its button only then.
+  var app = document.getElementById("authorize-app");
+  var label = app ? app.textContent.trim() : "";
+  var guide = label ? "A private repository's counts need the read-only App: after it is connected, click " +
+    label + " on the dashboard.\n" : "";
   var q = "title=" + encodeURIComponent("Connect repository " + repo) +
     "&body=" + encodeURIComponent("repo: " + repo + "\nship: " + ship + "\n\n" +
       "Private repositories are shown on the dashboard as counts only.\n" +
-      "CI minutes for private repositories are limited by GitHub's plan.\n") +
+      "CI minutes for private repositories are limited by GitHub's plan.\n" + guide) +
     "&labels=connect-repo";
   window.open("https://github.com/Shashkist/factory/issues/new?" + q, "_blank", "noopener");
 });
