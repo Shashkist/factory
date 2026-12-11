@@ -58,6 +58,12 @@ Items only the owner can do (secrets, DNS, money, account and repository setting
      ```
      `SUPABASE_DB_URL` is the database connection string the migrations need (the service role key cannot change tables). Use the project's **Session pooler** string (Connect, Session pooler, port 5432): GitHub's hosted runners have no IPv6 and the direct database address is IPv6 only. Then start the first deploy once: `gh workflow run hub.yml -R Shashkist/factory --ref main` (D150 amendment 1). The page itself uses only the public (publishable) key, which #438 reads from the project's settings.
   Check: the deploy job of #437 (environment `hub`, on main) reports the migrations applied to schema `factory`; signing in on the page with GitHub works after #438.
+- [ ] **O6 (#438, D157): turn on sign-in on the dashboard, after O5 and once #438 is merged.** Two repository **variables** (not secrets; both values are public by design) on the repository that builds the dashboard (Learning Factory today):
+  ```bash
+  gh variable set FACTORY_HUB_URL -R Shashkist/Learning_factory --body https://<project ref>.supabase.co
+  gh variable set FACTORY_HUB_PUBLISHABLE_KEY -R Shashkist/Learning_factory --body <the sb_publishable_... key>
+  ```
+  Never use the secret key here: the build refuses anything that is not an `sb_publishable_` key. In the Supabase project, enable the GitHub and Google providers and add the dashboard address to the redirect allow-list. Until both variables exist the page stays as it is today (no sign-in). The factory adds the two `env` lines to the dashboard build step of `factory-dashboard.yml`. Check: after the next dashboard build, the page shows "Sign in with GitHub".
 
 ## Questions
 
