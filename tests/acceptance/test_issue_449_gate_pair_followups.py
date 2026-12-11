@@ -165,3 +165,41 @@ def test_item_2_control_a_replaced_pr_holding_only_the_earlier_rounds_still_coun
         replaced=list(EARLY),
     )
     assert_merge(gh.run())
+
+
+def two_replaced_world(tmp_path, second_pr_rounds, this_pr_rounds):
+    """This PR replaces #11 (rounds 1 to 3, closed 11-24T06) and #12 (closed 11-24T11)."""
+    gh = world(tmp_path, this_pr_rounds, replaced=[*EARLY, ("APPROVE", P, 3, A)])
+    first = gh.other_prs["11"]
+    first["comments"] = posted([*EARLY, ("APPROVE", P, 3, A)], 2)
+    first["closedAt"] = "2026-11-24T06:00:00Z"
+    second = {**first, "headRefName": "f/5-old-2", "headRefOid": "9" * 40,
+              "commits": [{"oid": "9" * 40}], "closedAt": "2026-11-24T11:00:00Z",
+              "comments": posted(second_pr_rounds, 8),
+              "url": "https://github.com/Shashkist/factory/pull/12"}
+    gh.other_prs["12"] = second
+    return gh
+
+
+def replaces_both(gh):
+    gh.pr["body"] = "What.\n\nCloses #5\n\nReplaces #11\n\nReplaces #12\n"
+    return gh
+
+
+def test_item_2_a_pair_across_two_replaced_prs_holds(tmp_path):
+    # #11 holds rounds 1, 2 and the round 3 APPROVE at P; #12 holds the round 3 APPROVE at Q;
+    # this PR re-approves Q in round 4. Round 3 never has a pair on one PR.
+    gh = two_replaced_world(tmp_path, [("APPROVE", Q, 3, A)], [("APPROVE", HEAD4, 4, Q)])
+    assert_repeated_round_hold(replaces_both(gh).run(), 3)
+
+
+def test_item_2_control_a_rebase_chain_across_two_replaced_prs_merges(tmp_path):
+    # #12 carries round 3 at Q and round 4 at Z (a rebase chain across PRs, D99); this PR holds
+    # round 5 at HEAD4. No round repeats, so no pair spans PRs.
+    z = "3" * 40
+    gh = two_replaced_world(
+        tmp_path, [("APPROVE", Q, 3, A), ("APPROVE", z, 4, Q)], [("APPROVE", HEAD4, 5, z)]
+    )
+    path = gh.base / "work" / Path(LOG)
+    path.write_text(path.read_text(encoding="utf-8") + decides(99, 5), encoding="utf-8")
+    assert_merge(replaces_both(gh).run())
