@@ -13,8 +13,6 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 KEYS = ("claim", "heartbeat", "release", "status")
 PLACEHOLDERS = ("issue", "session", "branch", "worktree", "step", "reason")
 TIMEOUT = 60  # seconds
@@ -38,6 +36,8 @@ def template_problem(template: str) -> str | None:
 def read(profile_path: str | Path) -> dict[str, str]:
     """The valid hooks of the profile, read leniently ({} when there are none or the file
     cannot be read; `profile check` reports what is wrong)."""
+    import yaml  # not at the top: `progress` runs without site-packages and imports claims
+
     try:
         data = yaml.safe_load(Path(profile_path).read_text(encoding="utf-8"))
         given = data["claim_hooks"]

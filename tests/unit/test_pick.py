@@ -43,7 +43,8 @@ def test_lf_repos_file_is_honoured(tmp_path, monkeypatch):  # type: ignore[no-un
     monkeypatch.chdir(tmp_path)
     seen = []
     monkeypatch.setattr(
-        pick, "pick", lambda repos, names, budget=None: (seen.append(repos) or [], [])
+        pick, "pick",
+        lambda repos, names, budget=None, status_hook=None: (seen.append(repos) or [], []),
     )
     assert pick.run_command(_args()) == 0
     assert seen == [["o/r"]]
