@@ -193,13 +193,12 @@ def test_item_2_a_pair_across_two_replaced_prs_holds(tmp_path):
     assert_repeated_round_hold(replaces_both(gh).run(), 3)
 
 
-def test_item_2_control_a_rebase_chain_across_two_replaced_prs_merges(tmp_path):
-    # #12 carries round 3 at Q and round 4 at Z (a rebase chain across PRs, D99); this PR holds
-    # round 5 at HEAD4. No round repeats, so no pair spans PRs.
-    z = "3" * 40
-    gh = two_replaced_world(
-        tmp_path, [("APPROVE", Q, 3, A), ("APPROVE", z, 4, Q)], [("APPROVE", HEAD4, 5, z)]
-    )
+def test_item_2_control_a_chain_across_two_replaced_prs_without_a_repeated_round_merges(
+    tmp_path,
+):
+    # #11: rounds 1 to 3 (round 3 at P); #12: round 4 at Q (rebase of P); this PR: round 5 at
+    # HEAD4 (rebase of Q). A rebase chain across PRs (D99) with no round posted twice.
+    gh = two_replaced_world(tmp_path, [("APPROVE", Q, 4, P)], [("APPROVE", HEAD4, 5, Q)])
     path = gh.base / "work" / Path(LOG)
     path.write_text(path.read_text(encoding="utf-8") + decides(99, 5), encoding="utf-8")
     assert_merge(replaces_both(gh).run())
