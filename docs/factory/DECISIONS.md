@@ -2425,3 +2425,14 @@ Decides: #481 round 4
 **Revert.** Revert the #431 squash commit; D154 applies as before.
 
 Decides: #431 round 3
+
+## D156 · #446: a green re-run is a flake candidate only when the attempt before it failed (amends D140)
+
+**Decision (2026-12-11, pass lf-r3k8).** For `retro collect`'s `ci.flake_candidates` (criteria 1 and 2 of #446):
+1. A (workflow, SHA) pair counts when a run of it with attempt `n > 1` ended `success`, the attempt `n - 1` of that same run ended `failure`, and no run of the pair created later ended `failure`. A later run of the pair that is green, cancelled or still running does not cancel it (criterion 1).
+2. The earlier attempt's conclusion is read with `gh api repos/<repo>/actions/runs/<id>/attempts/<n-1>` (the run listing shows only the latest attempt). A green re-run of an attempt that passed or was cancelled is not a candidate (criterion 2, first option).
+3. When that attempt cannot be read, the pair still counts and `retro collect` prints one stderr line naming the run; the candidates are a prompt for the retro, so an unknown is shown rather than hidden.
+4. The red-then-green rule of D140 (a failure followed by a later green run of the pair) stays.
+**Why.** A flake is a failure that passes on a retry of the same code; a re-run of a passed or cancelled run is a re-run for another reason (a deploy, a cancelled queue). Only the attempts API tells the two apart, and it costs one call per green re-run in the window (few).
+**Alternatives.** Count every green re-run and say why in D140 (inflates the metric with cancelled-queue re-runs); drop an unreadable attempt (hides a likely flake).
+**Revert.** Revert the #446 squash commit; D140's attempt rule applies again.
