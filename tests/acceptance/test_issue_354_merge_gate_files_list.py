@@ -100,6 +100,18 @@ BAD_PAGES = {
 }
 
 
+# Answers that are valid JSON but not an object, and answers with no page at all.
+NON_OBJECT_PAGES = {
+    "array": "[]",
+    "array_of_pages": '[{"files": []}]',
+    "null": "null",
+    "string": '"text"',
+    "number": "5",
+    "boolean": "true",
+}
+EMPTY_ANSWERS = {"nothing": "", "blank": "  \n"}
+
+
 def own_holds(lines: list[str], oid: str) -> list[str]:
     return [ln for ln in holds(lines) if oid[:7] in ln]
 
@@ -125,6 +137,34 @@ def test_a_second_page_without_a_files_list_holds_naming_the_commit(gate: Any, k
     # A real page 1, then a bad page 2. Kills: checking only the first page.
     gate.raw[HEAD] = GOOD_PAGE + BAD_PAGES[kind]
     assert_holds_naming(gate.run(), HEAD)
+
+
+@pytest.mark.parametrize("kind", sorted(NON_OBJECT_PAGES))
+def test_a_single_page_that_is_not_an_object_holds_naming_the_commit(gate: Any, kind: str) -> None:
+    gate.raw[HEAD] = NON_OBJECT_PAGES[kind]
+    assert_holds_naming(gate.run(), HEAD)
+
+
+@pytest.mark.parametrize("kind", sorted(NON_OBJECT_PAGES))
+def test_a_second_page_that_is_not_an_object_holds_naming_the_commit(gate: Any, kind: str) -> None:
+    # A real page 1, then a page 2 that is no object. Kills: reading page 1 and ignoring the rest.
+    gate.raw[HEAD] = GOOD_PAGE + NON_OBJECT_PAGES[kind]
+    assert_holds_naming(gate.run(), HEAD)
+
+
+@pytest.mark.parametrize("kind", sorted(EMPTY_ANSWERS))
+def test_an_empty_answer_holds_naming_the_commit(gate: Any, kind: str) -> None:
+    # Kills: reading no page at all as a commit with no files.
+    gate.raw[HEAD] = EMPTY_ANSWERS[kind]
+    assert_holds_naming(gate.run(), HEAD)
+
+
+@pytest.mark.parametrize("kind", sorted(EMPTY_ANSWERS))
+def test_an_empty_answer_of_an_early_commit_holds_naming_that_commit(
+    gate: Any, kind: str
+) -> None:
+    gate.raw[OLD] = EMPTY_ANSWERS[kind]
+    assert_holds_naming(gate.run(), OLD)
 
 
 @pytest.mark.parametrize("kind", ["empty_object", "files_null"])

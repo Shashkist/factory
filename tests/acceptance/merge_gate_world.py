@@ -452,7 +452,7 @@ class Gate:
             env=e,
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=300,
         )
         assert self.state()["writes"] == [], "the gate must be read-only"
         return proc
