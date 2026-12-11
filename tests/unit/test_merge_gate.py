@@ -90,6 +90,39 @@ def test_commit_files_rejects_malformed_pages_and_entries(answer):
         merge_gate._commit_files(lambda args: json.dumps(answer), "o/r", "abc")
 
 
+def test_commit_files_bad_previous_filename_says_the_entry_is_malformed():
+    answer = {"files": [{"filename": "a", "previous_filename": 3}]}
+    with pytest.raises(ValueError, match="a file entry is malformed"):
+        merge_gate._commit_files(lambda args: json.dumps(answer), "o/r", "abc")
+
+
+@pytest.mark.parametrize("parents", ["", 0, {}, False, None])
+def test_commit_files_falsy_non_list_parents_are_malformed(parents):
+    answer = {"files": [{"filename": "a"}], "parents": parents}
+    with pytest.raises(ValueError):
+        merge_gate._commit_files(lambda args: json.dumps(answer), "o/r", "abc")
+
+
+def test_commit_files_empty_parents_list_is_kept():
+    answer = {"files": [{"filename": "a"}], "parents": []}
+    got = merge_gate._commit_files(lambda args: json.dumps(answer), "o/r", "abc")
+    assert got["parents"] == []
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"filename": "a", "previous_filename": ""},
+        {"filename": "a", "previous_filename": "  "},
+        {"filename": " \t"},
+    ],
+)
+def test_commit_files_blank_names_are_malformed(entry):
+    answer = {"files": [entry]}
+    with pytest.raises(ValueError, match="a file entry is malformed"):
+        merge_gate._commit_files(lambda args: json.dumps(answer), "o/r", "abc")
+
+
 def test_commit_files_rejects_a_second_page_without_files():
     text = json.dumps({"files": [{"filename": "a"}]}) + json.dumps({"sha": "x"})
     with pytest.raises(ValueError):
