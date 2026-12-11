@@ -100,7 +100,7 @@ def test_flakes_need_a_green_run_after_a_red_one_of_the_same_workflow_and_sha() 
         r("CI", "c", "failure", "2026-11-25T10:00:00Z"),
         r("Deploy", "c", "success", "2026-11-25T11:00:00Z"),
     ]
-    assert rc._flakes(runs) == 1
+    assert rc._flakes("o/r", runs) == 1
 
 
 def test_decisions_and_owner_diffs() -> None:

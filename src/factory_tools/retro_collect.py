@@ -149,6 +149,23 @@ def _side_by_side(fn: Callable[[Any], Any], items: Iterable[Any]) -> list[Any]:
         return list(pool.map(fn, items))
 
 
+def list_runs(repo: str, days: list[date], fields: str) -> list[list[dict[str, Any]]]:
+    """The run listing of each day (``gh run list --created``), POOL days at a time, in order.
+
+    Shared by ``retro collect`` and ``flaky scan``; a day may hold LIMIT runs (see ``_capped``),
+    the caller decides what a full day means. ``merged`` joins the days by run id."""
+    return _side_by_side(
+        lambda d: _gh("run", "list", "-R", repo, "--created", d.isoformat(), "--limit", LIMIT,
+                      "--json", fields),
+        days,
+    )  # fmt: skip
+
+
+def merged(per_day: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """The runs of the day listings, one per run id (a run can be listed on two days)."""
+    return list({r["databaseId"]: r for day in per_day for r in day}.values())
+
+
 def _ts(value: Any) -> datetime | None:
     try:
         return datetime.fromisoformat(str(value)).astimezone(UTC)
@@ -259,24 +276,53 @@ def _attempt(run: dict[str, Any]) -> int:
         return 1
 
 
-def _flakes(runs: list[dict[str, Any]]) -> int:
+def _earlier_attempt(repo: str, run: dict[str, Any]) -> str | None:
+    """The conclusion of the attempt before this run's latest one; None when it cannot be read
+    (one stderr line names the run)."""
+    rid, n = run["databaseId"], _attempt(run) - 1
+    try:
+        got = _gh("api", f"repos/{repo}/actions/runs/{rid}/attempts/{n}")
+        if isinstance(got, dict) and got.get("conclusion"):
+            return str(got["conclusion"])
+    except retro.NoVerdict:
+        pass
+    print(f"attempt {n} of run {rid} unread, counting its pair as a flake candidate",
+          file=sys.stderr)  # fmt: skip
+    return None
+
+
+def _flakes(repo: str, runs: list[dict[str, Any]]) -> int:
+    """(workflow, SHA) pairs that look flaky (D140, amended by D156): a failed run followed by a
+    later green one, or a green re-run whose earlier attempt failed (or cannot be read) with no
+    later failed run of the pair."""
+
+    def key(r: dict[str, Any]) -> tuple[str, str]:
+        return str(r.get("workflowName")), str(r.get("headSha"))
+
     first_red: dict[tuple[str, str], datetime] = {}
+    last_red: dict[tuple[str, str], datetime] = {}
     last_green: dict[tuple[str, str], datetime] = {}
-    latest: dict[tuple[str, str], tuple[datetime, int, Any]] = {}
     for r in runs:
-        key, at = (str(r.get("workflowName")), str(r.get("headSha"))), _ts(r.get("createdAt"))
+        at = _ts(r.get("createdAt"))
         if at is None:
             continue
         if r.get("conclusion") == "failure":
-            first_red[key] = min(at, first_red.get(key, at))
+            first_red[key(r)] = min(at, first_red.get(key(r), at))
+            last_red[key(r)] = max(at, last_red.get(key(r), at))
         elif r.get("conclusion") == "success":
-            last_green[key] = max(at, last_green.get(key, at))
-        mark = (at, _attempt(r), r.get("conclusion"))
-        if key not in latest or mark[:2] > latest[key][:2]:
-            latest[key] = mark
+            last_green[key(r)] = max(at, last_green.get(key(r), at))
     pairs = {k for k, red in first_red.items() if k in last_green and last_green[k] > red}
-    pairs |= {k for k, (_, n, c) in latest.items() if n > 1 and c == "success"}
-    return len(pairs)
+    reruns = [
+        r for r in runs
+        if r.get("conclusion") == "success" and _attempt(r) > 1 and key(r) not in pairs
+        and (at := _ts(r.get("createdAt"))) is not None
+        and not (key(r) in last_red and last_red[key(r)] > at)
+    ]  # fmt: skip
+    befores = _side_by_side(lambda r: _earlier_attempt(repo, r), reruns)
+    found = {
+        key(r) for r, before in zip(reruns, befores, strict=True) if before in (None, "failure")
+    }
+    return len(pairs | found)
 
 
 def _default_branch(repo: str) -> str:
@@ -291,14 +337,11 @@ def _default_branch(repo: str) -> str:
 
 
 def _ci(repo: str, win: Window, default_branch: str = "main") -> dict[str, Any]:
-    per_day = _side_by_side(
-        lambda d: _gh("run", "list", "-R", repo, "--created", d.isoformat(), "--limit", LIMIT,
-                      "--json",
-                      "databaseId,workflowName,headSha,headBranch,conclusion,createdAt,attempt"),
-        win.days,
+    per_day = list_runs(
+        repo, win.days,
+        "databaseId,workflowName,headSha,headBranch,conclusion,createdAt,attempt",
     )  # fmt: skip
-    every = {r["databaseId"]: r for day in per_day for r in day}
-    runs = [r for r in every.values() if win.has(r.get("createdAt"))]
+    runs = [r for r in merged(per_day) if win.has(r.get("createdAt"))]
     newest = sorted(
         runs, key=lambda r: (_ts(r.get("createdAt")), r["databaseId"]), reverse=True
     )[:JOB_RUNS]
@@ -321,7 +364,7 @@ def _ci(repo: str, win: Window, default_branch: str = "main") -> dict[str, Any]:
             1 for r in runs
             if r.get("headBranch") == default_branch and r.get("conclusion") == "failure"
         ),
-        "flake_candidates": _flakes(runs),
+        "flake_candidates": _flakes(repo, runs),
         "slowest_jobs": [{"name": n, "seconds": s} for n, s in top],
         "slowest_jobs_runs": len(newest),
     }
