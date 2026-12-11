@@ -2414,3 +2414,14 @@ Decides: #481 round 4
 **Why.** The goal of #431 is "any malformed answer is a read failure"; an unreadable `closedAt` is a malformed answer, and counting every verdict on it is the less safe side (a late verdict counts as an earlier round). Notes 1 and 4 change what a well-formed answer means and need their own issue.
 **Alternatives.** Ignore `closedAt` when unreadable (today's behaviour, counts late verdicts); treat a missing `closedAt` as "still open" (a replaced PR is by definition closed).
 **Revert.** Revert the #431 squash commit; D151 item 1 and D134 amendment 1 apply as before.
+
+## D155 · #431 round 3: an unreadable `createdAt` of a replaced PR is a read failure; an own verdict without a readable `createdAt` holds (amends D154)
+
+**Decision (2026-12-11, pass lf-r3k8).** Round 2 of #490 (CHANGES at 14f7fb8, the last round by the limit) found two fail-open paths where main crashes (and so fails closed) and the branch printed MERGE:
+1. A replaced PR whose own `createdAt` is present but not a readable ISO 8601 string (for example the int `20261124` or `null`) is a read failure of that replaced PR: `replaced PR #<n> cannot be read: ...` past the limit, as D154 item 1. A missing `createdAt` key stays as today (sorted as `""`, first), because older exam fixtures serve none; that ordering goes to a follow-up issue.
+2. The PR's own comments are checked as a replaced PR's are (`_checked_comments`): a malformed comment list, author or body, or an own verdict without a readable `createdAt`, is a HOLD reason `the comments of this PR cannot be read: ...`, never a reordering of the verdicts.
+**Why.** Both are malformed answers; the sort used `str(... or "")`, so a bad time moved a verdict to the front and could turn the latest CHANGES into an APPROVE. Holding is the safe side and matches D154.
+**Alternatives.** Sort a bad time last (still reorders verdicts silently); drop the comment (a lost CHANGES verdict reads as MERGE).
+**Revert.** Revert the #431 squash commit; D154 applies as before.
+
+Decides: #431 round 3
