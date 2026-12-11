@@ -27,6 +27,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -89,8 +90,8 @@ class Hooks:
     """A hook script that logs each call (arguments, working directory, claim comments seen)
     and exits with a code chosen per hook name (`claim`) or per name and issue (`status:30`)."""
 
-    def __init__(self, base: Path, state: Path) -> None:
-        self.dir = base / "hooks"
+    def __init__(self, base: Path, state: Path, name: str = "hooks") -> None:
+        self.dir = base / name
         self.dir.mkdir()
         self.script = self.dir / "hook.py"
         self.script.write_text(HOOK_SCRIPT, encoding="utf-8")
@@ -694,3 +695,288 @@ def test_docs_profile_states_the_hook_rules() -> None:
     assert re.search(r"\b60\s*(s\b|sec)", section), "the 60 s timeout"
     assert "clone" in section or "root" in section  # where hooks run
     assert "--worktree" in section or "worktree" in section
+
+
+# --- D166: hooks come from the target repository's own profile, found in the list -----------------
+#
+# The shared setting: the manager's working directory is the clone of repository A (LF, here) and
+# it works on repository B (FACTORY). The repositories list is `docs/factory/repos.yaml` of the
+# working directory, in the flat format `- repo: owner/name` then `  clone: <path>`.
+
+A_REPO = "Shashkist/Learning_factory"
+B_REPO = "Shashkist/factory"
+ALL_BUT_STATUS = ["claim", "heartbeat", "release"]
+CLAIM_A = ("claim", "5", "--session", "sess-a", "--repo", FACTORY, "--branch", "f/5-x")
+#: The hook timeout in seconds, pinned by this exam: the environment variable the Factory reads
+#: instead of the 60 s default (D165). Like LF_HOOK_STDIN_TIMEOUT it holds a number (float).
+TIMEOUT_ENV = "LF_CLAIM_HOOK_TIMEOUT"
+
+
+def write_list(base: Path, *entries: tuple[str, Path | None]) -> None:
+    """The working directory's repositories list; an entry with no path has no `clone` key."""
+    path = base / "docs" / "factory" / "repos.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = ""
+    for repo, clone in entries:
+        text += "- repo: " + repo + "\n"
+        if clone is not None:
+            text += "  clone: " + clone.as_posix() + "\n"
+    path.write_text(text, encoding="utf-8")
+
+
+def every_hook(hooks: Hooks, names: list[str]) -> dict[str, str]:
+    return {n: hooks.cmd(n, "{issue}") for n in names}
+
+
+@pytest.mark.parametrize("command", ALL_BUT_STATUS)
+def test_a_command_for_repository_b_runs_only_bs_own_hook_in_bs_clone(
+    world: HookWorld, tmp_path: Path, command: str
+) -> None:
+    # Kills: hooks read from the working directory's profile (A's) whatever the target is.
+    clone_b = tmp_path / "clone-b"
+    clone_b.mkdir()
+    hooks_a, hooks_b = world.hooks, Hooks(tmp_path, world.state_path, "hooks-b")
+    write_list(world.cwd, (A_REPO, world.cwd), (B_REPO, clone_b))
+    if command != "claim":
+        assert world.claim_a().returncode == 0  # no profile exists yet: no hook runs
+    write_profile(world.cwd, profile_text(every_hook(hooks_a, ALL_BUT_STATUS)))
+    write_profile(clone_b, profile_text(every_hook(hooks_b, ALL_BUT_STATUS)))
+    if command == "claim":
+        r = world.claim_a()
+    elif command == "heartbeat":
+        r = world.sub("heartbeat", "--step", "x")
+    else:
+        r = world.sub("release")
+    assert r.returncode == 0, r.stderr
+    assert hooks_a.calls() == [], "A's hook ran for a command on B"
+    call = sole(hooks_b.calls())
+    assert call["argv"] == [command, "5"]
+    assert same_dir(call["cwd"], clone_b)
+
+
+@pytest.mark.parametrize(
+    "variant", ["no-clone-key", "folder-missing", "no-profile", "profile-without-hooks"]
+)
+def test_a_listed_repository_without_usable_hooks_runs_none_and_borrows_none(
+    world: HookWorld, tmp_path: Path, variant: str
+) -> None:
+    # Kills: falling back to the working directory's profile when B has no hooks of its own.
+    world.hooks.codes({"claim": 7})  # the working directory's hook would fail the claim
+    world.profile({"claim": world.hooks.cmd("claim", "{issue}")})
+    clone_b = tmp_path / "clone-gone"
+    if variant != "folder-missing":
+        clone_b.mkdir()
+    if variant == "profile-without-hooks":
+        write_profile(clone_b, profile_text(None))
+    listed_b = None if variant == "no-clone-key" else clone_b
+    # Repository A is listed with a working clone of its own: the positive control.
+    clone_a = tmp_path / "clone-a"
+    clone_a.mkdir()
+    hooks_a = Hooks(tmp_path, world.state_path, "hooks-a")
+    write_profile(clone_a, profile_text({"claim": hooks_a.cmd("claim", "{issue}")}))
+    write_list(world.cwd, (A_REPO, clone_a), (B_REPO, listed_b))
+    r = world.claim_a()
+    assert r.returncode == 0, r.stderr
+    assert world.hooks.calls() == [], "the working directory's hook ran for another repository"
+    assert hooks_a.calls() == []
+    assert len(world.live()) == 1
+    assert world.sub("claim", "--branch", "f/5-x", repo=A_REPO).returncode == 0
+    assert same_dir(sole(hooks_a.calls())["cwd"], clone_a), "A's own hook did not run in A's clone"
+    said = lines(r.stderr)
+    if variant == "folder-missing":
+        assert len(said) == 1 and "clone-gone" in said[0], said
+    if variant == "profile-without-hooks":
+        assert said == []
+
+
+def test_the_working_directorys_own_profile_is_used_when_the_list_has_no_entry_for_it(
+    world: HookWorld,
+) -> None:
+    # D166 keeps D165's single-repository setup working: no list, own profile.
+    world.hooks.codes({"claim": 7})
+    world.profile({"claim": world.hooks.cmd("claim", "{issue}")})
+    r = world.claim_a()
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert sole(world.hooks.calls())["argv"] == ["claim", "5"]
+
+
+def two_repo_pick(tmp_path: Path) -> tuple[PickBase, Hooks, Hooks, Hooks, Path, Path]:
+    w = PickBase(
+        tmp_path,
+        {
+            A_REPO: ready_issues(10),
+            B_REPO: ready_issues(20, 30),
+        },
+    )
+    clone_a, clone_b = tmp_path / "clone-a", tmp_path / "clone-b"
+    clone_a.mkdir()
+    clone_b.mkdir()
+    write_list(w.cwd, (A_REPO, clone_a), (B_REPO, clone_b))
+    hooks_a = Hooks(tmp_path, w.state_path, "hooks-a")
+    hooks_b = Hooks(tmp_path, w.state_path, "hooks-b")
+    hooks_w = Hooks(tmp_path, w.state_path, "hooks-w")
+    write_profile(clone_a, profile_text({"status": hooks_a.cmd("status", "{issue}")}))
+    write_profile(clone_b, profile_text({"status": hooks_b.cmd("status", "{issue}")}))
+    # The working directory has a profile of its own whose hook says "taken" for everything.
+    hooks_w.codes({"status": 1})
+    write_profile(w.cwd, profile_text({"status": hooks_w.cmd("status", "{issue}")}))
+    return w, hooks_a, hooks_b, hooks_w, clone_a, clone_b
+
+
+def test_pick_asks_each_repositorys_own_status_hook_about_its_own_issues_only(
+    tmp_path: Path,
+) -> None:
+    # Kills: one status hook (the working directory's) asked about every repository's issues.
+    w, hooks_a, hooks_b, hooks_w, clone_a, clone_b = two_repo_pick(tmp_path)
+    hooks_a.codes({"status": 1})  # A's system says its issue 10 is taken
+    hooks_b.codes({"status": 0})  # B's system says its issues are free
+    r = w.pick()
+    assert r.returncode == 0, r.stderr
+    assert [ln.split("\t")[0] for ln in r.stdout.splitlines()] == [
+        B_REPO + "#20",
+        B_REPO + "#30",
+    ]
+    assert [c["argv"] for c in hooks_a.calls()] == [["status", "10"]]
+    assert sorted(c["argv"] for c in hooks_b.calls()) == [["status", "20"], ["status", "30"]]
+    assert same_dir(sole(hooks_a.calls())["cwd"], clone_a)
+    assert all(same_dir(c["cwd"], clone_b) for c in hooks_b.calls())
+    assert hooks_w.calls() == [], "the working directory's status hook was asked"
+
+
+def test_pick_lists_an_issue_of_a_repository_with_no_clone_or_a_missing_clone_as_before(
+    tmp_path: Path,
+) -> None:
+    # Kills: falling back to the working directory's status hook (here: "taken") for a
+    # repository whose entry has no clone, or whose clone folder is gone.
+    w, _, _, hooks_w, _, _ = two_repo_pick(tmp_path)
+    write_list(w.cwd, (A_REPO, None), (B_REPO, tmp_path / "clone-gone"))
+    r = w.pick()
+    assert r.returncode == 0, r.stderr
+    assert [ln.split("\t")[0] for ln in r.stdout.splitlines()] == [
+        A_REPO + "#10",
+        B_REPO + "#20",
+        B_REPO + "#30",
+    ]
+    assert hooks_w.calls() == [], "the working directory's status hook was asked"
+    said = lines(r.stderr)
+    assert len(said) == 1 and "clone-gone" in said[0], said  # the missing folder, once
+
+
+def test_pick_prints_nothing_for_a_repository_whose_profile_has_no_claim_hooks(
+    tmp_path: Path,
+) -> None:
+    w, hooks_a, _, hooks_w, _, clone_b = two_repo_pick(tmp_path)
+    write_profile(clone_b, profile_text(None))
+    r = w.pick()
+    assert r.returncode == 0, r.stderr
+    assert [c["argv"] for c in hooks_a.calls()] == [["status", "10"]]  # A's hook does run
+    assert B_REPO + "#20" in r.stdout and B_REPO + "#30" in r.stdout
+    assert lines(r.stderr) == []
+    assert hooks_w.calls() == []
+
+
+# --- D166: the timeout is a ceiling ----------------------------------------------------------
+
+
+def hook_script(base: Path, body: str, *args: str) -> str:
+    path = base / "own_hook.py"
+    path.write_text(body, encoding="utf-8")
+    return " ".join(quote(x) for x in (EXE, path.as_posix(), *args))
+
+
+HANGING_HOOK = '''\
+import subprocess
+import sys
+import tempfile
+import time
+
+# A child that inherits this hook's stdout and stderr and outlives the timeout, and the hook
+# itself sleeping past the timeout too.
+subprocess.Popen(
+    [sys.executable, "-c", "import time; time.sleep(25)"], cwd=tempfile.gettempdir()
+)
+time.sleep(30)
+'''
+
+
+def test_a_claim_hook_that_outlives_the_timeout_with_a_child_holding_its_output_returns_in_time(
+    world: HookWorld,
+) -> None:
+    # Kills: a hook run with captured pipes (the kill leaves the Factory reading a pipe that the
+    # child still holds open, until the child exits: 25 s here).
+    world.profile({"claim": hook_script(world.cwd.parent, HANGING_HOOK)})
+    started = time.monotonic()
+    r = world.run(*CLAIM_A, extra={TIMEOUT_ENV: "2"})
+    took = time.monotonic() - started
+    assert took < 2 + 12, f"claim took {took:.1f} s with a 2 s hook timeout"
+    # A timeout means the repository says the issue is taken: the claim fails and is withdrawn.
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert world.live() == []
+
+
+STDIO_HOOK = '''\
+import sys
+
+from pathlib import Path
+
+Path(sys.argv[1]).write_text("ran", encoding="utf-8")
+sys.stdout.write("HOOK-STDOUT-MARK\\n")
+sys.stderr.write("HOOK-STDERR-MARK\\n")
+sys.stdin.read()
+'''
+
+
+def test_a_claim_hook_gets_no_stdin_and_its_output_is_not_passed_on(
+    world: HookWorld,
+) -> None:
+    # Kills: a hook that inherits the Factory's stdin (it would wait on an open stdin until the
+    # timeout and fail the claim) or its stdout and stderr (the marks would show up).
+    marker = world.base / "stdio-hook-ran"
+    world.profile({"claim": hook_script(world.cwd.parent, STDIO_HOOK, marker.as_posix())})
+    e = env({
+        "FAKE_GH_STATE": str(world.state_path),
+        "HOME": str(world.home),
+        "USERPROFILE": str(world.home),
+        "LOCALAPPDATA": str(world.base / "local-config"),
+        "XDG_CONFIG_HOME": str(world.base / "local-config"),
+        TIMEOUT_ENV: "4",
+    })
+    e["PYTHONPATH"] = str(world.site) + os.pathsep + e["PYTHONPATH"]
+    e.pop("LF_REPOS_FILE", None)
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "factory_tools", "claim", "5", "--session", "sess-a",
+         "--repo", FACTORY, "--branch", "f/5-x"],
+        cwd=world.cwd, env=e, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True,
+    )  # stdin stays open: only a hook with no stdin of its own can finish before the timeout
+    try:
+        out, err = proc.communicate(timeout=60)
+    finally:
+        proc.kill()
+    assert proc.returncode == 0, out + err
+    assert marker.exists(), "the claim hook did not run"
+    assert "HOOK-STDOUT-MARK" not in out + err
+    assert "HOOK-STDERR-MARK" not in out + err
+    assert len(world.live()) == 1
+
+
+# --- D166: a failed claim hook never leaves a live claim ---------------------------------------
+
+
+def test_a_failed_claim_hook_retracts_the_claim_even_when_both_read_backs_miss_it(
+    world: HookWorld,
+) -> None:
+    # Kills: giving up on a claim comment that the two read-backs did not show (a lagging read)
+    # and saying "is not claimed" while the comment, and so the claim, stays live.
+    world.hooks.codes({"claim": 7})
+    world.profile({"claim": world.hooks.cmd("claim", "{issue}")})
+    r = world.run(*CLAIM_A, extra={"FAKE_GH_HIDE_NEW_CLAIM": "2"})
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert sole(world.hooks.calls())["argv"] == ["claim", "5"]
+    hide = world.state()["hide"]
+    assert hide["left"] == 0, "the exam's lagging read was not used up: " + repr(hide)
+    if world.live() == []:
+        return  # retracted: deleted or rewritten as a release
+    said = r.stderr.lower()
+    assert "withdrawal not confirmed" in said, r.stderr
+    assert "is not claimed" not in said, r.stderr
