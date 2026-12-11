@@ -1106,8 +1106,14 @@ def _here(pr: dict[str, Any]) -> str:
     return _pr_url_repo(pr.get("url"))[1]
 
 
-def _checked_comments(comments: Any, author: str) -> list[dict[str, Any]]:
-    """The comments of a replaced PR; ValueError when the answer is malformed (D154)."""
+def _checked_comments(
+    comments: Any, author: str, missing_time_ok: bool = False
+) -> list[dict[str, Any]]:
+    """The comments of a PR; ValueError when the answer is malformed (D154, D155).
+
+    A verdict of `author` needs a readable `createdAt`; with `missing_time_ok` (the PR's own
+    comments, D155 item 2) only a present but unreadable one is malformed.
+    """
     if not isinstance(comments, list):
         raise ValueError("comments is not a list")
     for c in comments:
@@ -1124,6 +1130,7 @@ def _checked_comments(comments: Any, author: str) -> list[dict[str, Any]]:
         if (
             (who or {}).get("login") == author
             and VERDICT.match((text or "").split("\n", 1)[0])
+            and not (missing_time_ok and "createdAt" not in c)
             and (not isinstance(c.get("createdAt"), str) or _time(c["createdAt"]) is None)
         ):
             raise ValueError("a verdict has no readable createdAt")
@@ -1189,6 +1196,10 @@ def _replaced_verdicts(
                 raise ValueError("not a pull request")
             if not isinstance(old.get("state"), str):
                 raise ValueError("the answer has no state")
+            if "createdAt" in old and (  # D155 item 1; a missing key still sorts first
+                not isinstance(old["createdAt"], str) or _time(old["createdAt"]) is None
+            ):
+                raise ValueError("createdAt is not an ISO 8601 time")
             closes = closed_issues(old, here)
         except _READ_ERRORS as e:
             reasons.append(f"replaced PR #{n} cannot be read: {_read_error(e)}")
@@ -1544,7 +1555,13 @@ def decide(
     if pr.get("isCrossRepository") is True:
         reasons.append("cross-repository pull request")
 
-    own = _verdicts(pr.get("comments") or [], author)
+    raw = pr.get("comments")
+    try:  # D155 item 2: a malformed own comment holds instead of reordering the verdicts
+        own_comments = _checked_comments([] if raw is None else raw, author, True)
+    except ValueError as e:
+        reasons.append(f"the comments of this PR cannot be read: {e}")
+        own_comments = []
+    own = _verdicts(own_comments, author)
     issues = closed_issues(pr, _here(pr))
     counted: set[int] = set()
     earlier, unread = _replaced_verdicts(

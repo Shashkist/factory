@@ -18,6 +18,7 @@ from factory_tools.pipeline.merge_gate import (
 SHA = "a1b2c3d"
 URL = "https://github.com/o/r/pull/9"
 HERE = ("o/r", 5)
+DAY = "2026-01-01"
 
 
 @pytest.mark.parametrize(
@@ -79,7 +80,7 @@ def read(prs: dict[str, Any], body: str):
 def test_counts_closed_unmerged_same_issue_in_created_order_by_the_author_only() -> None:
     prs = {
         "11": old("2026-01-02", [verdict(2), verdict(3, who="other")]),
-        "12": old("2026-01-01", [verdict(1)]),
+        "12": old(DAY, [verdict(1)]),
     }
     (verdicts, reasons), ignored, _ = read(prs, "Replaces #11\nReplaces #12")
     assert [v[0] for v in verdicts] == [1, 2]
@@ -87,7 +88,7 @@ def test_counts_closed_unmerged_same_issue_in_created_order_by_the_author_only()
 
 
 def test_the_pr_closing_through_its_body_line_counts() -> None:
-    prs = {"11": old("1", [verdict(1)], closingIssuesReferences=[])}
+    prs = {"11": old(DAY, [verdict(1)], closingIssuesReferences=[])}
     (verdicts, _), ignored, _ = read(prs, "Replaces #11")
     assert len(verdicts) == 1 and ignored == []
 
@@ -102,13 +103,13 @@ def test_the_pr_closing_through_its_body_line_counts() -> None:
     ],
 )
 def test_ignored_references_say_why_in_one_line(over: dict[str, Any], word: str) -> None:
-    (verdicts, reasons), ignored, _ = read({"11": old("1", [verdict(1)], **over)}, "Replaces #11")
+    (verdicts, reasons), ignored, _ = read({"11": old(DAY, [verdict(1)], **over)}, "Replaces #11")
     assert verdicts == [] and reasons == []
     assert len(ignored) == 1 and "#11" in ignored[0] and word in ignored[0]
 
 
 def test_another_repository_is_ignored_unread_and_the_own_one_is_read() -> None:
-    prs = {"11": old("1", [verdict(1)])}
+    prs = {"11": old(DAY, [verdict(1)])}
     (verdicts, _), ignored, calls = read(prs, "Replaces x/y#11\nReplaces O/R#11")
     assert len(verdicts) == 1
     assert len(ignored) == 1 and "x/y#11" in ignored[0] and "repository" in ignored[0]
@@ -139,7 +140,7 @@ def elsewhere(n: int = 5) -> dict[str, Any]:
 
 def test_an_issue_of_another_repository_with_the_same_number_does_not_match() -> None:
     over = {"closingIssuesReferences": [elsewhere()], "body": "Closes Acme/other#5"}
-    (verdicts, reasons), ignored, _ = read({"11": old("1", [verdict(1)], **over)}, "Replaces #11")
+    (verdicts, reasons), ignored, _ = read({"11": old(DAY, [verdict(1)], **over)}, "Replaces #11")
     assert verdicts == [] and reasons == []
     assert len(ignored) == 1 and "acme/other#5" in ignored[0]
 
@@ -155,13 +156,13 @@ def test_closed_issues_reads_references_and_qualified_body_lines() -> None:
 
 
 def test_the_same_pr_named_bare_and_qualified_is_read_once() -> None:
-    prs = {"11": old("1", [verdict(1), verdict(2)])}
+    prs = {"11": old(DAY, [verdict(1), verdict(2)])}
     (verdicts, _), _, calls = read(prs, "Replaces #11\nReplaces o/r#11")
     assert [v[0] for v in verdicts] == [1, 2] and len(calls) == 1
 
 
 def test_a_malformed_closing_reference_holds_naming_the_pr() -> None:
-    prs = {"11": old("1", [verdict(1)], closingIssuesReferences=[{"url": "x"}])}
+    prs = {"11": old(DAY, [verdict(1)], closingIssuesReferences=[{"url": "x"}])}
     (verdicts, reasons), _, _ = read(prs, "Replaces #11")
     assert verdicts == [] and len(reasons) == 1 and "#11 cannot be read" in reasons[0]
 
@@ -221,29 +222,29 @@ def test_an_unreadable_replaced_pr_holds_past_the_limit(monkeypatch, tmp_path) -
 
 
 def test_verdicts_after_closed_at_are_ignored_one_line_each() -> None:
-    prs = {"11": old("1", [verdict(1), verdict(2), verdict(3)], closedAt="2026-01-01T01:30:00Z")}
+    prs = {"11": old(DAY, [verdict(1), verdict(2), verdict(3)], closedAt="2026-01-01T01:30:00Z")}
     (verdicts, _), ignored, _ = read(prs, "Replaces #11")
     assert [v[0] for v in verdicts] == [1]
     assert len(ignored) == 2 and all("#11" in x and "after" in x and "closed" in x for x in ignored)
 
 
 def test_a_verdict_exactly_at_closed_at_counts_and_a_missing_closed_at_is_unreadable() -> None:
-    prs = {"11": old("1", [verdict(1), verdict(2)], closedAt="2026-01-01T02:00:00Z")}
+    prs = {"11": old(DAY, [verdict(1), verdict(2)], closedAt="2026-01-01T02:00:00Z")}
     (verdicts, _), ignored, _ = read(prs, "Replaces #11")
     assert [v[0] for v in verdicts] == [1, 2] and ignored == []
-    prs = {"11": old("1", [verdict(1), verdict(2)], closedAt=None)}
+    prs = {"11": old(DAY, [verdict(1), verdict(2)], closedAt=None)}
     (verdicts, reasons), ignored, _ = read(prs, "Replaces #11")
     assert verdicts == [] and len(reasons) == 1 and "#11 cannot be read" in reasons[0]
 
 
 def test_a_closed_at_without_a_zone_is_read_as_utc() -> None:
-    prs = {"11": old("1", [verdict(1), verdict(2)], closedAt="2026-01-01T01:00:00")}
+    prs = {"11": old(DAY, [verdict(1), verdict(2)], closedAt="2026-01-01T01:00:00")}
     (verdicts, _), ignored, _ = read(prs, "Replaces #11")
     assert [v[0] for v in verdicts] == [1] and len(ignored) == 1
 
 
 def test_counted_numbers_are_reported_only_for_counted_prs() -> None:
-    prs = {"11": old("1", [verdict(1)]), "12": old("1", [], state="OPEN")}
+    prs = {"11": old(DAY, [verdict(1)]), "12": old(DAY, [], state="OPEN")}
     counted: set[int] = set()
     gh = lambda a: json.dumps(prs[a[2]])  # noqa: E731
     pr = {"body": "Replaces #11\nReplaces #12", "url": URL}
@@ -357,3 +358,84 @@ def test_closed_at_rejects(raw):
 
 def test_closed_at_accepts_iso():
     assert _closed_at("2026-11-24T10:00:00Z") == "2026-11-24T10:00:00Z"
+
+
+# --- D155 (#431 round 3): an unreadable createdAt holds instead of reordering verdicts ----------
+
+
+@pytest.mark.parametrize("created", [None, 20261124, "yesterday", ""])
+def test_a_present_but_unreadable_created_at_of_a_replaced_pr_is_a_read_failure(created) -> None:
+    prs = {"11": old(DAY, [verdict(1)]), "12": old("2026-01-02", [verdict(2)])}
+    prs["12"]["createdAt"] = created
+    (verdicts, reasons), _, _ = read(prs, "Replaces #11\nReplaces #12")
+    assert [v[0] for v in verdicts] == [1]
+    assert len(reasons) == 1 and "#12 cannot be read" in reasons[0] and "createdAt" in reasons[0]
+
+
+def test_a_missing_created_at_key_of_a_replaced_pr_still_counts() -> None:
+    prs = {"11": old(DAY, [verdict(1)])}
+    del prs["11"]["createdAt"]
+    (verdicts, reasons), _, _ = read(prs, "Replaces #11")
+    assert [v[0] for v in verdicts] == [1] and reasons == []
+
+
+def test_checked_comments_missing_time_ok_allows_only_a_missing_key() -> None:
+    bare = [{"author": {"login": "me"}, "body": "Review round 1: CHANGES at abc1234"}]
+    assert _checked_comments(bare, "me", True) == bare
+    for bad in (None, 20261124, "yesterday"):
+        with pytest.raises(ValueError, match="createdAt"):
+            _checked_comments([{**bare[0], "createdAt": bad}], "me", True)
+
+
+def _decide_own(monkeypatch, tmp_path, comments):
+    """decide() with no `Replaces` line; every other rule passes."""
+    from factory_tools.pipeline import merge_gate
+
+    log = tmp_path / "DECISIONS.md"
+    log.write_text("## D1\n", encoding="utf-8")
+    for name in (
+        "_check_reasons", "_binding_reasons", "_commit_reasons", "_claim_reasons", "_count_reasons"
+    ):
+        monkeypatch.setattr(merge_gate, name, lambda *a, **k: [])
+    pr = {"number": 9, "author": {"login": "me"}, "body": "", "headRefOid": HEAD,
+          "comments": comments, "closingIssuesReferences": [], "url": URL}
+
+    def run(args: list[str]) -> str:
+        if args[:1] == ["api"] and "/contents/" in args[1]:
+            raise RuntimeError("gh: Not Found (HTTP 404)")
+        return json.dumps(pr)
+
+    return merge_gate.decide("9", "s", run=run, decisions=str(log))
+
+
+def _own(k: int, kind: str, at: Any = "missing") -> dict[str, Any]:
+    c: dict[str, Any] = {"author": {"login": "me"}, "body": f"Review round {k}: {kind} at {HEAD}"}
+    if at != "missing":
+        c["createdAt"] = at
+    return c
+
+
+def test_an_own_verdict_with_a_null_created_at_holds_instead_of_sorting_first(
+    monkeypatch, tmp_path
+) -> None:
+    good = [_own(2, "APPROVE", "2026-01-01T10:00:00Z"), _own(2, "CHANGES", "2026-01-01T11:00:00Z")]
+    got = _decide_own(monkeypatch, tmp_path, good)
+    assert f"no APPROVE verdict for head {HEAD[:7]}" in got
+    bad = [_own(2, "APPROVE", "2026-01-01T10:00:00Z"), _own(2, "CHANGES", None)]
+    got = _decide_own(monkeypatch, tmp_path, bad)
+    assert any(r.startswith("the comments of this PR cannot be read") for r in got)
+    assert got != []
+
+
+@pytest.mark.parametrize("comments", ["text", [None], [{"author": "me", "body": "x"}]])
+def test_malformed_own_comments_hold(monkeypatch, tmp_path, comments) -> None:
+    got = _decide_own(monkeypatch, tmp_path, comments)
+    assert any(r.startswith("the comments of this PR cannot be read") for r in got)
+
+
+def test_own_verdicts_without_a_created_at_key_read_as_before(monkeypatch, tmp_path) -> None:
+    got = _decide_own(monkeypatch, tmp_path, [_own(1, "APPROVE")])
+    assert not any("cannot be read" in r for r in got)
+    assert f"no APPROVE verdict for head {HEAD[:7]}" not in got
+    got = _decide_own(monkeypatch, tmp_path, None)
+    assert not any("cannot be read" in r for r in got)
