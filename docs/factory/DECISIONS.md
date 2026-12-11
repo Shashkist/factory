@@ -2523,3 +2523,17 @@ Decides: #452 exam boundary contradiction with #304
 **Revert.** Drop the upper bound and the pre-write parent check.
 
 Decides: #452 review round 1 findings 1 and 3
+
+## D165 · #464: claim hooks run a repository's own claim commands beside the Factory's claims
+
+**Decision (2026-12-11, pass lf-k8d3).** The profile gets an optional top-level mapping **`claim_hooks`** with the optional string keys `claim`, `heartbeat`, `release` and `status` (any other key is an error, as everywhere in the profile; an empty string is an error). Each value is a command template. It is split into arguments first with POSIX `shlex` rules, then the placeholders `{issue}`, `{session}`, `{branch}`, `{worktree}`, `{step}` and `{reason}` are filled into each argument; the command runs **without a shell** (no injection through a step text), with the repository's clone (the profile's root) as its working directory and a 60 s timeout. An unknown placeholder makes the profile invalid. A placeholder whose value the command does not have (for example `{reason}` on `claim`) is filled with an empty string.
+- `claim`: runs after the Factory's own claim comment is posted. A non-zero exit, a timeout or a command that cannot start means the repository says the issue is taken: the Factory deletes its own claim comment, prints one line naming the hook's exit, and `factory-tools claim` exits 1.
+- `heartbeat` and `release`: run after the Factory's own step; a failure prints one line (`claim hook <name> failed: exit <n>` or the reason) to stderr and changes neither the exit code nor the Factory's own claim.
+- `status`: `factory-tools pick` runs it for each candidate issue of that repository (in its clone, from its profile) before listing it: exit 0 = free, exit 1 = taken by the repository's own system (the issue is left out), any other exit, a timeout or a start failure = left out as well, with one line on stderr (fail closed: two workers on one issue cost more than a skipped issue).
+- `{worktree}` is a new optional `--worktree` argument of `claim` and `heartbeat`; it defaults to the current working directory.
+- No `claim_hooks` key means today's behaviour; every existing exam passes unchanged.
+Note: e-sign's `scripts/issue_lock.py` and `claims.py` share the comment marker `<!-- pulsesign-issue-claim` (claims.py came from it), so `factory-tools status` already lists e-sign's own claims; the hook makes the two systems agree on taking an issue, not only on listing it.
+**Alternatives.** A shell string (`sh -c`) with quoted placeholders: needs a POSIX shell on Windows and is open to quoting mistakes. Fail open on a broken `status` hook: a broken hook would then double-assign silently. Reading the other system's comments directly: ties the Factory to one repository's format.
+**Revert.** Remove the `claim_hooks` key from the profile schema and the hook calls in `claims.py` and `pick.py`.
+
+Decides: #464 design (key shape, placeholders, failure rules)
