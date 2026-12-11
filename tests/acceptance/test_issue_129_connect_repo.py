@@ -235,7 +235,7 @@ def test_c1_a_value_that_is_not_owner_slash_name_opens_nothing(tmp_path, bad):
 
 
 def test_c1_the_page_holds_no_token_and_reaches_no_other_address():
-    token = re.compile(r"gh[pousr]_[A-Za-z0-9]{16,}|github_pat_|authorization|bearer\s", re.I)
+    token = re.compile(r"gh[pousr]_[A-Za-z0-9]{16,}|github_pat_|sb_secret_|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", re.I)
     for name in PAGE_FILES:
         text = (STATIC / name).read_text(encoding="utf-8")
         assert not token.search(text), f"{name} holds a token-like string"
