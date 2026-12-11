@@ -2,18 +2,25 @@
 
 Spec section 18 (accounts: sign in with GitHub or Google, connecting a repository needs GitHub),
 D136 amendment 1 and D150 (the Hub tables and the rules #437 put on them), #147 (a private
-repository shows counts only on the public page). The page is judged the way the dashboard's other
-page exams do it: the real index.html and app.js run in node against a fake browser
-(dashboard/dom_harness_438.js, a copy of the #481 harness that also answers hub.json and a fake
+repository shows counts only on the public page), D157 and D158 (D158 governs). The page is judged the way
+the dashboard's other page exams do it: the index.html the real build writes and the real app.js run in node
+against a fake browser (dashboard/dom_harness_438.js, a copy of the #481 harness that also answers a fake
 Supabase address and records every request and every location change).
 
 Interface this exam fixes (everything else is the builder's)
-    hub.json        served next to snapshot.json: {"url": "<Supabase address>", "publishable_key": "<key>"}.
-                    Absent (404): the page is exactly today's page. The deploy writes it (not in this PR).
+    build           `python -m factory_tools.dashboard build` reads FACTORY_HUB_URL (an https origin: scheme
+                    https, a host, optional port, no path, query, fragment or credentials) and
+                    FACTORY_HUB_PUBLISHABLE_KEY (starts with `sb_publishable_`). With both valid it writes into
+                    index.html `<meta name="factory-hub-url" content="<origin>">` and
+                    `<meta name="factory-hub-key" content="<key>">` and widens the Content-Security-Policy with
+                    a `connect-src` that lists 'self' and that origin (default-src stays 'self'). With either
+                    value missing or invalid it writes no tag, leaves index.html byte-identical to the build
+                    without them, and still exits 0. No hub.json is written, and the page never requests one.
+                    The other page files are copied unchanged.
     session         localStorage key `factory-hub-session`, a JSON object
                     {"access_token", "refresh_token", "expires_at" (epoch s), "user": {"id",
                     "app_metadata": {"provider", "providers": [...]}}}. No such key: signed out.
-    sign in         with hub.json present and no session, the page offers a button or link with the text
+    sign in         with the two tags present and no session, the page offers a button or link with the text
                     "Sign in with GitHub" and one with "Sign in with Google". Clicking one sends the browser
                     to `<url>/auth/v1/authorize?provider=github` (or `google`) with a `redirect_to`.
     reads           signed in, the page reads GET `<url>/rest/v1/{projects,members,repo_state,events}`
@@ -32,11 +39,18 @@ live check against the real project needs owner item O5 and is not part of this 
 # ruff: noqa: E501
 from __future__ import annotations
 
+import functools
 import json
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 from pathlib import Path
+
+import pytest
+from test_issue_6_dashboard import NOW as BUILD_NOW
+from test_issue_147_private_repos import build_env, make_fixtures
 
 HERE = Path(__file__).resolve().parent
 HARNESS = HERE / "dashboard" / "dom_harness_438.js"
@@ -107,7 +121,35 @@ def session(token: str, providers: list[str]) -> dict[str, str]:
     return {SESSION_KEY: json.dumps(value)}
 
 
-def run(tmp_path: Path, *, hub: dict | None = HUB, storage: dict | None = None, clicks: list[str] | None = None) -> dict:
+HUB_ENV = {"FACTORY_HUB_URL": HUB["url"], "FACTORY_HUB_PUBLISHABLE_KEY": HUB["publishable_key"]}
+OTHER = {"url": "https://other-hub.supabase.test", "publishable_key": "sb_publishable_OTHERKEY438"}
+OTHER_ENV = {"FACTORY_HUB_URL": OTHER["url"], "FACTORY_HUB_PUBLISHABLE_KEY": OTHER["publishable_key"]}
+
+
+def build_site(root: Path, extra: dict[str, str] | None = None):
+    """The real dashboard build with the given environment; returns (process, output folder)."""
+    repos, fx = make_fixtures(root)
+    out, cwd = root / "site", root / "cwd"
+    cwd.mkdir()
+    p = subprocess.run([sys.executable, "-m", "factory_tools.dashboard", "build", "--repos", str(repos), "--out", str(out),
+                        "--fixtures", str(fx), "--now", BUILD_NOW], cwd=cwd, env=build_env(None, extra), capture_output=True,
+                       text=True, encoding="utf-8", timeout=120)
+    return p, out
+
+
+@functools.cache
+def built(kind: str) -> Path:
+    """A built site, once per run: kind is 'hub', 'other' or 'none' (no Hub variables)."""
+    env = {"hub": HUB_ENV, "other": OTHER_ENV, "none": {}}[kind]
+    p, out = build_site(Path(tempfile.mkdtemp(prefix="exam438-" + kind + "-")), env)
+    assert p.returncode == 0, p.stdout + p.stderr
+    return out
+
+
+def run(tmp_path: Path, *, index: Path | None = None, hub: dict = HUB, storage: dict | None = None, clicks: list[str] | None = None) -> dict:
+    """Run a page in the fake browser. `index` defaults to the index.html a build with HUB_ENV writes; the fake
+    Supabase at `hub` answers whoever reaches it, whether or not the page was told its address."""
+    index = index if index is not None else built("hub") / "index.html"
     node = shutil.which("node")
     assert node, "node is required for the dashboard page exams"
     scenario = {
@@ -116,7 +158,7 @@ def run(tmp_path: Path, *, hub: dict | None = HUB, storage: dict | None = None, 
     }
     path = tmp_path / "scenario438.json"
     path.write_text(json.dumps(scenario), encoding="utf-8")
-    p = subprocess.run([node, str(HARNESS), str(INDEX), str(APP), str(path)],
+    p = subprocess.run([node, str(HARNESS), str(index), str(APP), str(path)],
                        capture_output=True, text=True, encoding="utf-8", timeout=120, cwd=tmp_path)
     assert p.returncode == 0, p.stdout + p.stderr
     out = json.loads(p.stdout.strip().splitlines()[-1])["steps"][0]
@@ -148,17 +190,23 @@ def local_calls(out: dict) -> list[str]:
 # ---- 1. signed out: today's page --------------------------------------------------------------------
 
 def test_signed_out_without_hub_config_the_page_is_todays_page(tmp_path):
-    """Production today has no hub.json: the page asks for the files it asks for now (snapshot, live, feeds) and shows no sign-in.
-    Catches: a page that needs the Hub to render, or that shows sign-in controls with nothing behind them."""
-    out = run(tmp_path, hub=None)
-    assert set(local_calls(out)) - {"hub.json"} == {"feeds.json", "live.json", "snapshot.json"}, local_calls(out)
-    assert hub_calls(out) == []
+    """Production today has no Hub tags: the page makes exactly the requests it makes now (snapshot, live, feeds and the
+    feeds it lists) and shows no sign-in, even when a stored session exists and a Hub answers at HUB's address.
+    Catches: a page that needs the Hub to render, shows sign-in controls with nothing behind them, or asks for a file
+    (hub.json) today's page does not."""
+    for storage in ({}, session(TOKEN_MEMBER, ["github"])):
+        out = run(tmp_path, index=INDEX, storage=storage)
+        assert set(local_calls(out)) == {"feeds.json", "live.json", "snapshot.json"}, local_calls(out)
+        assert hub_calls(out) == []
+        assert "sign in" not in page(out).lower()
+        assert "private repository, 7 open / 1 in progress" in page(out)
+    assert out["navigations"] == []
     assert "sign in" not in page(out).lower()
     assert "private repository, 7 open / 1 in progress" in page(out)
 
 
 def test_signed_out_with_hub_config_the_public_sections_are_unchanged(tmp_path):
-    """The sections the public page already has render the same with and without hub.json.
+    """The sections the public page already has render the same with and without the Hub tags.
     Catches: sign-in code that rewrites or clears the public sections."""
     ids = ["counts", "queue", "open-prs", "merged", "owner", "decisions", "health", "claim", "repo-tabs"]
 
@@ -174,8 +222,8 @@ def test_signed_out_with_hub_config_the_public_sections_are_unchanged(tmp_path):
         walk(out["body"])
         return found
 
-    today = sections(run(tmp_path, hub=None))
-    with_hub = sections(run(tmp_path, hub=HUB))
+    today = sections(run(tmp_path, index=INDEX))
+    with_hub = sections(run(tmp_path))
     assert set(today) == set(ids)
     assert with_hub == today
     assert "Queue line for the public site" in today["queue"]
@@ -309,21 +357,130 @@ def test_no_secret_key_is_in_the_shipped_page_files(tmp_path):
     role is not anon; the publishable key is the only key the page may name.
     Catches: a service key (new or legacy JWT form), SUPABASE_DB_URL or a postgres address pasted into the page."""
     assert STATIC.is_dir()
-    for f in sorted(p for p in STATIC.rglob("*") if p.is_file()):
+    for f in sorted(p for root in (STATIC, built("hub")) for p in root.rglob("*") if p.is_file()):
         text = f.read_text(encoding="utf-8", errors="replace")
         assert not re.search(r"sb_secret_|service_role|SERVICE_ROLE|SUPABASE_DB_URL|postgres(ql)?://", text), f.name
         assert _jwt_roles(text) <= {"anon"}, f.name
 
 
-def test_the_page_reads_its_hub_address_and_key_from_hub_json_not_from_its_source(tmp_path):
-    """The page code names hub.json and carries no key of its own: whatever address and key the fake hub.json
-    holds are the ones every request uses (the exam's key appears in no shipped file).
-    Catches: a key or address baked into app.js or index.html."""
-    assert "hub.json" in APP.read_text(encoding="utf-8")
+def test_the_page_never_requests_hub_json(tmp_path):
+    """Configured or not, signed in or out, no request names hub.json and no hub.json is built.
+    Catches: a page that looks for its address in a runtime file (D157's design), which #129's and #140's fetch lists forbid."""
+    for kwargs in ({"index": INDEX}, {}, {"storage": session(TOKEN_MEMBER, ["github"])}):
+        out = run(tmp_path, **kwargs)
+        assert not [c["url"] for c in out["calls"] if "hub.json" in c["url"]]
+    assert not list(built("hub").rglob("hub.json"))
+
+
+def test_the_page_reads_its_hub_address_and_key_from_its_meta_tags_not_from_its_source(tmp_path):
+    """The page code names the two tags and carries no address or key of its own: whatever the tags say is what every
+    request uses (the exam's address and key appear in no shipped source file, and a build with other values makes
+    the same page code talk to the other address).
+    Catches: a key or address baked into app.js or index.html, a page that reads only one tag."""
+    app = APP.read_text(encoding="utf-8")
+    assert "factory-hub-url" in app and "factory-hub-key" in app
+    assert "hub.json" not in app
     for f in STATIC.rglob("*"):
         if f.is_file():
-            assert HUB["publishable_key"] not in f.read_text(encoding="utf-8", errors="replace")
-    other = {"url": "https://other-hub.supabase.test", "publishable_key": "sb_publishable_OTHERKEY438"}
-    out = run(tmp_path, hub=other, storage=session(TOKEN_MEMBER, ["github"]))
-    assert [c for c in out["calls"] if c["url"].startswith(other["url"])], "the page used another address than hub.json's"
+            text = f.read_text(encoding="utf-8", errors="replace")
+            for value in (HUB["publishable_key"], HUB["url"], OTHER["publishable_key"], OTHER["url"]):
+                assert value not in text, (f.name, value)
+    out = run(tmp_path, index=built("other") / "index.html", hub=OTHER, storage=session(TOKEN_MEMBER, ["github"]))
+    assert [c for c in out["calls"] if c["url"].startswith(OTHER["url"])], "the page used another address than its tags'"
     assert not [c for c in out["calls"] if c["url"].startswith(HUB["url"])]
+    assert all(c["headers"].get("apikey") == OTHER["publishable_key"] for c in out["calls"] if c["url"].startswith(OTHER["url"]))
+    # one tag alone is not a configuration: the page stays today's page
+    html = (built("hub") / "index.html").read_text(encoding="utf-8")
+    for name in ("factory-hub-url", "factory-hub-key"):
+        half = tmp_path / ("half-" + name) / "index.html"
+        half.parent.mkdir()
+        half.write_text(re.sub(r"<meta\s+name=[\"']" + name + r"[\"'][^>]*>", "", html), encoding="utf-8")
+        o = run(tmp_path, index=half)
+        assert hub_calls(o) == [] and "sign in" not in page(o).lower(), name
+
+
+# ---- 6. the build writes the two tags (the same step that widens the CSP) --------------------------------------------
+
+def metas(html: str) -> dict[str, list[str]]:
+    found: dict[str, list[str]] = {}
+    for tag in re.findall(r"<meta\b[^>]*>", html, re.I):
+        name = re.search(r"\bname\s*=\s*[\"']([^\"']*)[\"']", tag)
+        content = re.search(r"\bcontent\s*=\s*[\"']([^\"']*)[\"']", tag)
+        if name and name.group(1).startswith("factory-hub"):
+            found.setdefault(name.group(1), []).append(content.group(1) if content else "")
+    return found
+
+
+def csp(html: str) -> str:
+    m = re.search(r"<meta\b[^>]*http-equiv\s*=\s*[\"']Content-Security-Policy[\"'][^>]*\bcontent\s*=\s*\"([^\"]*)\"", html, re.I)
+    assert m, "no Content-Security-Policy tag"
+    return m.group(1)
+
+
+def directive(policy: str, name: str) -> list[str]:
+    for part in policy.split(";"):
+        words = part.split()
+        if words and words[0].lower() == name:
+            return words[1:]
+    return []
+
+
+def test_build_with_valid_values_writes_both_tags_and_widens_the_csp_to_that_origin():
+    """Valid FACTORY_HUB_URL and FACTORY_HUB_PUBLISHABLE_KEY: index.html holds exactly one tag of each name with those
+    values, connect-src lists 'self' and the origin (and no wildcard), default-src stays 'self', and no other page file changes.
+    Catches: tags with the wrong names or values, a CSP that blocks the Hub (the page could not reach it) or opens everything."""
+    out = built("hub")
+    html = (out / "index.html").read_text(encoding="utf-8")
+    assert metas(html) == {"factory-hub-url": [HUB["url"]], "factory-hub-key": [HUB["publishable_key"]]}
+    policy = csp(html)
+    assert directive(policy, "default-src") == ["'self'"], policy
+    connect = directive(policy, "connect-src")
+    assert HUB["url"] in connect and "'self'" in connect, policy
+    assert not {"*", "https:", "http:", "data:"} & set(connect), policy
+    for name in ("app.js", "styles.css", "theme.js"):
+        assert (out / name).read_bytes() == (STATIC / name).read_bytes(), name
+
+
+def test_build_without_hub_values_leaves_index_html_byte_identical_to_today():
+    """No Hub variables: the built index.html is the shipped one, byte for byte (no tag, no widened policy).
+    Catches: a page that changes when nothing is configured."""
+    out = built("none")
+    assert (out / "index.html").read_bytes() == INDEX.read_bytes()
+    assert not metas(INDEX.read_text(encoding="utf-8"))
+    assert directive(csp(INDEX.read_text(encoding="utf-8")), "connect-src") == []
+
+
+BAD_URLS = ["http://hub.example.test", "https://hub.example.test/rest/v1", "https://user:pw@hub.example.test", "hub.example.test",
+            "https://hub.example.test?x=1", "javascript:alert(1)", 'https://hub.example.test"><script>', "", "   "]
+BAD_KEYS = ["sb_secret_EXAM438", "eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoiYW5vbiJ9.c2ln", "publishable_key", "", "   ", "sb_publishable_ with space",
+            'sb_publishable_x"><script>']
+
+
+@pytest.mark.parametrize("url", BAD_URLS)
+def test_build_with_an_invalid_hub_url_writes_no_tag_and_changes_nothing(tmp_path, url):
+    """Anything but an https origin: no tags, no CSP change, index.html byte-identical to a build without the variables
+    (even with a good key), and the build still succeeds.
+    Catches: an injected attribute, a plain-http or path-carrying address trusted, tags written for half a configuration."""
+    p, out = build_site(tmp_path, {"FACTORY_HUB_URL": url, "FACTORY_HUB_PUBLISHABLE_KEY": HUB["publishable_key"]})
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert (out / "index.html").read_bytes() == INDEX.read_bytes()
+
+
+@pytest.mark.parametrize("key", BAD_KEYS)
+def test_build_with_a_key_that_is_not_publishable_writes_no_tag_and_changes_nothing(tmp_path, key):
+    """A secret key, a JWT, a blank or malformed value: no tags, index.html byte-identical, and the value is not in any built file.
+    Catches: a secret key or legacy JWT copied into a public page."""
+    p, out = build_site(tmp_path, {"FACTORY_HUB_URL": HUB["url"], "FACTORY_HUB_PUBLISHABLE_KEY": key})
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert (out / "index.html").read_bytes() == INDEX.read_bytes()
+    if key.strip():
+        assert key not in "\n".join(f.read_text(encoding="utf-8", errors="replace") for f in out.rglob("*") if f.is_file())
+
+
+@pytest.mark.parametrize("missing", ["FACTORY_HUB_URL", "FACTORY_HUB_PUBLISHABLE_KEY"])
+def test_build_with_only_one_valid_value_writes_no_tag_and_changes_nothing(tmp_path, missing):
+    """Half a configuration is no configuration.
+    Catches: a lone address tag (a page with sign-in buttons and no key) or a lone key tag."""
+    p, out = build_site(tmp_path, {k: v for k, v in HUB_ENV.items() if k != missing})
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert (out / "index.html").read_bytes() == INDEX.read_bytes()

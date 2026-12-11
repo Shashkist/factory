@@ -1,5 +1,7 @@
 // Copy of dom_harness_481.js for the #438 exam (Hub sign-in), plus, from the scenario:
-//   hub        served as hub.json (404 when absent): {url, publishable_key}
+//   hub        the fake Supabase the page may reach: {url, publishable_key}. It is NOT served as a file: a page
+//              learns its address and key only from the two <meta> tags of the index.html it is given
+//              (any request for hub.json is answered 404 like every other unknown file, and is recorded)
 //   storage    seeded into localStorage: {key: string}
 //   tokens     {access_token: [project ids the token's user is a member of]}; any other bearer is anon
 //   db         the Hub rows: {projects, members, repo_state, events}, served under <hub.url>/rest/v1/<table>
@@ -284,9 +286,6 @@ function fakeFetch(url, opts) {
   calls.push({ url: u, method: ((opts && opts.method) || "GET").toUpperCase(), headers: h });
   fetchLog.push({ url: u, cache: opts && opts.cache });
   if (scenario.hub && u.indexOf(scenario.hub.url) === 0) return hubFetch(u, opts, h);
-  if (/hub\.json/.test(u)) {
-    return Promise.resolve(scenario.hub ? makeResponse(200, JSON.stringify(scenario.hub)) : makeResponse(404, ""));
-  }
   if (/snapshot\.json/.test(u)) {
     return Promise.resolve(snapshotResponse ? makeResponse(200, JSON.stringify(snapshotResponse)) : makeResponse(404, ""));
   }
