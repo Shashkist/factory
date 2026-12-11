@@ -2458,3 +2458,18 @@ Decides: #438 exam conflict
 **Why.** Moving the address into the page the build already rewrites (for the CSP) costs no request, so the two older exams need no change for it; the build-time objection in D157 does not hold, because the unconfigured page is still byte-identical and an exam can prove it. Only the header words cannot be kept without hiding them, which would defeat the check.
 **Alternatives.** A `hub` object in `snapshot.json` (no extra request either, but ties the Hub address to the snapshot publisher, a second writer); allow `hub.json` in the #129 and #140 lists (loosens four older cases); spell the header indirectly (evades the check).
 **Revert.** Revert the #438 squash commit and the exam-only commits; the #129 word check returns with it.
+
+## D159 · #449: a re-approval pair needs two different shas on one PR; the next-verdict check stays as stated (amends D141)
+
+in force · factory · 2026-12-11 · revertible
+
+**Context.** Review round 1 of #447 (#295, D141) left five notes (#449): a same-sha duplicate pair merges once its sha has left the commit list, while D98 holds it when listed; the `after` check in `_re_approved` never changes MERGE/HOLD over 2.6 million generated sequences; a #295 exam case holds for another reason than its name; the docs do not say what ties the pair to the old head; and a pair across a replaced PR (D134) counts without any rule saying so.
+**Decision.** Amends D141 (and D98 rule 2 where it is the same rule):
+1. A pair counts only when its two shas differ (neither a prefix of the other), listed or not. Two APPROVEs of one round at the same sha are a repeated verdict and hold, as D98 already does when the sha is listed (item 1). This is the stricter of the two options.
+2. Both verdicts of a pair must be posted on the same PR. A replaced PR's (D134) last round-k APPROVE and this PR's first round-k APPROVE never form a pair; a replacement PR's re-approval takes the next round number (as D99 did), with its own `Decides:` line (item 5). The stricter option again: the replacement is new commits, and one re-approval round costs less than a rule that lets two PRs share a round.
+3. The `after` parameter of `_re_approved` stays: it is the rule D141 states (the very next verdict re-approves the second sha), and the reason text depends on it; the docstring says the MERGE/HOLD result is also guarded by the "was not a CHANGES verdict" and strictly-increasing checks, so the parameter mainly decides which reason is printed (item 2).
+4. `docs/tools.md` (merge-gate section, next to D98/D141) says the gate never ties the pair's shas to the PR's commits; the reviewer's `git range-diff` named in the verdict comment (D95 rule 3) is what ties the second sha to the old head (item 4).
+5. Exam: the #449 exam pins items 1 and 2 (each held, with the reason line); the #295 case `test_criterion_3_a_round_4_that_changes_holds` posts its round 4 CHANGES without a rebase marker (under D95 rule 1 a marker on a CHANGES makes it no verdict), in an exam-only commit, its expected HOLD unchanged (item 3). No older exam is loosened.
+**Why.** Both open shapes buy a past-limit round without a second reviewed commit or across two PRs; failing closed costs at most one more reviewer round, and no PR in history relied on either shape.
+**Alternatives.** Count a same-sha duplicate (lets a double-posted verdict stand in for a re-review); count pairs across a replaced PR (two PRs sharing one round label); drop `after` (the rule as written in D141 would then live only in the docs).
+**Revert.** Revert the #449 squash commit and its exam commits; D141 applies as before.
