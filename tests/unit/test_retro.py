@@ -123,6 +123,79 @@ def test_profile_path_is_resolved_before_the_factory_parent_check(
     assert root == tmp_path.resolve()
 
 
+def test_profile_label_is_relative_to_the_root_when_under_it(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    assert retro.profile_label(root / ".factory" / "factory.yaml", root) == ".factory/factory.yaml"
+    assert retro.profile_label(root / "sub" / "p.yaml", root) == "sub/p.yaml"
+
+
+def test_profile_label_outside_the_root_is_the_file_name_only(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    assert retro.profile_label(tmp_path / "elsewhere" / "other.yaml", root) == "other.yaml"
+
+
+def test_profile_problem_lines_never_echo_the_absolute_argument(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / ".factory").mkdir()
+    f = tmp_path / ".factory" / "factory.yaml"
+    f.write_text('methodology: "0.1"\nbogus_key: 1\n', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    _, _, problems = retro.load_context(str(f))
+    assert problems and all(p.startswith(".factory/factory.yaml: ") for p in problems)
+    assert not any(str(tmp_path) in p or tmp_path.as_posix() in p for p in problems)
+
+
+def test_an_unreadable_profile_never_echoes_the_absolute_argument(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / ".factory").mkdir()
+    f = tmp_path / ".factory" / "factory.yaml"
+    f.write_bytes(b"\xff\xfe")
+    monkeypatch.chdir(tmp_path)
+    prof, _, problems = retro.load_context(str(f.resolve()))
+    assert prof is None
+    assert problems == [".factory/factory.yaml: (file): cannot read the file (UnicodeDecodeError)"]
+    args = argparse.Namespace(today=None, profile=str(f.resolve()), repo="o/r")
+    assert retro.run_command(args) == 4
+    out = capsys.readouterr()
+    for text in (out.out, out.err):
+        for part in {str(tmp_path), tmp_path.as_posix(), str(tmp_path.resolve())}:
+            assert part not in text
+
+
+@pytest.mark.parametrize("method", ["is_file", "exists", "is_dir"])
+def test_a_filesystem_error_is_no_verdict_without_a_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    method: str,
+) -> None:
+    (tmp_path / ".factory").mkdir()
+    f = tmp_path / ".factory" / "factory.yaml"
+    f.write_text('methodology: "0.1"\n', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    def denied(self: Path, *a: object, **k: object) -> bool:
+        raise PermissionError(13, "Access is denied", str(self.resolve()))
+
+    monkeypatch.setattr(Path, method, denied)
+    args = argparse.Namespace(today=None, profile=str(f.resolve()), repo="o/r")
+    assert retro.run_command(args) == 4
+    out = capsys.readouterr()
+    assert "cannot read the profile or the retros folder (PermissionError)" in out.err
+    for text in (out.out, out.err):
+        for part in {str(tmp_path), tmp_path.as_posix(), str(tmp_path.resolve())}:
+            assert part not in text
+
+
+def test_readme_label_drops_dot_dot_segments() -> None:
+    assert retro.readme_label("docs/../docs/factory/DECISIONS.md") == (
+        "docs/factory/retros/README.md"
+    )
+    assert retro.readme_label("./docs/factory/DECISIONS.md") == "docs/factory/retros/README.md"
+
+
 @pytest.mark.parametrize(
     "reply",
     [

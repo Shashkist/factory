@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import posixpath
 import re
 import subprocess
 import sys
@@ -114,7 +115,7 @@ def _readme_date(readme: Path, label: str) -> date | None:
 
 def readme_label(decisions: str) -> str:
     """The README named relative to the repository root, never by an absolute path."""
-    return (Path(decisions).parent / "retros" / "README.md").as_posix()
+    return posixpath.normpath((Path(decisions).parent / "retros" / "README.md").as_posix())
 
 
 def last_retro_date(folder: Path, label: str) -> date | None:
@@ -175,21 +176,40 @@ def load_context(
     root = resolved.parent.parent if resolved.parent.name == ".factory" else Path.cwd()
     if not path.is_file():
         return None, root, []
-    prof, problems = profile_mod.load_profile(path)
-    return prof, root, [f"{path}: {p.path or '(file)'}: {p.message}" for p in problems]
+    label = profile_label(resolved, root)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        # The reason by class only: the message of an OSError repeats the path (D160).
+        return None, root, [f"{label}: (file): cannot read the file ({type(exc).__name__})"]
+    prof, problems = profile_mod.load_profile_text(text)
+    return prof, root, [f"{label}: {p.path or '(file)'}: {p.message}" for p in problems]
+
+
+def profile_label(resolved: Path, root: Path) -> str:
+    """The profile named relative to the repository root when it lies under it, else by its
+    file name only; never an absolute path, never `..` (D160)."""
+    try:
+        return resolved.relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return resolved.name
 
 
 def run_command(args: Any) -> int:
     today = args.today or datetime.now(UTC).date()
-    prof, root, problems = load_context(args.profile)
-    if problems:
-        for p in problems:
-            print(p, file=sys.stderr)
-        return 4
     try:
+        prof, root, problems = load_context(args.profile)
+        if problems:
+            for p in problems:
+                print(p, file=sys.stderr)
+            return 4
         due, why = decide(args.repo, prof, today, root)
     except NoVerdict as exc:
         print(f"no verdict: {exc}", file=sys.stderr)
+        return 4
+    except OSError as exc:  # D161: a stat or read error never prints a path, never exits 1
+        name = type(exc).__name__
+        print(f"no verdict: cannot read the profile or the retros folder ({name})", file=sys.stderr)
         return 4
     print(why)
     return 0 if due else 1

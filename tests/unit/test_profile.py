@@ -1,4 +1,7 @@
+import json
 from pathlib import Path
+
+import pytest
 
 from factory_tools.cli import main
 from factory_tools.profile import load_profile
@@ -95,3 +98,34 @@ def test_alias_bomb_loads_quickly(tmp_path: Path) -> None:
     _, problems = load_profile(f)
     assert time.monotonic() - start < 5
     assert any(p.path == "bogus" for p in problems)
+
+
+def _decisions(decisions: str) -> str:
+    return 'methodology: "1"\nowner_files:\n  decisions: ' + json.dumps(decisions) + "\n"
+
+
+@pytest.mark.parametrize(
+    "decisions",
+    [
+        "/x/D.md", "C:/x/D.md", "c:D.md", "\\x\\D.md", "\\\\host\\share\\D.md", "//host/D.md",
+        "../D.md", "..\\D.md", "a/../../D.md", "./../D.md", "a/./../..", "a\\..\\..\\D.md",
+    ],
+)  # fmt: skip
+def test_decisions_outside_the_repository_is_one_problem(tmp_path: Path, decisions: str) -> None:
+    _, problems = load(tmp_path, _decisions(decisions))
+    assert [p.path for p in problems] == ["owner_files.decisions"]
+    assert decisions not in problems[0].message
+
+
+@pytest.mark.parametrize(
+    "decisions",
+    ["D.md", "docs/factory/DECISIONS.md", "./a/D.md", "a/../D.md", "a/b/../../D.md",
+     "docs/a..b/D.md", "a\\b\\D.md", "a//D.md"],
+)  # fmt: skip
+def test_decisions_inside_the_repository_is_accepted(tmp_path: Path, decisions: str) -> None:
+    assert paths(tmp_path, _decisions(decisions)) == []
+
+
+def test_owner_file_path_is_not_checked_by_the_decisions_rule(tmp_path: Path) -> None:
+    text = 'methodology: "1"\nowner_files:\n  owner: /x/OWNER.md\n'
+    assert paths(tmp_path, text) == []

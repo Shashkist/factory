@@ -221,6 +221,8 @@ planning:
 
 Mapping with `decisions` (default `.factory/DECISIONS.md`) and `owner` (default `.factory/OWNER.md`): the decisions and owner files.
 
+`decisions` must be a path relative to the repository root that stays inside it (D160): an absolute path (POSIX `/...`, a drive `C:...`, a backslash or UNC root) or one whose `..` segments leave the root (`../x/DECISIONS.md`, `docs/../../x/DECISIONS.md`) is one problem on `owner_files.decisions`, from `profile check` and from every command that loads the profile. A `..` that stays inside (`docs/../docs/factory/DECISIONS.md`) is accepted. Each repository's retros folder sits beside its decisions file in that repository's own clone, so a decisions file outside the repository has no use.
+
 ```yaml
 owner_files:
   decisions: docs/factory/DECISIONS.md
