@@ -602,6 +602,17 @@ def _previous(
     return done[-1][2].name, sorted(actions.values(), key=lambda a: (a["issue"], a["repo"].lower()))
 
 
+def _report_head(folder: Path, report: str | None) -> str | None:
+    """The ``head:`` sha near the top of a report, None when it has none."""
+    if report is None:
+        return None
+    for line in _read(folder / report).splitlines()[:15]:
+        m = re.fullmatch(r"head:\s*([0-9a-f]{40})\s*", line)
+        if m:
+            return m.group(1)
+    return None
+
+
 def _lookup(facts: dict[str, Any], path: str) -> float | None:
     node: Any = facts
     for part in path.split("."):
@@ -660,12 +671,14 @@ def collect(
     folder = root / Path(owned.decisions).parent / "retros"
     states = {i["number"]: str(i.get("state", "")).lower() for i in listed}
     report, actions = _previous(folder, since, states, lambda r, n: _state(r, n), repo)
+    head = _report_head(folder, report)
     for a in actions:
         v = a["verify_by"]
         v["current"] = _lookup(facts, v["metric"])
         v["met"] = None if v["current"] is None else _OPS[v["op"]](v["current"], v["value"])
     facts["previous_retro"] = {
         "report": report,
+        "head": head,
         "actions_open": sum(1 for a in actions if a["state"] == "open"),
         "actions_closed": sum(1 for a in actions if a["state"] == "closed"),
         "actions": actions,
