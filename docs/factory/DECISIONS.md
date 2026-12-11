@@ -2549,3 +2549,5 @@ Decides: #464 design (key shape, placeholders, failure rules)
 **Revert.** Go back to the working directory's profile (D165 as written).
 
 Decides: #464 review round 1 findings 1-4
+
+**Amendment 1 (2026-12-11, pass lf-q7w2, from the exam-writer of the -3 branch).** "Source" read strictly would stop the hooks of every older #464 exam case, which runs from a folder with a profile and no repositories list. To keep those cases as strict as they are, the rule is: **when the repositories list has an entry for the target repository, that entry decides** (its clone's profile, or no hooks); **when it has none (or there is no list), the working directory's profile, or the one named by `--profile`, applies** as in D165. The working directory's hooks are never asked about a repository that has a list entry. The hook timeout can be shortened with the environment variable `LF_CLAIM_HOOK_TIMEOUT` (seconds, a float; default 60), pinned by the exam for its timeout case and named in `docs/tools.md`.
