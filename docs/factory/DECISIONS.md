@@ -2537,3 +2537,15 @@ Note: e-sign's `scripts/issue_lock.py` and `claims.py` share the comment marker 
 **Revert.** Remove the `claim_hooks` key from the profile schema and the hook calls in `claims.py` and `pick.py`.
 
 Decides: #464 design (key shape, placeholders, failure rules)
+
+## D166 · #464: a repository's claim hooks come from that repository's own profile, found through the repositories list (amends D165)
+
+**Decision (2026-12-11, pass lf-q7w2).** Review round 1 of #509 found that the hooks were read from the working directory's profile. A manager runs `pick` and `claim <n> --repo <other>` from its own checkout, so another repository's hooks never ran, and the working directory's `status` hook was asked about other repositories' issue numbers. Amendments to D165:
+- **Source.** For `claim`, `heartbeat`, `release` and each repository that `pick` lists, the hooks come from **that repository's profile**: `.factory/factory.yaml` under the `clone` path of its entry in the repositories list. They run with that clone as the working directory. The working directory's own profile is used only when the target repository is the working directory's own `origin` and the list has no entry for it. A repository with no list entry, no `clone`, a missing clone folder or no profile has no hooks (today's behaviour). One line on stderr names the missing piece when the folder is missing, and nothing is printed when there is simply no `claim_hooks` key.
+- **Timeout is a ceiling.** The hook runs with `stdin`, `stdout` and `stderr` set to `subprocess.DEVNULL` (its output was never read), so a child process that holds a pipe cannot keep the Factory waiting past the 60 s timeout after the kill.
+- **A failed claim hook never leaves a live claim.** When the Factory cannot find its own new claim comment to delete (both read-backs missed it), it reads the comments again and retracts this session's newest unreleased claim. If it still cannot confirm, it says so on stderr ("withdrawal not confirmed") instead of "is not claimed". Either way, the exit is 1.
+- **One parse path.** The runtime reads the hooks from the validated profile object (`ShippingProfile.claim_hooks`) and does not parse the YAML a second time.
+**Alternatives.** A `--profile` flag on every claim command: the caller then has to know each clone, which is what the repositories list is for. Run the working directory's hooks for every repository: this is the defect itself.
+**Revert.** Go back to the working directory's profile (D165 as written).
+
+Decides: #464 review round 1 findings 1-4
