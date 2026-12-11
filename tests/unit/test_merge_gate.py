@@ -923,5 +923,4 @@ def test_re_approved_pair_must_come_from_one_pr():
     first, second = _v("APPROVE", a, base), _v("APPROVE", b, base)
     assert merge_gate._re_approved(first, second, [a, b], None, True)
     assert not merge_gate._re_approved(first, second, [a, b], None, False)
-    assert not merge_gate._reapproves(first, _v("APPROVE", b, a), False)
-    assert merge_gate._reapproves(first, _v("APPROVE", b, a), True)
+    assert merge_gate._reapproves(first, _v("APPROVE", b, a))

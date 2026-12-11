@@ -978,14 +978,12 @@ def _differ(a: str, b: str) -> bool:
     return not (a.startswith(b) or b.startswith(a))
 
 
-def _reapproves(
-    v: tuple[int, str, str, str], nxt: tuple[int, str, str, str], same_pr: bool = True
-) -> bool:
+def _reapproves(v: tuple[int, str, str, str], nxt: tuple[int, str, str, str]) -> bool:
     """An APPROVE followed by an APPROVE whose rebase marker names the same commit.
 
-    D159: the two shas must differ, and both verdicts must come from one PR (`same_pr`).
+    D159: the two shas must differ. The chain may cross a replaced PR (D95).
     """
-    if not same_pr or v[1] != "APPROVE" or nxt[1] != "APPROVE" or not nxt[3]:
+    if v[1] != "APPROVE" or nxt[1] != "APPROVE" or not nxt[3]:
         return False
     return _differ(v[2], nxt[2]) and (v[2].startswith(nxt[3]) or nxt[3].startswith(v[2]))
 
@@ -1631,8 +1629,7 @@ def decide(
             one = (id(v) in mine) == (id(nxt) in mine)
             again.append(_re_approved(v, nxt, oids, after, one) and not (again and again[-1]))
         for (v, nxt), re in zip(zip(tail, tail[1:], strict=False), again, strict=True):
-            one = (id(v) in mine) == (id(nxt) in mine)
-            if v[1] != "CHANGES" and not (re or _reapproves(v, nxt, one)):
+            if v[1] != "CHANGES" and not (re or _reapproves(v, nxt)):
                 reasons.append(f"review round {v[0]} was not a CHANGES verdict, more followed")
         for (a, b), re in zip(zip(tail, tail[1:], strict=False), again, strict=True):
             if b[0] <= a[0] and not re:
