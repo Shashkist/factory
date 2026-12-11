@@ -747,3 +747,60 @@ def test_the_security_command_comes_before_the_report_skeleton_in_step_1(path: P
                 if x.startswith("1. If the newest report"))  # fmt: skip
     assert step.index("retro security") < step.index("retro report init")
     assert "--facts" in step[: step.index("retro report init")]
+
+
+# ---- D164: the tag window ends at HEAD, and the writes are all-or-nothing ---------------------
+
+D_TAG_AFTER_HEAD = "2026-11-22T10:00:00+00:00"  # after c (D4), before d (D5)
+
+
+def test_a_tag_made_after_the_last_commit_is_reported_once_by_the_next_retro(
+    tmp_path: Path,
+) -> None:
+    repo = Repo(tmp_path)
+    _, b, c = three_commits(repo)
+    repo.git("tag", "-a", "late", "-m", f"cut {TOKEN_A}", c, date=D_TAG_AFTER_HEAD)
+    first = ok(window_run(repo, "--since", b))  # head is c, the tag is dated after it
+    assert tag_findings(first) == [], first.lines
+    assert_no_value(first, TOKEN_A)
+    repo.commit({"README.md": "d\n"}, D5)  # the next window ends after the tag
+    second = ok(window_run(repo, "--since", c))
+    assert len(tag_findings(second)) == 1, second.lines
+    assert_no_value(second, TOKEN_A)
+
+
+def test_a_tag_dated_at_the_head_commit_is_in_that_window_and_not_the_next(
+    tmp_path: Path,
+) -> None:
+    repo = Repo(tmp_path)
+    _, b, c = three_commits(repo)
+    repo.git("tag", "-a", "edge", "-m", f"cut {TOKEN_B}", c, date=D4)  # D4 is c's committer time
+    first = ok(window_run(repo, "--since", b))
+    assert len(tag_findings(first)) == 1, first.lines
+    repo.commit({"README.md": "d\n"}, D5)
+    second = ok(window_run(repo, "--since", c))
+    assert tag_findings(second) == [], second.lines
+    assert_no_value(first, TOKEN_B)
+    assert_no_value(second, TOKEN_B)
+
+
+def test_a_failing_candidates_target_leaves_the_facts_files_unchanged(tmp_path: Path) -> None:
+    repo, start = unpinned_window(tmp_path / "repo")
+    out = tmp_path / "out"
+    out.mkdir()
+    facts = out / "retro-facts.json"
+    md = out / "retro-facts.md"
+    good = {"metric": METRIC, "op": "==", "value": 0, "current": None, "met": None}
+    facts.write_text(json.dumps(facts_with(good), indent=2) + "\n", encoding="utf-8")
+    md.write_text("# Retro facts\n\n| metric | value |\n|---|---|\n| ci.runs | 7 |\n", "utf-8")
+    facts_before, md_before = facts.read_bytes(), md.read_bytes()
+    tree_before = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
+    missing = tmp_path / "no-such-dir" / "c.json"
+    r = window_run(
+        repo, "--since", start, "--facts", str(facts), "--candidates", str(missing)
+    )
+    clean_refusal(r, tmp_path, "no-such-dir")
+    assert facts.read_bytes() == facts_before  # the merge was not written
+    assert md.read_bytes() == md_before
+    tree_after = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
+    assert tree_after == tree_before  # no file or directory was created
