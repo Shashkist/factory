@@ -189,6 +189,22 @@ sensors:
   - {id: has-title, pattern: "docs/*.md", mode: blocking, require: "^# "}
 ```
 
+### `claim_hooks`
+
+Optional (D165). For a repository that has its own issue-claim system: commands the Factory runs next to its own claim, so the two systems agree on who holds an issue. A mapping with these optional keys, each a command template (a non-empty string); any other key is an error:
+
+- `claim`: runs after the Factory's own claim comment is posted. A non-zero exit, a timeout or a command that cannot start means the repository says the issue is taken: the Factory withdraws its own claim, prints one line and `claim` exits 1.
+- `heartbeat`: runs after `factory-tools heartbeat`; a failure is one stderr line, `claim hook heartbeat failed: exit <n>`, and nothing else changes.
+- `release`: runs after `factory-tools release`; a failure is one such stderr line and the release stands.
+- `status`: `factory-tools pick` runs it for each candidate issue before listing it: exit 0 keeps the issue, exit 1 leaves it out, any other exit, a timeout or a command that cannot start leaves it out with one stderr line (fail closed). Name the repository with `--repo` so the hook is asked about that repository's issues only.
+
+A template is split into arguments first, with POSIX `shlex` rules, then the placeholders `{issue}`, `{session}`, `{branch}`, `{worktree}`, `{step}` and `{reason}` are filled into each argument. The command runs without a shell (a step text with quotes or `;` stays one argument), in the repository clone (the folder above the profile's `.factory` folder), and is stopped after 60 s. A placeholder the command has no value for is the empty string (for example `{reason}` on `claim`). `{worktree}` is the new `--worktree` argument of `claim` and `heartbeat`, by default the working directory. An unknown placeholder, an empty or non-string value is a `profile check` problem on `claim_hooks.<key>`; the profile loader never runs a hook. Without the key nothing changes.
+
+```yaml
+claim_hooks:
+  claim: "python scripts/issue_lock.py claim {issue} --session {session} --branch {branch} --worktree {worktree} --step '{step}'"
+```
+
 ## `research_hints`
 
 List of strings: places to look when a design question needs research. Default: `[]`.

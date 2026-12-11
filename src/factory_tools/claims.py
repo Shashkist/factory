@@ -42,6 +42,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from factory_tools import claim_hooks
+
 NL = chr(10)
 
 Run = Callable[[list[str]], str]
@@ -492,6 +494,28 @@ def _reserved(claims: list[tuple[Claim, int | None]]) -> list[str]:
     return out
 
 
+def _hook_values(
+    args: Any, branch: str | None = None, step: str | None = None, with_worktree: bool = False
+) -> dict[str, str]:
+    """The placeholder values of a claim hook; a value the command lacks is empty."""
+    worktree = (getattr(args, "worktree", None) or os.getcwd()) if with_worktree else ""
+    return {
+        "issue": str(args.number), "session": args.session, "branch": branch or "",
+        "worktree": worktree, "step": step or "", "reason": getattr(args, "reason", None) or "",
+    }
+
+
+def _after_hook(args: Any, name: str, values: dict[str, str]) -> None:
+    """Run the hook that follows a heartbeat or a release: a failure is one stderr line."""
+    hook = claim_hooks.for_args(args, name)
+    if hook:
+        failed = claim_hooks.run(hook[0], values, hook[1])
+        if failed != 0:
+            print(
+                "claim hook " + name + " failed: " + claim_hooks.describe(failed), file=sys.stderr
+            )
+
+
 def cmd_claim(args: Any, run: Run = _run) -> int:
     run = scoped(run, getattr(args, "repo", None))
     claims = find_all_claims(args.number, run)
@@ -633,6 +657,22 @@ def cmd_claim(args: Any, run: Run = _run) -> int:
 
     # I hold the issue: my older unreleased comments must not come back later.
     _retract_older(args.number, claims_now, args.session, mine[1], "superseded", run)
+    hook = claim_hooks.for_args(args, "claim")
+    if hook:
+        values = _hook_values(args, args.branch, args.step, with_worktree=True)
+        failed = claim_hooks.run(hook[0], values, hook[1])
+        if failed != 0:
+            # The repository's own system says the issue is taken: withdraw the own claim.
+            if mine[1] is not None:
+                write_comment(
+                    args.number, retraction(args.session, "claim hook failed"), mine[1], run
+                )
+            print(
+                "claim hook claim failed: " + claim_hooks.describe(failed) + "; #"
+                + str(args.number) + " is not claimed.",
+                file=sys.stderr,
+            )
+            return 1
     run(
         [
             "issue",
@@ -691,6 +731,10 @@ def cmd_heartbeat(args: Any, run: Run = _run) -> int:
         else:
             existing.pop("blocked", None)
     write_comment(args.number, render(existing), comment_id, run)
+    _after_hook(
+        args, "heartbeat",
+        _hook_values(args, existing.get("branch"), args.step, with_worktree=True),
+    )
     print(
         "#" + str(args.number) + " heartbeat " + existing["heartbeat"]
         + (" [held]" if existing.get("blocked") else "")
@@ -756,6 +800,7 @@ def cmd_release(args: Any, run: Run = _run) -> int:
         _retract_older(args.number, read, args.session, comment_id, args.reason or "", run)
     # The inverse of `claim`: the issue goes back to the pool (`pick` lists ready issues).
     _release_labels(args.number, read, {args.session, str(existing.get("session"))}, args, run)
+    _after_hook(args, "release", _hook_values(args))
     print("#" + str(args.number) + " released")
     return 0
 
@@ -1185,6 +1230,7 @@ def add_commands(sub: Any) -> None:
     h = sub.add_parser("heartbeat", help="say you are still here, and what you are doing")
     common(h)
     h.add_argument("--step")
+    h.add_argument("--worktree", help="for the heartbeat hook (default: the working directory)")
     # Tri-state: absent leaves the flag alone, so an ordinary heartbeat does
     # not silently clear a block. Only an explicit flag moves it.
     h.add_argument(
