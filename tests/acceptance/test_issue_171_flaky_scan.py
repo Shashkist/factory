@@ -615,13 +615,6 @@ def test_a_job_that_failed_twice_before_passing_on_the_third_attempt_is_one_flak
     assert "CI / unit" not in {t for t, v in w.by_test().items() if v["action"] != "none"}
 
 
-def filler(h: Hist, count: int, first_day: int = 22) -> None:
-    """`count` green runs, every one inside the window, each on its own SHA."""
-    for k in range(count):
-        at = f"2026-11-{first_day + k % 9:02d}T{(k // 9) % 24:02d}:{(k // 216) % 60:02d}:00Z"
-        h.add(1000 + k, "Docs", f"q{k}", "main", at, x="success")
-
-
 def one_day_filler(h: Hist, count: int, day: str = "11-26") -> None:
     """`count` green runs, all on ONE day inside the window (D140), each on its own SHA."""
     for k in range(count):
