@@ -2419,7 +2419,7 @@ Decides: #481 round 4
 
 **Decision (2026-12-11, pass lf-r3k8).** Round 2 of #490 (CHANGES at 14f7fb8, the last round by the limit) found two fail-open paths where main crashes (and so fails closed) and the branch printed MERGE:
 1. A replaced PR whose own `createdAt` is present but not a readable ISO 8601 string (for example the int `20261124` or `null`) is a read failure of that replaced PR: `replaced PR #<n> cannot be read: ...` past the limit, as D154 item 1. A missing `createdAt` key stays as today (sorted as `""`, first), because older exam fixtures serve none; that ordering goes to a follow-up issue.
-2. The PR's own comments are checked as a replaced PR's are (`_checked_comments`): a malformed comment list, author or body, or an own verdict without a readable `createdAt`, is a HOLD reason `the comments of this PR cannot be read: ...`, never a reordering of the verdicts.
+2. The PR's own comments are checked as a replaced PR's are (`_checked_comments`): a malformed comment list, author or body, or an own verdict whose `createdAt` is present but not a readable ISO 8601 time (null, an int, a bad string), is a HOLD reason `the comments of this PR cannot be read: ...`, never a reordering of the verdicts. `comments: null` and an own verdict with no `createdAt` key read as before (older exam fixtures serve them; no verdict, or list order).
 **Why.** Both are malformed answers; the sort used `str(... or "")`, so a bad time moved a verdict to the front and could turn the latest CHANGES into an APPROVE. Holding is the safe side and matches D154.
 **Alternatives.** Sort a bad time last (still reorders verdicts silently); drop the comment (a lost CHANGES verdict reads as MERGE).
 **Revert.** Revert the #431 squash commit; D154 applies as before.
