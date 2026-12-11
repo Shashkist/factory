@@ -589,13 +589,13 @@ def page(html: str, slug: str) -> str:
     return html
 
 
-HUB_URL_RE = re.compile(r"https://[A-Za-z0-9.-]+")  # an origin only
+HUB_URL_RE = re.compile(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?")  # an origin only
 HUB_KEY_RE = re.compile(r"sb_publishable_[A-Za-z0-9_-]+")  # publishable only
-CSP_SELF = "default-src 'self'"
+CSP_TAG = """<meta http-equiv="Content-Security-Policy" content="default-src 'self'">"""
 
 
 def hub_config(url: str, key: str) -> dict[str, str] | None:
-    """The hub.json content, or None when the origin or the publishable key is unsafe or unset."""
+    """The Hub origin and publishable key, or None when either is unset or unsafe."""
     url, key = url.strip().rstrip("/"), key.strip()
     if HUB_URL_RE.fullmatch(url) is None or HUB_KEY_RE.fullmatch(key) is None:
         return None
@@ -603,10 +603,17 @@ def hub_config(url: str, key: str) -> dict[str, str] | None:
 
 
 def hub_page(html: str, hub: dict[str, str] | None) -> str:
-    """index.html whose CSP also lets the page connect to the Hub origin (else unchanged)."""
-    if hub is None:
+    """index.html whose CSP lets the page reach the Hub origin and that carries the address and key
+    as two meta tags (else unchanged)."""
+    if hub is None or CSP_TAG not in html:
         return html
-    return html.replace(CSP_SELF, f"{CSP_SELF}; connect-src 'self' {hub['url']}", 1)
+    policy = f"default-src 'self'; connect-src 'self' {hub['url']}"
+    wide = CSP_TAG.replace("default-src 'self'", policy)
+    tags = (
+        f'<meta name="factory-hub-url" content="{hub["url"]}">\n'
+        f'<meta name="factory-hub-key" content="{hub["publishable_key"]}">'
+    )
+    return html.replace(CSP_TAG, wide + "\n" + tags, 1)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -640,6 +647,4 @@ def main(argv: list[str] | None = None) -> int:
         os.environ.get("FACTORY_HUB_URL", ""), os.environ.get("FACTORY_HUB_PUBLISHABLE_KEY", "")
     )
     (out / "index.html").write_bytes(hub_page(page(html, slug), hub).encode("utf-8"))
-    if hub is not None:
-        (out / "hub.json").write_text(json.dumps(hub) + "\n", encoding="utf-8")
     return 0

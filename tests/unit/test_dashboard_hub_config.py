@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-
 import pytest
 
 from factory_tools.dashboard import snapshot
@@ -13,7 +11,7 @@ KEY = "sb_publishable_unitkey_1"
 HTML = '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'">'
 
 
-def test_a_hub_origin_and_publishable_key_give_the_hub_json():
+def test_a_hub_origin_and_publishable_key_give_the_config():
     want = {"url": "https://abc.supabase.co", "publishable_key": KEY}
     assert hub_config(" https://abc.supabase.co/ ", KEY) == want
 
@@ -42,18 +40,26 @@ def test_csp_gains_the_hub_origin_only_with_a_hub():
     assert "unsafe" not in page
 
 
-def test_build_writes_hub_json_only_when_configured(tmp_path, monkeypatch):
+def test_page_carries_the_two_meta_tags_with_the_hub():
+    hub = {"url": "https://abc.supabase.co", "publishable_key": KEY}
+    page = hub_page(HTML, hub)
+    assert '<meta name="factory-hub-url" content="https://abc.supabase.co">' in page
+    assert f'<meta name="factory-hub-key" content="{KEY}">' in page
+    assert "<meta" not in hub_page(HTML, None).replace(HTML, "")
+
+
+def test_build_writes_the_tags_only_when_configured_and_no_hub_json(tmp_path, monkeypatch):
     repos = tmp_path / "repos.yaml"
     repos.write_text("[]\n", encoding="utf-8")
     for var in ("FACTORY_HUB_URL", "FACTORY_HUB_PUBLISHABLE_KEY"):
         monkeypatch.delenv(var, raising=False)
     args = ["build", "--repos", str(repos), "--fixtures", str(tmp_path), "--out"]
     snapshot.main([*args, str(tmp_path / "a")])
-    assert not (tmp_path / "a" / "hub.json").exists()
+    assert "factory-hub" not in (tmp_path / "a" / "index.html").read_text(encoding="utf-8")
     monkeypatch.setenv("FACTORY_HUB_URL", "https://abc.supabase.co")
     monkeypatch.setenv("FACTORY_HUB_PUBLISHABLE_KEY", KEY)
     snapshot.main([*args, str(tmp_path / "b")])
-    written = json.loads((tmp_path / "b" / "hub.json").read_text(encoding="utf-8"))
-    assert written["url"] == "https://abc.supabase.co"
+    assert not (tmp_path / "b" / "hub.json").exists()
     built = (tmp_path / "b" / "index.html").read_text(encoding="utf-8")
     assert "connect-src 'self' https://abc.supabase.co" in built
+    assert 'name="factory-hub-key"' in built

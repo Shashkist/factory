@@ -1027,7 +1027,7 @@ document.addEventListener("visibilitychange", function () { if (!document.hidden
 setInterval(load, 5 * 60 * 1000);
 setInterval(showAge, 5 * 1000);
 
-// ---- Hub sign-in (#438): only when hub.json names a Hub. The page holds the publishable key and the member's own session. ----
+// ---- Hub sign-in (#438): only when the page carries the Hub meta tags. The page holds the publishable key and the member's own session. ----
 
 var HUB_SESSION = "factory-hub-session";
 var HUB_ID = /^[0-9a-f-]{8,64}$/i;
@@ -1060,7 +1060,7 @@ function hubFromHash() {   // the Hub sends the person back with the tokens in t
 
 function hubRead(table, query, token) {
   return fetch(hub.url + "/rest/v1/" + table + "?" + query, {
-    headers: { apikey: hub.publishable_key, Authorization: "Bearer " + token, "Accept-Profile": "factory" },
+    headers: { apikey: hub.anonKey, Authorization: "Bearer " + token, "Accept-Profile": "factory" },
   }).then(function (r) {
     if (!r.ok) throw new Error(table + ": HTTP " + r.status);
     return r.json();
@@ -1128,9 +1128,12 @@ function hubStart() {
   hubProjects(body, s.access_token);
 }
 
-fetch("hub.json", { cache: "no-store" })
-  .then(function (r) { return r.ok ? r.json() : null; })
-  .then(function (c) {
-    if (c && /^https:\/\/[^\/?#]+$/.test(S(c.url)) && S(c.publishable_key)) { hub = c; hubFromHash(); hubStart(); }
-  })
-  .catch(function () { /* no Hub: today's page */ });
+function metaContent(name) {
+  var m = document.querySelector('meta[name="' + name + '"]');
+  return m ? S(m.getAttribute("content")) : "";
+}
+
+(function () {   // no tags (production until the Hub exists): today's page, no sign-in
+  var url = metaContent("factory-hub-url"), key = metaContent("factory-hub-key");
+  if (/^https:\/\/[^\/?#]+$/.test(url) && key) { hub = { url: url, anonKey: key }; hubFromHash(); hubStart(); }
+})();
