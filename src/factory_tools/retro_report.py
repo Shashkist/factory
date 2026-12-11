@@ -148,7 +148,7 @@ def run_init(args: Any) -> int:
         except (OSError, ValueError) as exc:
             return _usage(f"retro report init: cannot use --flaky {args.flaky}: {exc}")
         scan = facts["flaky"]
-        tests = scan.get("tests", []) if isinstance(scan, dict) else []
+        tests = scan.get("tests") if isinstance(scan, dict) else None
         if not isinstance(tests, list) or not all(isinstance(t, dict) for t in tests):
             return _usage(
                 f"retro report init: cannot use --flaky {args.flaky}: "

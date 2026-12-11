@@ -408,19 +408,15 @@ def scan(
 ) -> dict[str, Any]:
     gh = retro_collect._gh
     default = _default_branch(repo)
-    listed_runs: list[dict[str, Any]] = []
-    for n in range((today - since).days + 1):
-        day = since + timedelta(days=n)
-        got = gh(
-            "run", "list", "-R", repo, "--created", day.isoformat(), "--limit", LIMIT,
-            "--json", RUN_FIELDS,
-        )  # fmt: skip
-        if len(got) >= int(LIMIT):
+    days = [since + timedelta(days=n) for n in range((today - since).days + 1)]
+    per_day = retro_collect.list_runs(repo, days, RUN_FIELDS)
+    for day, got in zip(days, per_day, strict=True):
+        if retro_collect._capped(got):
             raise retro.NoVerdict(
                 f"the run listing of {day.isoformat()} is truncated at {LIMIT} runs: "
                 "runs may be missing, the day is too busy to scan"
             )
-        listed_runs.extend(got)
+    listed_runs = retro_collect.merged(per_day)
     runs = [r for r in listed_runs if (d := _day(r.get("createdAt"))) and since <= d <= today]
     groups = candidate_groups(runs)
     keys = sorted(
