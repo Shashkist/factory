@@ -109,19 +109,23 @@ def _error_lines(facts: dict[str, Any]) -> list[str]:
     ]
 
 
-def _head_lines() -> list[str]:
-    """``head: <sha>`` of the checkout the command runs in; none outside git."""
+def _head_lines(root: Path | None = None) -> list[str]:
+    """``head: <sha>`` of the checkout at the profile root; none outside git."""
     try:
-        r = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True)
+        r = subprocess.run(
+            ["git", "-C", str(root or Path.cwd()), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+        )
     except OSError:
         return []
     sha = r.stdout.strip()
     return [f"head: {sha}"] if r.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", sha) else []
 
 
-def render(repo: str, day: date, facts: dict[str, Any]) -> str:
+def render(repo: str, day: date, facts: dict[str, Any], root: Path | None = None) -> str:
     out = [
-        f"# Retro {day.isoformat()}", "", "status: unfinished", *_head_lines(), f"repo: {repo}",
+        f"# Retro {day.isoformat()}", "", "status: unfinished", *_head_lines(root), f"repo: {repo}",
         f"period: {facts.get('since')} to {facts.get('until')}", "",
     ]  # fmt: skip
     for i, title in enumerate(TITLES, 1):
@@ -154,7 +158,7 @@ def run_init(args: Any) -> int:
                 f"retro report init: cannot use --flaky {args.flaky}: "
                 "tests is not a list of objects"
             )
-    text = render(args.repo, args.date, facts)
+    text = render(args.repo, args.date, facts, retro.load_context(args.profile)[1])
     if args.dry_run:
         print(text)
         return 0

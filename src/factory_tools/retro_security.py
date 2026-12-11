@@ -1,10 +1,12 @@
 """``factory-tools retro security``: the security pass of a retrospective (spec section 20, item 6).
 
-Offline and read-only: reads the commits of a window with ``git`` (never ``gh``), an optional
-dependency audit and an optional guard log. Writes no file. A secret is reported by file, line and
-rule only: never the value, a part of it or a hash. Every piece of text copied from the repository
-into the output (a path, a rule taken from a workflow, a name from an audit) passes the same secret
-filter as file content; git's own error text and the command-line argument are never printed.
+Offline: reads the commits of a window with ``git`` (never ``gh``), an optional dependency audit
+and an optional guard log. Writes a file only when ``--facts`` or ``--candidates`` is given
+(``retro-facts.json``, and the ``retro-facts.md`` beside it, and the candidates file). A secret
+is reported by file, line and rule only: never the value, a part of it or a hash. Every piece of
+text copied from the repository into the output (a path, a rule taken from a workflow, a name
+from an audit) passes the same secret filter as file content; git's own error text and the
+command-line argument are never printed.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from typing import Any
 
 import yaml
 
-from factory_tools.retro_collect import _OPS
+from factory_tools.retro_collect import _OPS, JSON_NAME, MD_NAME, _lookup, render
 
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _WORKFLOW = re.compile(
@@ -86,11 +88,12 @@ def _safe(value: Any, placeholder: str = "redacted") -> str:
     return re.sub(r"\s+", "_", text.strip()) or "_"
 
 
-def _window(since: str) -> tuple[str | None, date]:
+def _window(since: str) -> tuple[str | None, date, int]:
     """The base of the range (None: all of HEAD's history) and the start date of the window.
 
-    The range is the commits reachable from HEAD and not from the base. A ref is its own base; for
-    a date the base is the newest commit on HEAD's first-parent line committed before that date.
+    The third value is the start as a unix time. The range is the commits reachable from HEAD and
+    not from the base. A ref is its own base; for a date the base is the newest commit on HEAD's
+    first-parent line committed before that date.
     """
     if since.startswith("-"):
         raise NoVerdict("unknown start of the window")
@@ -104,13 +107,15 @@ def _window(since: str) -> tuple[str | None, date]:
         for row in rows:
             sha, _, stamp = row.partition(" ")
             if stamp.isdigit() and int(stamp) < floor:
-                return sha, start
-        return None, start
+                return sha, start, floor
+        return None, start, floor
     rev = _text(_git("rev-parse", "--verify", "-q", f"{since}^{{commit}}", ok=(0, 1, 128))).strip()
     if not rev:
         raise NoVerdict("unknown start of the window")
-    stamp = _text(_git("show", "-s", "--format=%cI", rev)).strip()
-    return rev, datetime.fromisoformat(stamp).astimezone(UTC).date()
+    stamp = _text(_git("show", "-s", "--format=%ct", rev)).strip()
+    if not stamp.isdigit():
+        raise NoVerdict("unknown start of the window")
+    return rev, datetime.fromtimestamp(int(stamp), UTC).date(), int(stamp)
 
 
 def secret_rule(text: str) -> str | None:
@@ -258,17 +263,17 @@ class _Blobs:
         return self._cache[sha]
 
 
-def _changes(sha: str, parent: str | None) -> dict[str, tuple[str, str, str, str]]:
-    """``path -> (old blob, new blob, status letter, new mode)`` between a parent and a commit."""
+def _changes(sha: str, parent: str | None) -> dict[str, tuple[str, str, str, str, str]]:
+    """``path -> (old blob, new blob, status letter, new mode, old mode)`` of a commit."""
     args = ["diff-tree", "-z", "-r", "--no-renames", "--no-commit-id"]
     args += [parent, sha] if parent else ["--root", sha]
     tokens = _text(_git(*args)).split("\0")
-    out: dict[str, tuple[str, str, str, str]] = {}
+    out: dict[str, tuple[str, str, str, str, str]] = {}
     i = 0
     while i < len(tokens) - 1:
         if tokens[i].startswith(":"):
             f = tokens[i][1:].split(" ")
-            out[tokens[i + 1]] = (f[2], f[3], f[4][:1], f[1])
+            out[tokens[i + 1]] = (f[2], f[3], f[4][:1], f[1], f[0])
             i += 2
         else:
             i += 1
@@ -296,7 +301,7 @@ def _is_composite(doc: dict[Any, Any] | None) -> bool:
     return isinstance(runs, dict) and runs.get("using") == "composite"
 
 
-def _not_judged(path: str, ents: list[tuple[str, str, str, str]], blobs: _Blobs) -> bool:
+def _not_judged(path: str, ents: list[tuple[str, str, str, str, str]], blobs: _Blobs) -> bool:
     """A changed workflow that does not parse, or a composite outside ``.github/actions/``."""
     if any(e[2] == "D" for e in ents):
         return False
@@ -315,7 +320,7 @@ def _scan_commit(
         ents = [c[path] for c in per_parent]
         shown = _safe(path, _PATH_PLACEHOLDER)
         rule = secret_rule(path)
-        if any(e[3] == _SUBMODULE for e in ents):
+        if any(_SUBMODULE in (e[3], e[4]) for e in ents):
             if rule and all(e[2] == "A" for e in ents):
                 found.append(f"secret {_PATH_PLACEHOLDER} {rule}")
             continue
@@ -342,24 +347,31 @@ def _scan_commit(
     return found
 
 
-def _tag_findings(rng: str) -> list[str]:
-    """``secret tag-message <rule>`` per annotated tag whose target is in the range."""
-    window = set(_text(_git("rev-list", rng)).split())
-    fmt = "--format=%(objecttype) %(objectname) %(*objectname)"
+def _tag_findings(since: int) -> list[str]:
+    """``secret tag-message <rule>`` per annotated tag made at or after ``since`` (unix time).
+
+    A tag on a tag is peeled all the way: every message in the chain is read.
+    """
+    fmt = "--format=%(objecttype) %(objectname) %(taggerdate:unix)"
     rows = _text(_git("for-each-ref", fmt, "refs/tags")).splitlines()
     found = []
     for row in rows:
         kind, _, rest = row.partition(" ")
-        tag, _, target = rest.partition(" ")
-        if kind != "tag" or target not in window:
+        tag, _, made = rest.partition(" ")
+        if kind != "tag" or not made.isdigit() or int(made) < since:
             continue
-        message = _text(_git("cat-file", "tag", tag)).partition("\n\n")[2]
-        if rule := secret_rule(message):
-            found.append(f"secret tag-message {rule}")
+        seen: set[str] = set()
+        while tag and tag not in seen and len(seen) < 32:
+            seen.add(tag)
+            head, _, message = _text(_git("cat-file", "tag", tag)).partition("\n\n")
+            if rule := secret_rule(message):
+                found.append(f"secret tag-message {rule}")
+            fields = dict(line.partition(" ")[::2] for line in head.splitlines())
+            tag = fields.get("object", "") if fields.get("type") == "tag" else ""
     return found
 
 
-def scan_window(base: str | None) -> tuple[list[str], list[str]]:
+def scan_window(base: str | None, since: int = 0) -> tuple[list[str], list[str]]:
     """``(findings, not-judged lines)`` of the range."""
     blobs = _Blobs()
     known = _known_secret_names(base, blobs)
@@ -376,7 +388,7 @@ def scan_window(base: str | None) -> tuple[list[str], list[str]]:
         if rule:
             found.append(f"secret commit-message {rule}")
         found += _scan_commit(ids[0], ids[1:], known, blobs, skipped)
-    found += _tag_findings(rng)
+    found += _tag_findings(since)
     return list(dict.fromkeys(found)), list(dict.fromkeys(skipped))
 
 
@@ -452,7 +464,10 @@ def candidates(findings: list[str], visibility: str) -> list[dict[str, str]]:
 
 
 def merge_facts(current: dict[str, Any], head: str, findings: list[str]) -> str:
-    """The facts file text with the key ``security`` set (sorted keys, trailing newline)."""
+    """The facts file text with the key ``security`` set (sorted keys, trailing newline).
+
+    Raises ``ValueError`` for a security action without a usable ``op`` and ``value``.
+    """
     counts = count_kinds(findings)
     data = {**current, "security": {"head": head, "counts": counts}}
     prev = data.get("previous_retro")
@@ -460,13 +475,12 @@ def merge_facts(current: dict[str, Any], head: str, findings: list[str]) -> str:
         v = a.get("verify_by") if isinstance(a, dict) else None
         if not isinstance(v, dict) or not str(v.get("metric", "")).startswith("security."):
             continue
-        cur: Any = data["security"]
-        for part in str(v["metric"]).split(".")[1:]:
-            cur = cur.get(part) if isinstance(cur, dict) else None
-        if isinstance(cur, bool) or not isinstance(cur, int | float):
-            continue
+        value = v.get("value")
+        if v.get("op") not in _OPS or isinstance(value, bool) or not isinstance(value, int | float):
+            raise ValueError("--facts has a security action without a usable op and value")
+        cur = _lookup(data, str(v["metric"]))
         v["current"] = cur
-        v["met"] = _OPS[v["op"]](cur, v["value"])
+        v["met"] = None if cur is None else _OPS[v["op"]](cur, value)
     return json.dumps(data, sort_keys=True, indent=2) + "\n"
 
 
@@ -490,8 +504,8 @@ def run_command(args: Any) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     try:
-        base, start = _window(args.since)
-        findings, skipped = scan_window(base)
+        base, start, stamp = _window(args.since)
+        findings, skipped = scan_window(base, stamp)
         head = _text(_git("rev-parse", "HEAD")).strip() if args.facts else ""
         if args.audit:
             findings += read_audit(args.audit)
@@ -504,11 +518,24 @@ def run_command(args: Any) -> int:
     except NoVerdict as exc:
         print(f"no verdict: {exc}", file=sys.stderr)
         return 4
-    if args.facts:
-        Path(args.facts).write_text(merge_facts(current, head, findings), encoding="utf-8")
-    if args.candidates:
-        text = json.dumps(candidates(findings, args.visibility), indent=2) + "\n"
-        Path(args.candidates).write_text(text, encoding="utf-8")
+    try:
+        merged = merge_facts(current, head, findings) if args.facts else ""
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    try:
+        if args.facts:
+            facts = Path(args.facts)
+            facts.write_text(merged, encoding="utf-8")
+            if facts.name == JSON_NAME and (facts.parent / MD_NAME).is_file():
+                md = render(json.loads(merged))[1]
+                (facts.parent / MD_NAME).write_text(md, encoding="utf-8", newline="\n")
+        if args.candidates:
+            text = json.dumps(candidates(findings, args.visibility), indent=2) + "\n"
+            Path(args.candidates).write_text(text, encoding="utf-8")
+    except OSError:
+        print("error: cannot write the output file", file=sys.stderr)
+        return 2
     out = [*findings, *skipped, *guard, *(route(f, args.visibility) for f in findings)]
     sys.stdout.buffer.write(("\n".join(out) + "\n" if out else "").encode("utf-8"))
     return 0
