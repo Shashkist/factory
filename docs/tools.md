@@ -361,6 +361,7 @@ steps:
       GH_TOKEN: ${{ github.token }}
       FACTORY_APP_SLUG: ${{ vars.FACTORY_APP_SLUG }}
       FACTORY_APP_TOKENS: ${{ format('{{"acme":"{0}"}}', steps.mint.outputs.token) }}
+      FACTORY_PRIVATE_READ_TOKEN: ${{ secrets.FACTORY_PRIVATE_READ_TOKEN }}
       FACTORY_HUB_URL: ${{ vars.FACTORY_HUB_URL }}
       FACTORY_HUB_PUBLISHABLE_KEY: ${{ vars.FACTORY_HUB_PUBLISHABLE_KEY }}
 ```

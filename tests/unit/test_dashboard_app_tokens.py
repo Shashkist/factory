@@ -62,6 +62,15 @@ def test_page_writes_the_link_only_for_a_safe_slug():
         assert page(html, bad) == html
 
 
+def test_page_gives_the_link_an_id_the_connect_form_reads_only_with_a_slug():
+    # app.js takes the button label from #authorize-app for the connect body (#445, D162)
+    html = ">Connect repository</button>|Runner: waiting for the first live update...</p>"
+    out = page(html, "my-app-1")
+    assert out.count('id="authorize-app"') == 1
+    assert '<a id="authorize-app" class="btn"' in out and ">Authorize repository</a>" in out
+    assert "authorize-app" not in page(html, "")
+
+
 def test_deeply_nested_map_warns_instead_of_crashing(monkeypatch, capsys):
     monkeypatch.setenv(snapshot.MAP_VAR, "[" * 20000)  # under the 32767 limit of a Windows variable
     assert app_tokens() == {}
