@@ -2473,3 +2473,17 @@ in force · factory · 2026-12-11 · revertible
 **Why.** Both open shapes buy a past-limit round without a second reviewed commit or across two PRs; failing closed costs at most one more reviewer round, and no PR in history relied on either shape.
 **Alternatives.** Count a same-sha duplicate (lets a double-posted verdict stand in for a re-review); count pairs across a replaced PR (two PRs sharing one round label); drop `after` (the rule as written in D141 would then live only in the docs).
 **Revert.** Revert the #449 squash commit and its exam commits; D141 applies as before.
+
+## D160 · #451: the profile refuses a decisions path outside the repository; `retro due` never echoes an absolute profile path
+
+in force · factory · 2026-12-11 · revertible
+
+**Context.** Review round 1 of #448 (#339, D142): an absolute `owner_files.decisions` is accepted by the profile loader, so `retro due`'s README label (derived from it) prints an absolute path; a profile problem line echoes the `--profile` argument as given, absolute or not; the skill text does not yet say what D142 (3) says.
+**Decision.**
+1. The profile refuses an `owner_files.decisions` that is absolute (POSIX `/...`, a drive `C:...`, or a UNC/backslash root) or that climbs out of the repository root (a `..` segment that leaves it), with one problem line on `owner_files.decisions`, the way `areas` globs outside the repository are refused today (#2's exam). D142 (3) puts each repository's retro clock in that repository's own clone, so a decisions file outside it has no supported use. `owner_files.owner` is unchanged (not part of #451).
+2. A profile problem line printed by `retro due` names the profile relative to the repository root when the file lies under it (`.factory/factory.yaml`), else by its file name only; never the absolute argument.
+3. `plugin/skills/factory/SKILL.md` says the retros README is written and committed in that repository's own clone, on its default branch, one per repository, also for a second repository (D142 (3)).
+4. The #451 exam pins a whole `closedAt` timestamp whose UTC date falls on the `since` date (counted) and one whose local offset date is on `since` but whose UTC date is the day before (not counted).
+**Why.** Refusing at the profile is one rule for every command that reads the path, and matches the existing rule for `areas`; making an outside path relative would print `../..` labels that name nothing in the repository.
+**Alternatives.** Keep accepting absolute paths and print them relative to the root (works only inside the root; outside it the label is meaningless); strip the label to `README.md` (loses which folder).
+**Revert.** Revert the #451 squash commit and its exam commit; absolute decisions paths are accepted again.
