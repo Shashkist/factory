@@ -2436,3 +2436,14 @@ Decides: #431 round 3
 **Why.** A flake is a failure that passes on a retry of the same code; a re-run of a passed or cancelled run is a re-run for another reason (a deploy, a cancelled queue). Only the attempts API tells the two apart, and it costs one call per green re-run in the window (few).
 **Alternatives.** Count every green re-run and say why in D140 (inflates the metric with cancelled-queue re-runs); drop an unreadable attempt (hides a likely flake).
 **Revert.** Revert the #446 squash commit; D140's attempt rule applies again.
+
+## D157 · #438: the page finds the Hub through `hub.json`; no `hub.json` is today's page
+
+**Decision (2026-12-11, pass lf-r3k8).** The contract #438's exam (7c54b54) fixes, since the issue left it open:
+1. The page reads `hub.json` next to `snapshot.json`: `{url, publishable_key}`. When it is absent (production until O5), the page is today's page exactly: the same requests, no sign-in.
+2. Sign-in is Supabase Auth: buttons go to `<url>/auth/v1/authorize?provider=github|google&redirect_to=<page>`; the session is kept in localStorage `factory-hub-session` (`access_token`, `user.app_metadata.providers`).
+3. Signed in, the page reads `/rest/v1/{projects,members,repo_state,events}` with `apikey` = the publishable key, `Authorization: Bearer <user token>`, `Accept-Profile: factory`; the user's projects are those in their `members` rows, and RLS (D150) decides what each row shows. A private project shows in full through its event text (the #437 trigger keeps titles out of private `repo_state`). Signed out, the only Supabase call is a public `GET /rest/v1/...` with the publishable key.
+4. A user without the `github` provider sees "connecting a repository needs GitHub" (spec §18).
+**Why.** A runtime file keeps the key and address out of the built page and makes "not configured" a supported state (CLAUDE.md: absence degrades); the publishable key is public by design.
+**Alternatives.** Bake the address into the page at build time (a rebuild per project, and the exam could not prove the unconfigured page is unchanged); a session cookie (needs a server, against D136).
+**Revert.** Revert the #438 squash commit; with no `hub.json` deployed, the page is already today's.
