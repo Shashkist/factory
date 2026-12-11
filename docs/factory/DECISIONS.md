@@ -1621,6 +1621,9 @@ Decides: #456 round 2
 3. Items 5 and 6 of #354 (the #222 exam's unreadable-page cases naming the commit; the 120 s `Gate.command` timeout of its 100/105-commit cases, which five cases hit exactly on a loaded Windows laptop while CI passes them) are exam-only changes and go to #457 with the review round 1 notes; they do not block #354, whose code does not change those cases.
 Revert: with the #354 squash commit; item 2 of D116 then reads as before.
 
+**Amendment 3 (#457, pass lf-q4t8).** A file entry is read only when its `filename` is a string with a non-blank character and its `previous_filename`, when present, is such a string too (an empty or whitespace-only name holds); the hold cause is `a file entry is malformed`. `parents`, when present, must be a list of objects: a falsy non-list (`""`, `0`, `{}`, `false`, null) holds instead of reading as no parents; `parents: []` and a missing key read as before (#294). `str.strip()` also counts Unicode spaces such as U+00A0 as blank, so a commit adding a file named only that holds (the safe direction).
+Revert: with the #457 squash commit.
+
 ## D119 · #236: repos connect follow-ups 2
 in force · factory · 2026-12-04 · revertible
 
