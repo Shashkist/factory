@@ -176,7 +176,17 @@ def load_context(
     if not path.is_file():
         return None, root, []
     prof, problems = profile_mod.load_profile(path)
-    return prof, root, [f"{path}: {p.path or '(file)'}: {p.message}" for p in problems]
+    label = profile_label(resolved, root)
+    return prof, root, [f"{label}: {p.path or '(file)'}: {p.message}" for p in problems]
+
+
+def profile_label(resolved: Path, root: Path) -> str:
+    """The profile named relative to the repository root when it lies under it, else by its
+    file name only; never an absolute path, never `..` (D160)."""
+    try:
+        return resolved.relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return resolved.name
 
 
 def run_command(args: Any) -> int:

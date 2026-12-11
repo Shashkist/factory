@@ -299,6 +299,8 @@ class _Validator:
         owner = d.owner
         if "decisions" in m:
             decisions = self.string(m["decisions"], _join(path, "decisions"), True) or ""
+            if decisions and (msg := _inside_problem(decisions)) is not None:
+                self.err(_join(path, "decisions"), msg)
         if "owner" in m:
             owner = self.string(m["owner"], _join(path, "owner"), True) or ""
         return OwnerFiles(decisions=decisions, owner=owner)
@@ -463,6 +465,21 @@ def _glob_problem(glob: str) -> str | None:
         return "glob must be relative to the repository"
     if ".." in re.split(r"[/\\]", glob):
         return "glob must not contain a '..' segment"
+    return None
+
+
+def _inside_problem(rel: str) -> str | None:
+    """Why a path is not a relative path inside the repository root, else None (D160)."""
+    if _ABSOLUTE.match(rel):
+        return "must be relative to the repository root, not an absolute path"
+    depth = 0
+    for part in re.split(r"[/\\]", rel):
+        if part == "..":
+            depth -= 1
+            if depth < 0:
+                return "must stay inside the repository root (a '..' segment leaves it)"
+        elif part not in ("", "."):
+            depth += 1
     return None
 
 
