@@ -1351,10 +1351,10 @@ def _commit_files(run: claims.Run, repo: str | None, oid: str) -> dict[str, Any]
         if not isinstance(files, list):
             raise ValueError("a page has no files list")
         if not all(_is_file_entry(f) for f in files):
-            raise ValueError("a file entry has no file name")
+            raise ValueError("a file entry is malformed")
         merged.extend(files)
         if parents is None and "parents" in page:
-            parents = page["parents"] or []
+            parents = page["parents"]
             if not isinstance(parents, list) or not all(isinstance(p, dict) for p in parents):
                 raise ValueError("the parents are not objects")
     if len(merged) >= MAX_COMMIT_FILES:
@@ -1371,10 +1371,14 @@ def _is_file_entry(f: Any) -> bool:
     """A file of a commit: a name, and a previous name that is a name when present."""
     return (
         isinstance(f, dict)
-        and isinstance(f.get("filename"), str)
-        and bool(f["filename"])
-        and isinstance(f.get("previous_filename", ""), str)
+        and _is_name(f.get("filename"))
+        and ("previous_filename" not in f or _is_name(f["previous_filename"]))
     )
+
+
+def _is_name(v: Any) -> bool:
+    """A file name: a string with something other than white space in it."""
+    return isinstance(v, str) and bool(v.strip())
 
 
 def _ci_workflow() -> str:

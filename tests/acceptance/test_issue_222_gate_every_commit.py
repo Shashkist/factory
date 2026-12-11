@@ -69,6 +69,11 @@ def never_merges(result: tuple[int, list[str]]) -> list[str]:
     return holds(lines)
 
 
+def assert_unreadable_commit(reasons: list[str], oid: str) -> None:
+    """A HOLD line names the unreadable commit (D116): `commit <sha> files cannot be read`."""
+    assert any(f"commit {oid[:7]} files cannot be read" in ln for ln in reasons), reasons
+
+
 def names_any(lines: list[str], *words: str) -> bool:
     return any(w.lower() in ln.lower() for ln in lines for w in words)
 
@@ -200,7 +205,7 @@ def test_a_page_that_cannot_be_read_holds_and_never_merges(make: Any) -> None:
     # Page 2 of the head commit fails. Kills: using the pages that were read and merging.
     gh = paged(make, "docs/readme.md")
     gh.page_errors = {HEAD: 2}
-    never_merges(gh.run())
+    assert_unreadable_commit(never_merges(gh.run()), HEAD)
 
 
 def test_an_unreadable_page_holds_even_when_the_pages_read_are_clean(make: Any) -> None:
@@ -208,7 +213,7 @@ def test_an_unreadable_page_holds_even_when_the_pages_read_are_clean(make: Any) 
     gh = paged(make, "docs/readme.md", profile=None)
     gh.page_errors = {HEAD: 2}
     reasons = never_merges(gh.run())
-    assert reasons, reasons
+    assert_unreadable_commit(reasons, HEAD)
 
 
 def test_an_unreadable_page_of_an_early_commit_holds_too(make: Any) -> None:
@@ -218,4 +223,4 @@ def test_an_unreadable_page_of_an_early_commit_holds_too(make: Any) -> None:
     gh.files[old] = [f"docs/a_{i}.md" for i in range(305)]
     gh.page_errors = {old: 2}
     gh.ci_runs = [ci_run(HEAD)]
-    never_merges(gh.run())
+    assert_unreadable_commit(never_merges(gh.run()), old)
