@@ -589,6 +589,26 @@ def page(html: str, slug: str) -> str:
     return html
 
 
+HUB_URL_RE = re.compile(r"https://[A-Za-z0-9.-]+")  # an origin only
+HUB_KEY_RE = re.compile(r"sb_publishable_[A-Za-z0-9_-]+")  # publishable only
+CSP_SELF = "default-src 'self'"
+
+
+def hub_config(url: str, key: str) -> dict[str, str] | None:
+    """The hub.json content, or None when the origin or the publishable key is unsafe or unset."""
+    url, key = url.strip().rstrip("/"), key.strip()
+    if HUB_URL_RE.fullmatch(url) is None or HUB_KEY_RE.fullmatch(key) is None:
+        return None
+    return {"url": url, "publishable_key": key}
+
+
+def hub_page(html: str, hub: dict[str, str] | None) -> str:
+    """index.html whose CSP also lets the page connect to the Hub origin (else unchanged)."""
+    if hub is None:
+        return html
+    return html.replace(CSP_SELF, f"{CSP_SELF}; connect-src 'self' {hub['url']}", 1)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="factory_tools.dashboard", description=__doc__)
     sub = ap.add_subparsers(dest="command", required=True)
@@ -616,5 +636,10 @@ def main(argv: list[str] | None = None) -> int:
         shutil.copyfile(static / name, out / name)
     slug = os.environ.get("FACTORY_APP_SLUG", "")
     html = (static / "index.html").read_bytes().decode("utf-8")   # bytes: no newline translation
-    (out / "index.html").write_bytes(page(html, slug).encode("utf-8"))
+    hub = hub_config(
+        os.environ.get("FACTORY_HUB_URL", ""), os.environ.get("FACTORY_HUB_PUBLISHABLE_KEY", "")
+    )
+    (out / "index.html").write_bytes(hub_page(page(html, slug), hub).encode("utf-8"))
+    if hub is not None:
+        (out / "hub.json").write_text(json.dumps(hub) + "\n", encoding="utf-8")
     return 0

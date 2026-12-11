@@ -359,7 +359,11 @@ steps:
       GH_TOKEN: ${{ github.token }}
       FACTORY_APP_SLUG: ${{ vars.FACTORY_APP_SLUG }}
       FACTORY_APP_TOKENS: ${{ format('{{"acme":"{0}"}}', steps.mint.outputs.token) }}
+      FACTORY_HUB_URL: ${{ vars.FACTORY_HUB_URL }}
+      FACTORY_HUB_PUBLISHABLE_KEY: ${{ vars.FACTORY_HUB_PUBLISHABLE_KEY }}
 ```
+
+Hub sign-in (#438): when `FACTORY_HUB_URL` (the Supabase origin, `https://<ref>.supabase.co`) and `FACTORY_HUB_PUBLISHABLE_KEY` (a key of the form `sb_publishable_...`) are both set as Actions variables (not secrets), the build writes `hub.json` (`{"url", "publishable_key"}`) beside `snapshot.json` and adds `connect-src 'self' <origin>` to the page's Content-Security-Policy. The page then offers Sign in with GitHub or Google and lists the signed-in member's own projects. Unset, empty or unsafe values (another scheme, a path, a secret or JWT-shaped key) mean no `hub.json` and today's page exactly.
 
 Absence is a supported state: the minting step is skipped when `FACTORY_APP_ID` is unset, and `continue-on-error` lets the job go on when minting fails (the App is not installed for that owner, or the key is missing). Either way `steps.mint.outputs.token` is empty, the map holds an empty token, and the build shows "private repository, n/a" with a warning for that owner's repositories. (At the pinned v3.4.0 the `app-id` input, which is what `FACTORY_APP_ID` holds, is marked deprecated in favour of `client-id`, which wants the App's client ID instead; switching means a variable holding the client ID.) The example has one minting step per owner. A guest who only installs the App on their own account does not add one: until the factory's owner adds a minting step for that owner (one more step with its `owner:`, merged into the map), that owner's repositories stay "n/a".
 

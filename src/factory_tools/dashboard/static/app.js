@@ -1026,3 +1026,111 @@ setInterval(pollFeeds, 3000);
 document.addEventListener("visibilitychange", function () { if (!document.hidden) { pollLive(); pollFeeds(); } });
 setInterval(load, 5 * 60 * 1000);
 setInterval(showAge, 5 * 1000);
+
+// ---- Hub sign-in (#438): only when hub.json names a Hub. The page holds the publishable key and the member's own session. ----
+
+var HUB_SESSION = "factory-hub-session";
+var HUB_ID = /^[0-9a-f-]{8,64}$/i;
+var hub = null;
+
+function hubSession() {
+  try {
+    var s = JSON.parse(localStorage.getItem(HUB_SESSION));
+    if (s && typeof s.access_token === "string" && Number(s.expires_at) * 1000 > Date.now()) return s;
+    if (s) localStorage.removeItem(HUB_SESSION);
+  } catch (e) { /* no session */ }
+  return null;
+}
+
+function hubFromHash() {   // the Hub sends the person back with the tokens in the address fragment
+  var q = new URLSearchParams(S(location.hash).replace(/^#/, ""));
+  var token = q.get("access_token");
+  if (!token) return;
+  try {
+    var part = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    var claims = JSON.parse(atob(part + "===".slice((part.length + 3) % 4)));
+    localStorage.setItem(HUB_SESSION, JSON.stringify({
+      access_token: token, refresh_token: S(q.get("refresh_token")),
+      expires_at: Number(q.get("expires_at")) || claims.exp,
+      user: { id: S(claims.sub), app_metadata: claims.app_metadata || {} },
+    }));
+  } catch (e) { /* not a session: stay signed out */ }
+  if (window.history && history.replaceState) history.replaceState(null, "", location.pathname);
+}
+
+function hubRead(table, query, token) {
+  return fetch(hub.url + "/rest/v1/" + table + "?" + query, {
+    headers: { apikey: hub.publishable_key, Authorization: "Bearer " + token, "Accept-Profile": "factory" },
+  }).then(function (r) {
+    if (!r.ok) throw new Error(table + ": HTTP " + r.status);
+    return r.json();
+  });
+}
+
+function hubProject(p, state, events) {
+  var card = lel("div", "");
+  card.appendChild(lel("h3", S(p.repository) + " (" + S(p.visibility) + ")"));
+  if (state) {
+    card.appendChild(lel("p", state.open_count + " open · " + state.ready_count + " ready · " +
+      state.in_progress_count + " in progress", "muted"));
+    var ul = lel("ul", "", "list");
+    arr(state.issues).forEach(function (i) { ul.appendChild(lel("li", "#" + S(i.number) + " " + S(i.title))); });
+    card.appendChild(ul);
+  }
+  var ev = lel("ul", "", "list");
+  events.forEach(function (e) { ev.appendChild(lel("li", joined([S(e.agent), S(e.station), S(e.substep), S(e.detail)]))); });
+  card.appendChild(ev);
+  return card;
+}
+
+function hubProjects(body, token) {
+  hubRead("members", "select=project_id", token).then(function (members) {
+    var ids = arr(members).map(function (m) { return S(m.project_id); }).filter(function (id) { return HUB_ID.test(id); });
+    if (!ids.length) { body.appendChild(lel("p", "No projects yet.", "muted")); return null; }
+    var inList = "in.(" + ids.join(",") + ")";
+    return Promise.all([
+      hubRead("projects", "select=id,repository,visibility&id=" + inList, token),
+      hubRead("repo_state", "select=*&project_id=" + inList, token),
+      hubRead("events", "select=*&order=id.desc&limit=100&project_id=" + inList, token),
+    ]).then(function (r) {
+      arr(r[0]).filter(function (p) { return ids.indexOf(S(p.id)) >= 0; }).forEach(function (p) {
+        body.appendChild(hubProject(p, arr(r[1]).filter(function (x) { return x.project_id === p.id; })[0],
+          arr(r[2]).filter(function (x) { return x.project_id === p.id; }).slice(0, 20)));
+      });
+    });
+  }).catch(function (e) { body.appendChild(lel("p", "Your projects are unavailable (" + e.message + ").", "muted")); });
+}
+
+function hubStart() {
+  var body = document.getElementById("hub-body");
+  var s = hubSession();
+  document.getElementById("hub").hidden = false;
+  if (!s) {
+    [["github", "GitHub"], ["google", "Google"]].forEach(function (p) {
+      var b = lel("button", "Sign in with " + p[1], "btn");
+      b.type = "button";
+      b.addEventListener("click", function () {
+        location.href = hub.url + "/auth/v1/authorize?provider=" + p[0] +
+          "&redirect_to=" + encodeURIComponent(location.origin + location.pathname);
+      });
+      body.appendChild(b);
+    });
+    return;
+  }
+  var out = lel("button", "Sign out", "btn");
+  out.type = "button";
+  out.addEventListener("click", function () { localStorage.removeItem(HUB_SESSION); location.reload(); });
+  body.appendChild(out);
+  var meta = (s.user && s.user.app_metadata) || {};
+  if (arr(meta.providers).indexOf("github") < 0) {
+    body.appendChild(lel("p", "Connecting a repository needs GitHub: sign in with GitHub to connect one.", "muted"));
+  }
+  hubProjects(body, s.access_token);
+}
+
+fetch("hub.json", { cache: "no-store" })
+  .then(function (r) { return r.ok ? r.json() : null; })
+  .then(function (c) {
+    if (c && /^https:\/\/[^\/?#]+$/.test(S(c.url)) && S(c.publishable_key)) { hub = c; hubFromHash(); hubStart(); }
+  })
+  .catch(function () { /* no Hub: today's page */ });
