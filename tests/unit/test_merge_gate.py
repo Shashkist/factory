@@ -99,7 +99,7 @@ def test_commit_files_bad_previous_filename_says_the_entry_is_malformed():
 @pytest.mark.parametrize("parents", ["", 0, {}, False, None])
 def test_commit_files_falsy_non_list_parents_are_malformed(parents):
     answer = {"files": [{"filename": "a"}], "parents": parents}
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="the parents are not objects"):
         merge_gate._commit_files(lambda args: json.dumps(answer), "o/r", "abc")
 
 
