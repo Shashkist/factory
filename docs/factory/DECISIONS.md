@@ -2515,3 +2515,11 @@ Decides: #445 exam contradiction with #434
 **Revert.** Compare with `>=` again and loosen the #304 case.
 
 Decides: #452 exam boundary contradiction with #304
+
+## D164 · #452: the tag window ends at HEAD's committer time, and the retro writes are all-or-nothing (amends D163)
+
+**Decision (2026-12-11, pass lf-v2m7).** PR #506's review round 1 (CHANGES at ce71f6c) showed that a tag made after the window's last commit is reported again by the next retro: the tag window had a lower bound (D163) but no upper bound, and the next retro's `--since` is the previous report's `head:`. Repro: commits a, b, c; an annotated tag on c dated after c with a token in its message; `--since b` reports it (head c); a new commit d, then `--since c` reports it again. The tag window is now **`since < taggerdate <= HEAD's committer time`**, the same half-open range as the commit range `base..HEAD`: a tag dated after HEAD belongs to the next retro and is reported once there. A tag dated exactly at HEAD's committer time is in this window and outside the next one (D163's strict lower bound). Second finding (minor): `retro security --facts F --candidates C` rewrote the facts file (and `retro-facts.md`) before the candidates write failed on a missing parent; every target's parent is now checked before any file is written, so a failing run changes no file (exit 2, as D143). Third: `docs/tools.md` and the PR body say "strictly after", not "at or after". Exam cases are added first on `f/452-retro-security-followups-3` (L1): a tag after HEAD is not reported until the next window, and then once; a failing candidates target leaves the facts file unchanged. No exam is loosened.
+**Alternatives.** Track scanned tag names in the report (state the retro does not keep today); bound by the HEAD commit's author date (differs from the commit range's order on rebased history).
+**Revert.** Drop the upper bound and the pre-write parent check.
+
+Decides: #452 review round 1 findings 1 and 3
