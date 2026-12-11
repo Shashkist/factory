@@ -957,7 +957,7 @@ def _verdicts(
     """
     cut = _time(closed_at)
     found = []
-    for c in sorted(comments, key=lambda c: c.get("createdAt", "")):
+    for c in sorted(comments, key=lambda c: str(c.get("createdAt") or "")):
         if (c.get("author") or {}).get("login") != author:
             continue
         m = VERDICT.match((c.get("body") or "").split("\n", 1)[0])
@@ -1094,10 +1094,54 @@ def _covering(
 _CLOSES_Q = re.compile(r"^\s*closes\s+(?:([\w.-]+/[\w.-]+))?#(\d+)\s*$", re.IGNORECASE)
 
 
+def _pr_url_repo(url: Any) -> tuple[str, str]:
+    """(the URL before `/pull/` lower case, its `owner/name` lower case or "") of a PR URL."""
+    base = str(url or "").split("/pull/")[0].lower()
+    own = re.search(r"github\.com/([^/\s]+/[^/\s]+)$", base)
+    return base, own.group(1) if own else ""
+
+
 def _here(pr: dict[str, Any]) -> str:
     """The `owner/name` (lower case) of a PR from its URL, "" when it has none."""
-    own = re.search(r"github\.com/([^/\s]+/[^/\s]+)$", (pr.get("url") or "").split("/pull/")[0])
-    return own.group(1).lower() if own else ""
+    return _pr_url_repo(pr.get("url"))[1]
+
+
+def _checked_comments(
+    comments: Any, author: str, missing_time_ok: bool = False
+) -> list[dict[str, Any]]:
+    """The comments of a PR; ValueError when the answer is malformed (D154, D155).
+
+    A verdict of `author` needs a readable `createdAt`; with `missing_time_ok` (the PR's own
+    comments, D155 item 2) only a present but unreadable one is malformed.
+    """
+    if not isinstance(comments, list):
+        raise ValueError("comments is not a list")
+    for c in comments:
+        if not isinstance(c, dict):
+            raise ValueError("a comment is not an object")
+        who = c.get("author")
+        if who is not None and not (
+            isinstance(who, dict) and isinstance(who.get("login", ""), str)
+        ):
+            raise ValueError("a comment author is not an object with a login")
+        text = c.get("body")
+        if text is not None and not isinstance(text, str):
+            raise ValueError("a comment body is not a string")
+        if (
+            (who or {}).get("login") == author
+            and VERDICT.match((text or "").split("\n", 1)[0])
+            and not (missing_time_ok and "createdAt" not in c)
+            and (not isinstance(c.get("createdAt"), str) or _time(c["createdAt"]) is None)
+        ):
+            raise ValueError("a verdict has no readable createdAt")
+    return comments
+
+
+def _closed_at(raw: Any) -> str:
+    """`closedAt` of a closed replaced PR; ValueError when it is not an ISO 8601 string."""
+    if not isinstance(raw, str) or _time(raw) is None:
+        raise ValueError("closedAt is not an ISO 8601 time")
+    return raw
 
 
 def closed_issues(pr: dict[str, Any], here: str) -> set[tuple[str, int]]:
@@ -1150,6 +1194,12 @@ def _replaced_verdicts(
             old = json.loads(gh(["pr", "view", str(n), "--json", _OLD_FIELDS]))
             if not isinstance(old, dict):
                 raise ValueError("not a pull request")
+            if not isinstance(old.get("state"), str):
+                raise ValueError("the answer has no state")
+            if "createdAt" in old and (  # D155 item 1; a missing key still sorts first
+                not isinstance(old["createdAt"], str) or _time(old["createdAt"]) is None
+            ):
+                raise ValueError("createdAt is not an ISO 8601 time")
             closes = closed_issues(old, here)
         except _READ_ERRORS as e:
             reasons.append(f"replaced PR #{n} cannot be read: {_read_error(e)}")
@@ -1161,7 +1211,12 @@ def _replaced_verdicts(
         else:
             if closes & issues:
                 late: list[tuple[int, str]] = []
-                said = _verdicts(old.get("comments") or [], author, old.get("closedAt"), late)
+                try:
+                    comments = _checked_comments(old.get("comments"), author)
+                    said = _verdicts(comments, author, _closed_at(old.get("closedAt")), late)
+                except _READ_ERRORS as e:
+                    reasons.append(f"replaced PR #{n} cannot be read: {_read_error(e)}")
+                    continue
                 ignored += [
                     f"replaced PR #{n}: the round {k} {kind} verdict was posted after the PR "
                     "closed and is ignored"
@@ -1169,7 +1224,8 @@ def _replaced_verdicts(
                 ]
                 if counted is not None:
                     counted.add(n)
-                found.append((old.get("createdAt") or "", n, said))
+                created = old.get("createdAt")
+                found.append((created if isinstance(created, str) else "", n, said))
             else:
                 names = ", ".join(
                     f"#{i}" if r == here else f"{r}#{i}" for r, i in sorted(closes)
@@ -1435,9 +1491,8 @@ def _commit_reasons(
 
 def _claim_reasons(pr: dict[str, Any], session: str, gh: claims.Run) -> list[str]:
     reasons = []
-    pr_repo = (pr.get("url") or "").split("/pull/")[0].lower()
-    own = re.search(r"github\.com/([^/\s]+/[^/\s]+)$", pr_repo)
-    closed = claimed_numbers(pr.get("body") or "", own.group(1) if own else None)
+    pr_repo, own = _pr_url_repo(pr.get("url"))
+    closed = claimed_numbers(pr.get("body") or "", own or None)
     for ref in pr.get("closingIssuesReferences") or []:
         ref_repo = (ref.get("url") or "").split("/issues/")[0].lower()
         if pr_repo and ref_repo and ref_repo != pr_repo:
@@ -1500,19 +1555,26 @@ def decide(
     if pr.get("isCrossRepository") is True:
         reasons.append("cross-repository pull request")
 
-    own = _verdicts(pr.get("comments") or [], author)
+    raw = pr.get("comments")
+    try:  # D155 item 2: a malformed own comment holds instead of reordering the verdicts
+        own_comments = _checked_comments([] if raw is None else raw, author, True)
+    except ValueError as e:
+        reasons.append(f"the comments of this PR cannot be read: {e}")
+        own_comments = []
+    own = _verdicts(own_comments, author)
     issues = closed_issues(pr, _here(pr))
     counted: set[int] = set()
     earlier, unread = _replaced_verdicts(
         pr, gh, author, issues, ignored if ignored is not None else [], counted
     )
-    if any(v[0] > MAX_REVIEW_ROUNDS for v in own):
+    past_limit = any(v[0] > MAX_REVIEW_ROUNDS for v in own)
+    if past_limit:
         reasons += unread  # D134 am. 1: an unreadable replaced PR holds only past the limit
     if counted:
         here = _here(pr)
         named = {n for r, n in replaces_refs(pr.get("body") or "") if not r or r.lower() == here}
         unnamed = _unnamed_reasons(pr, gh, issues, named)
-        if any(v[0] > MAX_REVIEW_ROUNDS for v in own):  # D151: only past the limit
+        if past_limit:  # D151: only past the limit
             reasons += unnamed
     verdicts = earlier + own
     covered = _covering(pr, run, repo, repo_decisions, records)

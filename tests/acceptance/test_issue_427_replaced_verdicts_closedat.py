@@ -30,8 +30,9 @@ other flag, for example `--search`):
     gh pr list --state closed --limit 1000 \
       --json number,state,mergedAt,closedAt,closingIssuesReferences,body
 
-(scoped with `-R <owner/name>` like every other call of the gate). The fake lists closed, not
-merged, PRs newest number first, at most `--limit` of them (default 30, as the real gh), each
+(scoped with `-R <owner/name>` like every other call of the gate). The fake lists the closed,
+not merged, PRs newest number first (the real `--state closed` also returns merged ones, which the
+gate must filter out itself), at most `--limit` of them (default 30, as the real gh), each
 with the requested fields only; the `closedAt` of a replaced PR is read from `pr view` too (add
 `closedAt` to the fields of the existing `pr view <n>` call), or from this list, either is served.
 A PR counts as closing the issue by `closingIssuesReferences` or a `Closes #n` body line, as
