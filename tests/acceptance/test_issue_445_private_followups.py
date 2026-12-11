@@ -100,14 +100,16 @@ def test_c1_the_connect_body_says_a_private_repository_needs_the_read_only_app_a
 
 @pytest.mark.parametrize("ship", ["main-ci", "deploy-smoke"])
 def test_c1_built_without_a_slug_the_body_has_no_authorize_guidance_and_is_otherwise_unchanged(tmp_path, ship):
-    body = connect_body(tmp_path, ship, slug=None)
+    s = run_built_page(tmp_path, None, "acme/app", ship)
+    q = parse_qs(urlparse(s["opened"][0]).query)
+    body = q["body"][0]
     assert not re.search(r"authorize\s+repository", body, re.I), body
     assert not re.search(r"apps/|installations|github\.com/apps", body, re.I), body
-    assert body.splitlines()[:2] == ["repo: acme/app", f"ship: {ship}"]
-    assert "Private repositories are shown on the dashboard as counts only." in body
-    assert "CI minutes for private repositories are limited by GitHub's plan." in body
-    main = parse_qs(urlparse(run_built_page(tmp_path / "again", None, "acme/app", ship)["opened"][0]).query)
-    assert main["labels"] == ["connect-repo"] and set(main) <= {"title", "body", "labels"}
+    expected = (f"repo: acme/app\nship: {ship}\n\n"
+                "Private repositories are shown on the dashboard as counts only.\n"
+                "CI minutes for private repositories are limited by GitHub's plan.\n")
+    assert body == expected, f"built without a slug the body must be exactly the old body, nothing added:\n{body!r}"
+    assert q["labels"] == ["connect-repo"] and set(q) <= {"title", "body", "labels"}
 
 
 @pytest.mark.parametrize("ship", ["main-ci", "deploy-smoke"])
