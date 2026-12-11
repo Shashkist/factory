@@ -902,3 +902,25 @@ def test_re_approved_one_sha_listed_keeps_position_rule():
     assert merge_gate._re_approved(first, second, [a, b], None)
     assert not merge_gate._re_approved(first, second, [b], after)
     assert not merge_gate._re_approved(first, second, [a], after)
+
+
+def test_re_approved_needs_two_different_shas_listed_or_not():
+    a, b = "1" * 40, "2" * 40
+    base = "9" * 40
+    same = _v("APPROVE", a, base)
+    assert not merge_gate._re_approved(same, same, [a])
+    assert not merge_gate._re_approved(same, same, [], _v("APPROVE", b, a))
+    prefix = _v("APPROVE", a[:7], base)
+    assert not merge_gate._re_approved(same, prefix, [])
+    assert not merge_gate._re_approved(prefix, same, [a])
+    assert not merge_gate._reapproves(same, _v("APPROVE", a[:7], a))
+    assert merge_gate._re_approved(same, _v("APPROVE", b, base), [a, b])
+
+
+def test_re_approved_pair_must_come_from_one_pr():
+    a, b = "1" * 40, "2" * 40
+    base = "9" * 40
+    first, second = _v("APPROVE", a, base), _v("APPROVE", b, base)
+    assert merge_gate._re_approved(first, second, [a, b], None, True)
+    assert not merge_gate._re_approved(first, second, [a, b], None, False)
+    assert merge_gate._reapproves(first, _v("APPROVE", b, a))

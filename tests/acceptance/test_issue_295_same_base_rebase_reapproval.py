@@ -156,7 +156,8 @@ def test_criterion_3_the_second_same_base_approve_posted_before_the_first_holds(
 
 
 def test_criterion_3_a_round_4_that_changes_holds(tmp_path):
-    rounds = [*EARLY, *PAIR, ("CHANGES", HEAD4, 4, Q)]
+    # no rebase marker: under D95 rule 1 a marker on a CHANGES would make it no verdict at all
+    rounds = [*EARLY, *PAIR, ("CHANGES", HEAD4, 4, "")]
     assert_hold(world(tmp_path, rounds).run())
 
 
