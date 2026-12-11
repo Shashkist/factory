@@ -2487,3 +2487,12 @@ in force · factory · 2026-12-11 · revertible
 **Why.** Refusing at the profile is one rule for every command that reads the path, and matches the existing rule for `areas`; making an outside path relative would print `../..` labels that name nothing in the repository.
 **Alternatives.** Keep accepting absolute paths and print them relative to the root (works only inside the root; outside it the label is meaningless); strip the label to `README.md` (loses which folder).
 **Revert.** Revert the #451 squash commit and its exam commit; absolute decisions paths are accepted again.
+
+## D161 · #451 round 3: `retro due` turns any filesystem error into a class-only no-verdict line (amends D160)
+
+**Decision (2026-12-11, pass lf-m2x6).** Round 2 of #498 (CHANGES at cdf054c, the last round by the limit) found that a stat call (`Path.is_file`, `Path.exists`, `Path.is_dir`) on the profile, the retros folder or its README can raise `PermissionError` (WinError 5 / EACCES); `cli.main` has no handler, so the traceback printed absolute paths and Python exited 1, which reads as "not due" (fail open). `retro due`'s `run_command` now catches any `OSError` raised while loading the context or deciding, prints `no verdict: cannot read the profile or the retros folder (<exception class>)` and exits 4, as D160 item 2 does for a read failure. A unit case raises `PermissionError` from `Path.is_file` and from `Path.exists` and asserts exit 4 with no part of the temporary directory in the output. A directory given as `--profile` and profile problem text that repeats committed profile content are unchanged (non-blocking notes, follow-up #499).
+**Why.** Exit 4 is the documented "no verdict" answer and the orient step reports it; exit 1 silently skips a due retro, and a traceback breaks D160's rule that `retro due` never prints an absolute path.
+**Alternatives.** A handler in `cli.main` for every command (wider than #451, changes other commands' exits); catching only `PermissionError` (other `OSError`s, such as a too-long path, leak the same way).
+**Revert.** Revert the #451 squash commit; D160 applies as before.
+
+Decides: #451 round 3
