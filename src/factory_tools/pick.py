@@ -202,15 +202,20 @@ def _with_budget(
     return rest[:lead] + [first] + rest[lead:]
 
 
-def _status_hook(profile_path: str) -> Callable[[str, int], bool] | None:
-    """The profile's `claim_hooks.status` as a check: exit 0 is free, exit 1 is taken, anything
-    else is taken too, with one stderr line (fail closed)."""
-    template = claim_hooks.read(profile_path).get("status")
-    if template is None:
-        return None
-    root = claim_hooks.root_of(profile_path)
+def _status_hook(
+    profile_path: str, repos_file: str | None = None, use_list: bool = True
+) -> Callable[[str, int], bool] | None:
+    """The `claim_hooks.status` of each repository's own profile as a check: exit 0 is free,
+    exit 1 is taken, anything else is taken too, with one stderr line (fail closed)."""
+    found: dict[str, tuple[str | None, Path | None]] = {}
 
     def free(repo: str, number: int) -> bool:
+        if repo not in found:
+            hooks, root = claim_hooks.hooks_of(repo, profile_path, repos_file, use_list)
+            found[repo] = (hooks.get("status"), root)
+        template, root = found[repo]
+        if template is None or root is None:
+            return True
         values = dict.fromkeys(claim_hooks.PLACEHOLDERS, "") | {"issue": str(number)}
         result = claim_hooks.run(template, values, root)
         if result not in (0, 1):
@@ -239,7 +244,8 @@ def run_command(args: argparse.Namespace) -> int:
         print("no repository: pass --repo owner/name", file=sys.stderr)
         return 1
     names, budget = _label_names(args.profile), _debt_config(args.profile)
-    lines, failed = pick(repos, names, budget=budget, status_hook=_status_hook(args.profile))
+    hook = _status_hook(args.profile, args.repos_file, not args.repo)
+    lines, failed = pick(repos, names, budget=budget, status_hook=hook)
     for line in lines[: args.limit]:
         print(line)
     for repo in failed:
