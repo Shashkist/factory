@@ -12,12 +12,13 @@ import argparse
 import json
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from factory_tools import claims, debt, profile
+from factory_tools import claim_hooks, claims, debt, profile
 
 READY = "status:ready"
 NO_PRIORITY = 5
@@ -130,7 +131,7 @@ def _dep_open(
 def pick(
     repos: list[str], names: dict[str, str], run: claims.Run = claims._run,
     claim_rows: list[claims.Row] | None = None, failed: list[str] | None = None,
-    budget: profile.Debt | None = None,
+    budget: profile.Debt | None = None, status_hook: Callable[[str, int], bool] | None = None,
 ) -> tuple[list[str], list[str]]:
     """(output lines best first, repositories that could not be read). A caller that already
     read the claims passes `claim_rows` and the `failed` list of that read. With a `budget`,
@@ -163,6 +164,8 @@ def pick(
                 continue
             deps = parse_depends(i.get("body") or "", repo)
             if any(_dep_open(d, repos, states, run) for d in deps):
+                continue
+            if status_hook is not None and not status_hook(repo, i["number"]):
                 continue
             rank = _rank(labels, names)
             prio = "-" if rank == NO_PRIORITY else "p0" if rank <= 1 else f"p{rank - 1}"
@@ -199,6 +202,32 @@ def _with_budget(
     return rest[:lead] + [first] + rest[lead:]
 
 
+def _status_hook(
+    profile_path: str, repos_file: str | None = None, use_list: bool = True
+) -> Callable[[str, int], bool] | None:
+    """The `claim_hooks.status` of each repository's own profile as a check: exit 0 is free,
+    exit 1 is taken, anything else is taken too, with one stderr line (fail closed)."""
+    found: dict[str, tuple[str | None, Path | None]] = {}
+
+    def free(repo: str, number: int) -> bool:
+        if repo not in found:
+            hooks, root = claim_hooks.hooks_of(repo, profile_path, repos_file, use_list)
+            found[repo] = (hooks.get("status"), root)
+        template, root = found[repo]
+        if template is None or root is None:
+            return True
+        values = dict.fromkeys(claim_hooks.PLACEHOLDERS, "") | {"issue": str(number)}
+        result = claim_hooks.run(template, values, root)
+        if result not in (0, 1):
+            print(
+                f"claim hook status failed for {repo}#{number}: {claim_hooks.describe(result)}; "
+                "left out", file=sys.stderr,
+            )
+        return result == 0
+
+    return free
+
+
 def _positive(text: str) -> int:
     n = int(text)
     if n < 1:
@@ -215,7 +244,8 @@ def run_command(args: argparse.Namespace) -> int:
         print("no repository: pass --repo owner/name", file=sys.stderr)
         return 1
     names, budget = _label_names(args.profile), _debt_config(args.profile)
-    lines, failed = pick(repos, names, budget=budget)
+    hook = _status_hook(args.profile, args.repos_file, not args.repo)
+    lines, failed = pick(repos, names, budget=budget, status_hook=hook)
     for line in lines[: args.limit]:
         print(line)
     for repo in failed:

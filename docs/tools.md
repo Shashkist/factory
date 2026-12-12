@@ -42,7 +42,9 @@ factory-tools claim 12 --session lf-a1b2 --branch f/12-claims --step build
 
 Say you are still here and what you are doing.
 
-Options: `--session`, `--repo`, `--step`, `--blocked` (waiting on someone off this machine; `stale` will not offer a steal), `--unblocked` (the wait is over).
+Options: `--session`, `--repo`, `--step`, `--worktree` (for the heartbeat hook; default the working directory), `--blocked` (waiting on someone off this machine; `stale` will not offer a steal), `--unblocked` (the wait is over).
+
+Claim hooks (D165, D166): the hooks come from the profile in the `clone` of the repository's entry in the repositories list (an entry without clone, a missing folder or no profile means no hooks; the working directory's profile, or `--profile`, applies when the list has no entry). Hooks run with stdin, stdout and stderr closed; the 60 s timeout can be changed with the environment variable `LF_CLAIM_HOOK_TIMEOUT` (seconds, a float). When the profile has `claim_hooks` (see `docs/profile.md`), `claim` runs `claim_hooks.claim` after its own comment is posted and withdraws the claim (exit 1) if the hook fails; `heartbeat` and `release` run their hooks afterwards and only print `claim hook <name> failed: exit <n>` on stderr when one fails; `pick` runs `claim_hooks.status` per candidate and leaves out an issue that exits 1 or fails.
 
 A heartbeat that answers `is <session>'s, not yours` means the claim was lost to another runner: stop work on the issue and run `pick` again.
 
