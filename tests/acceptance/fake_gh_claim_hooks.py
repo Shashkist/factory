@@ -10,8 +10,10 @@ first way possible.
 Lagging read: with FAKE_GH_HIDE_NEW_CLAIM=<n> in the environment, the comment written by each
 `gh issue comment` call is left out of the next <n> `gh issue view <issue> --json comments` calls
 (reads that do not ask for comments are not counted); every later read shows it. That is a read
-that lags a write, the way the label index does on GitHub. The state file records it under
-`hide` as {"id": <comment id>, "left": <reads still hiding it>}.
+that lags a write, the way the label index does on GitHub. The state file records it
+under `hide` as {"id": <comment id>, "left": <reads still hiding it>}. With
+FAKE_GH_FAIL_VIEW_AFTER_HIDE=1 as well, a comments read that comes after the hidden ones are
+used up exits 1 with nothing on stdout.
 """
 
 import contextlib
@@ -79,6 +81,10 @@ if lag and args[:2] == ["issue", "comment"]:
 
 if lag and args[:2] == ["issue", "view"] and "comments" in " ".join(args):
     before = load_state().get("hide")
+    if os.environ.get("FAKE_GH_FAIL_VIEW_AFTER_HIDE") and before and before["left"] == 0:
+        # The read after the hidden ones fails (a `gh` that cannot reach the server).
+        sys.stderr.write("fake gh: HTTP 502 (the read after the lagging ones)\n")
+        sys.exit(1)
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         code = run_underlying()

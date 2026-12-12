@@ -982,3 +982,157 @@ def test_a_failed_claim_hook_retracts_the_claim_even_when_both_read_backs_miss_i
     said = r.stderr.lower()
     assert "withdrawal not confirmed" in said, r.stderr
     assert "is not claimed" not in said, r.stderr
+
+
+# --- D167: `pick --repo B` uses B's list entry ----------
+
+
+def one_repo_pick(tmp_path: Path) -> tuple[PickBase, Hooks, Hooks, Path]:
+    """Repository B (issues 20 and 30), listed with its own clone; the working directory has a
+    profile and a status hook of its own (`hooks_w`, exit 0: keeps everything)."""
+    w = PickBase(tmp_path, {B_REPO: ready_issues(20, 30)})
+    clone_b = tmp_path / "clone-b"
+    clone_b.mkdir()
+    hooks_b = Hooks(tmp_path, w.state_path, "hooks-b")
+    hooks_w = Hooks(tmp_path, w.state_path, "hooks-w")
+    write_list(w.cwd, (B_REPO, clone_b))
+    write_profile(clone_b, profile_text({"status": hooks_b.cmd("status", "{issue}")}))
+    write_profile(w.cwd, profile_text({"status": hooks_w.cmd("status", "{issue}")}))
+    return w, hooks_b, hooks_w, clone_b
+
+
+def test_pick_with_repo_uses_the_list_entry_of_that_repository(tmp_path: Path) -> None:
+    # Kills: `pick --repo B` that skips the list (reads the working directory's profile) and so
+    # keeps issue 20 and asks the working directory's hook.
+    w, hooks_b, hooks_w, clone_b = one_repo_pick(tmp_path)
+    hooks_b.codes({"status:20": 1})  # B's system says issue 20 is taken
+    r = w.pick("--repo", B_REPO)
+    assert r.returncode == 0, r.stderr
+    assert [ln.split("\t")[0] for ln in r.stdout.splitlines()] == [B_REPO + "#30"]
+    assert sorted(c["argv"] for c in hooks_b.calls()) == [["status", "20"], ["status", "30"]]
+    assert all(same_dir(c["cwd"], clone_b) for c in hooks_b.calls())
+    assert hooks_w.calls() == [], "the working directory's status hook was asked about B's issues"
+
+
+@pytest.mark.parametrize("variant", ["entry-without-clone", "no-entry"])
+def test_pick_with_repo_falls_back_to_the_working_directorys_profile_without_a_clone(
+    tmp_path: Path, variant: str
+) -> None:
+    # Control. Kills: a fix that drops the working directory's profile for `--repo` altogether.
+    w, hooks_b, hooks_w, _ = one_repo_pick(tmp_path)
+    if variant == "entry-without-clone":
+        write_list(w.cwd, (B_REPO, None))
+    else:
+        write_list(w.cwd, (A_REPO, w.cwd))
+    hooks_w.codes({"status:20": 1})
+    r = w.pick("--repo", B_REPO)
+    assert r.returncode == 0, r.stderr
+    assert [ln.split("\t")[0] for ln in r.stdout.splitlines()] == [B_REPO + "#30"]
+    assert sorted(c["argv"] for c in hooks_w.calls()) == [["status", "20"], ["status", "30"]]
+    assert hooks_b.calls() == []
+
+
+# --- D167: no batch-file hooks ----------
+
+BATCH_FIRST_ARGUMENTS = [
+    "lock.cmd",
+    "LOCK.BAT",
+    "Lock.Cmd",
+    "scripts/lock.bat",
+    "'C:/Program Files/tools/lock.CMD'",
+    "C:\\\\tools\\\\lock.bat",
+]
+INJECTION = 'x" & echo PWNED>pwned.txt & rem "'
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("first", BATCH_FIRST_ARGUMENTS)
+def test_profile_check_refuses_a_hook_started_from_a_batch_file(
+    tmp_path: Path, name: str, first: str
+) -> None:
+    # Kills: no check; a check that is case-sensitive, looks only at bare names, or only at
+    # some of the four keys. Pinned on every platform (D167).
+    r = check(tmp_path, profile_text({name: first + " {issue} '{step}'"}))
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "claim_hooks." + name in r.stdout
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "python scripts/lock.py {issue}",
+        "python 'C:/tools/lock.py' {issue}",
+        "powershell -File lock.ps1 {issue}",
+        "python lock.cmd.py {issue}",
+    ],
+)
+def test_profile_check_accepts_a_script_started_through_its_interpreter(
+    tmp_path: Path, template: str
+) -> None:
+    # Control. Kills: a check that looks for `.bat` or `.cmd` anywhere in the line, or at any
+    # argument and not the first.
+    r = check(tmp_path, profile_text({"claim": template}))
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_a_claim_with_a_batch_file_hook_fails_withdraws_and_writes_no_file(
+    world: HookWorld,
+) -> None:
+    # Kills: a check in `profile check` only, with the run path still starting the batch file
+    # (cmd.exe parses the command line again: the quote in the step ends the argument); and a
+    # refusal that leaves the claim live.
+    lock = world.cwd / "lock.cmd"
+    lock.write_text("@echo off\r\nexit /b 0\r\n", encoding="utf-8")
+    world.profile({"claim": quote(lock.as_posix()) + " {issue} --step '{step}'"})
+    r = world.claim_a("--step", INJECTION)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert world.live() == []
+    assert "status:in-progress" not in world.labels()
+    assert not (world.cwd / "pwned.txt").exists(), "the injected text ran a command"
+    assert not Path("pwned.txt").exists()
+
+
+def test_pick_leaves_out_an_issue_whose_status_hook_is_a_batch_file(tmp_path: Path) -> None:
+    # Kills: a run path that starts the batch file for `pick` (one stderr line per issue left out).
+    w = PickWorld(tmp_path, ready_issues(10, 30))
+    lock = w.cwd / "status.bat"
+    lock.write_text("@echo off\r\nexit /b 0\r\n", encoding="utf-8")
+    w.profile({"status": quote(lock.as_posix()) + " {issue}"})
+    r = w.pick("--repo", FACTORY)
+    assert r.returncode == 0, r.stderr
+    assert w.numbers(r) == []
+    said = lines(r.stderr)
+    assert len(said) == 2 and all("status" in x for x in said), said
+
+
+# --- D167: the third read of the retraction is guarded ----------
+
+
+def test_a_failed_third_read_after_a_failed_claim_hook_says_withdrawal_not_confirmed(
+    world: HookWorld,
+) -> None:
+    # Kills: an unguarded third `gh issue view` (a Traceback, exit 1 by accident), and a guard
+    # that says "is not claimed" about a comment it never saw or removed.
+    world.hooks.codes({"claim": 7})
+    world.profile({"claim": world.hooks.cmd("claim", "{issue}")})
+    r = world.run(
+        *CLAIM_A, extra={"FAKE_GH_HIDE_NEW_CLAIM": "2", "FAKE_GH_FAIL_VIEW_AFTER_HIDE": "1"}
+    )
+    assert world.state()["hide"]["left"] == 0, "the exam's two lagging reads were not used up"
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "Traceback" not in r.stdout + r.stderr, r.stderr
+    assert "withdrawal not confirmed" in r.stderr.lower(), r.stderr
+    assert "is not claimed" not in r.stderr.lower(), r.stderr
+
+
+# --- D167: docs/tools.md does not offer --profile for the claim commands ----------
+
+
+def test_docs_tools_does_not_offer_profile_for_claim_heartbeat_or_release() -> None:
+    # Kills: leaving the D166 sentence that names `--profile` for the commands that now read the
+    # list entry (only `pick` keeps `--profile`).
+    text = (ROOT / "docs" / "tools.md").read_text(encoding="utf-8")
+    paragraph = next(p for p in text.split("\n") if p.startswith("Claim hooks (D165"))
+    for sentence in re.split(r"(?<=[.;]) ", paragraph):
+        if "--profile" in sentence:
+            assert "pick" in sentence, "claim hooks text offers --profile: " + sentence
