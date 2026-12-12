@@ -663,13 +663,28 @@ def cmd_claim(args: Any, run: Run = _run) -> int:
         failed = claim_hooks.run(hook[0], values, hook[1])
         if failed != 0:
             # The repository's own system says the issue is taken: withdraw the own claim.
-            if mine[1] is not None:
-                write_comment(
-                    args.number, retraction(args.session, "claim hook failed"), mine[1], run
-                )
+            hook_target = mine[1]
+            if hook_target is None:
+                # Both read-backs missed the comment: read again, retract the newest one.
+                again = [
+                    cid for c, cid in find_all_claims(args.number, run)
+                    if "released" not in c and c.get("session") == args.session
+                    and cid is not None
+                ]
+                hook_target = max(again) if again else None
+            confirmed = False
+            if hook_target is not None:
+                try:
+                    write_comment(
+                        args.number, retraction(args.session, "claim hook failed"), hook_target, run
+                    )
+                    confirmed = True
+                except RuntimeError:
+                    pass
             print(
-                "claim hook claim failed: " + claim_hooks.describe(failed) + "; #"
-                + str(args.number) + " is not claimed.",
+                "claim hook claim failed: " + claim_hooks.describe(failed) + "; "
+                + ("#" + str(args.number) + " is not claimed." if confirmed
+                   else "withdrawal not confirmed for #" + str(args.number)),
                 file=sys.stderr,
             )
             return 1

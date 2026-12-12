@@ -7,13 +7,13 @@ into each argument; the command runs without a shell, in the repository clone, w
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
-
-import yaml
 
 KEYS = ("claim", "heartbeat", "release", "status")
 PLACEHOLDERS = ("issue", "session", "branch", "worktree", "step", "reason")
@@ -35,18 +35,50 @@ def template_problem(template: str) -> str | None:
     return None
 
 
-def read(profile_path: str | Path) -> dict[str, str]:
-    """The valid hooks of the profile, read leniently ({} when there are none or the file
-    cannot be read; `profile check` reports what is wrong)."""
+def timeout() -> float:
+    """The hook timeout in seconds: `LF_CLAIM_HOOK_TIMEOUT` (a positive float), else 60."""
     try:
-        data = yaml.safe_load(Path(profile_path).read_text(encoding="utf-8"))
-        given = data["claim_hooks"]
-        return {
-            k: v for k, v in given.items()
-            if k in KEYS and isinstance(v, str) and template_problem(v) is None
-        }
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError):
-        return {}
+        value = float(os.environ.get("LF_CLAIM_HOOK_TIMEOUT", ""))
+    except ValueError:
+        return TIMEOUT
+    return value if value > 0 else TIMEOUT
+
+
+def hooks_of(
+    repo: str | None, profile_path: str | None, repos_file: str | None = None,
+    use_list: bool = True,
+) -> tuple[dict[str, str], Path | None]:
+    """The hooks that apply to `repo` and the clone they run in.
+
+    When the repositories list has an entry for `repo`, that entry decides: the hooks of the
+    profile in its clone, or none (no clone key, a missing folder, no profile or no hooks; the
+    missing folder is named once on stderr). Without an entry, or without a list, the profile
+    at `profile_path` (default `.factory/factory.yaml`) applies, run in its own clone.
+    `use_list=False` (`pick --repo`, repositories named by hand) skips the list.
+    """
+    from factory_tools import claims, profile  # profile imports this module
+
+    path = Path(profile_path or ".factory/factory.yaml")
+    if repo and use_list:
+        listed = Path(repos_file or os.environ.get("LF_REPOS_FILE") or claims.REPOS_FILE)
+        try:
+            entries = claims._parse_repos_file(listed)
+        except (OSError, ValueError):
+            entries = []
+        entry = next((e for e in entries if e["repo"].lower() == repo.lower()), None)
+        if entry is not None:
+            clone = entry.get("clone")
+            if not clone:
+                return {}, None
+            if not Path(clone).is_dir():
+                print(f"claim hooks: the clone folder {clone} of {repo} is missing",
+                      file=sys.stderr)
+                return {}, None
+            path = Path(clone) / ".factory" / "factory.yaml"
+    loaded, _ = profile.load_profile(path)
+    if loaded is None or not loaded.claim_hooks:
+        return {}, None
+    return dict(loaded.claim_hooks), root_of(path)
 
 
 def root_of(profile_path: str | Path) -> Path:
@@ -59,17 +91,18 @@ def run(template: str, values: dict[str, str], root: Path) -> int | str:
     command that cannot start)."""
     from factory_tools.claims import no_window  # claims imports this module
 
+    limit = timeout()
     try:
         argv = [
             _PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)), arg)
             for arg in shlex.split(template)
         ]
         done = subprocess.run(
-            argv, cwd=root, capture_output=True, timeout=TIMEOUT, check=False,
-            creationflags=no_window(),
+            argv, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, timeout=limit, check=False, creationflags=no_window(),
         )
     except subprocess.TimeoutExpired:
-        return f"timed out after {TIMEOUT} s"
+        return f"timed out after {limit:g} s"
     except (OSError, ValueError) as exc:
         return f"cannot start: {type(exc).__name__}"
     return done.returncode
@@ -80,8 +113,11 @@ def describe(result: int | str) -> str:
 
 
 def for_args(args: Any, name: str) -> tuple[str, Path] | None:
-    """The template of hook `name` and the clone it runs in, from the profile `--profile`
-    names (default: that of the working directory); None when there is none."""
-    path = getattr(args, "profile", None) or ".factory/factory.yaml"
-    template = read(path).get(name)
-    return (template, root_of(path)) if template else None
+    """The template of hook `name` and the clone it runs in for the command's `--repo`
+    (see `hooks_of`); None when there is none."""
+    hooks, root = hooks_of(
+        getattr(args, "repo", None), getattr(args, "profile", None),
+        getattr(args, "repos_file", None),
+    )
+    template = hooks.get(name)
+    return (template, root) if template and root else None
