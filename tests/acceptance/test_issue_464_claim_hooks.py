@@ -37,6 +37,8 @@ from test_issue_12_claims import FACTORY, SITECUSTOMIZE, World
 from test_issue_141_pick_order import READY, issue
 from test_issue_141_pick_order import World as PickBase
 
+pytestmark = pytest.mark.xdist_group("process-trees")
+
 FAKE_HOOKS = Path(__file__).resolve().parent / "fake_gh_claim_hooks.py"
 EXE = Path(sys.executable).as_posix()
 DOC = ROOT / "docs" / "profile.md"
