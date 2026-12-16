@@ -277,6 +277,7 @@ HEARTBEAT_S = 60  # publish at least this often even when nothing changed
 MIN_GAP_S = 15  # at most one push per 15 s, even when the content keeps changing
 BACKOFF_S = 90  # after a failed push, wait this long before trying again
 _CTRL = re.compile(r"[\x00-\x1f\x7f]")
+_INVISIBLE = re.compile("[\ufeff\u202a-\u202e\u2066-\u2069]")  # BOM, bidi overrides and isolates
 _SLUG = re.compile(r"^[\w .:/#()+\-]{1,60}$", re.UNICODE)
 _SCRUB_FIXED = [
     (re.compile(r"(?<!\d\.)(?<!\d)\d{1,3}(?:\.\d{1,3}){3}(?!\.?\d)"), "<ip>"),
@@ -289,7 +290,10 @@ _SCRUB_FIXED = [
     (re.compile(r"(?<![A-Z0-9])A(?:KI|SI)A[0-9A-Z]{16}(?![A-Z0-9])"), "<redacted>"),
 ]
 _SCRUB_PATHS = [
-    (re.compile(r"(?:[A-Za-z]:\\|/(?:root|home|Users|etc|var|tmp|opt|srv|c)/)\S*"), "<path>"),
+    # a drive path (either slash, folder names may hold spaces) or a POSIX root
+    (re.compile(r"(?<![A-Za-z])[A-Za-z]:(?:\\|/(?!/))(?:[\w .~()+@-]*[\\/])*\S*"), "<path>"),
+    (re.compile(r"/(?:root|home|Users|etc|var|tmp|opt|srv|c|mnt|media|usr|proc|dev|run|snap"
+                r"|Volumes|private)/\S*"), "<path>"),
     (re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_-])"), "<redacted>"),
 ]
 
@@ -341,7 +345,7 @@ def events_path() -> Path:
 def clean(text: str, limit: int = DETAIL_MAX) -> str:
     """Untrusted text: no control characters, capped. The page renders it as text only."""
     # scrubbed before the cut (whole forms become placeholders), and again by `render`
-    text = scrub(_CTRL.sub(" ", text or "").strip())
+    text = scrub(_CTRL.sub(" ", _INVISIBLE.sub("", text or "")).strip())
     if len(text) <= limit:
         return text
     cut = text[: limit - 1]
