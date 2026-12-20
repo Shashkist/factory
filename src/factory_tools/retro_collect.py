@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_tools import debt as debt_mod
-from factory_tools import pick, retro
+from factory_tools import pick, progress, retro
 from factory_tools import profile as profile_mod
 
 JSON_NAME = "retro-facts.json"
@@ -48,6 +48,11 @@ _ACTION = re.compile(r"Verify by:\s*(\S+)\s*(<=|>=|==|!=|<|>)\s*(-?\d+(?:\.\d+)?
 _REF = re.compile(r"(?<![^\s(\[])([A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*)#(\d+)")
 _BARE = re.compile(r"(?<![\w/.-])#(\d+)")
 _HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*$")
+
+
+def _stderr(text: str | None) -> str:
+    """Raw tool stderr, never echoed as is: the shared scrub (paths, hosts, emails) first."""
+    return progress.scrub((text or "").strip())
 
 
 def scrub(text: str) -> str:
@@ -95,9 +100,9 @@ def _gh(*args: str) -> Any:
             ["gh", *args], capture_output=True, text=True, encoding="utf-8", errors="replace"
         )
     except OSError as exc:
-        raise retro.NoVerdict(f"gh {what} failed: {exc}") from exc
+        raise retro.NoVerdict(f"gh {what} failed: {_stderr(str(exc))}") from exc
     if r.returncode != 0:
-        raise retro.NoVerdict(f"gh {what} failed: {(r.stderr or '').strip()}")
+        raise retro.NoVerdict(f"gh {what} failed: {_stderr(r.stderr)}")
     text, pos, out = r.stdout, 0, []
     dec = json.JSONDecoder()
     try:
@@ -457,9 +462,9 @@ def _git(root: Path, *args: str) -> str:
         r = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True,
                            encoding="utf-8", errors="replace")  # fmt: skip
     except OSError as exc:
-        raise retro.NoVerdict(f"git {args[0]} failed: {exc}") from exc
+        raise retro.NoVerdict(f"git {args[0]} failed: {_stderr(str(exc))}") from exc
     if r.returncode != 0:
-        raise retro.NoVerdict(f"git {args[0]} failed: {(r.stderr or '').strip()}")
+        raise retro.NoVerdict(f"git {args[0]} failed: {_stderr(r.stderr)}")
     return r.stdout
 
 
