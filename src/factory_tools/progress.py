@@ -282,24 +282,28 @@ _SLUG = re.compile(r"^[\w .:/#()+\-]{1,60}$", re.UNICODE)
 # Path segments, each with its separator, then the last segment. A segment may hold any character
 # Windows allows in a name (not \ / : * ? " < > | or a line break), spaces included. The last
 # segment is cut at its first space: a regex cannot tell a name with spaces from the prose after it.
-_SEGS = r'(?:[^\\/:*?"<>|\r\n]+[\\/])*\S*'
+_SEGS = r'(?:[^\\/:*?"<>|\r\n]+[\\/]+)*\S*'
 _SCRUB_FIXED = [
     (re.compile(r"(?<!\d\.)(?<!\d)\d{1,3}(?:\.\d{1,3}){3}(?!\.?\d)"), "<ip>"),
     (re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), "<email>"),
     # any other scheme (sftp, smb, file, s3, ssh, redis ...); http(s) is decided by `other` below
-    (re.compile(r"(?<![a-z+.-])(?!https?://)[a-z][a-z0-9+.-]*://\S*", re.IGNORECASE), "<url>"),
-    (re.compile(r"(?<![\w/])(?<![A-Za-z]:)//[\w.-]+\S*"), "<url>"),  # scheme-relative //host/x
+    (re.compile(r"(?<![a-z+.-])file:/{2}[^\s/]*(?:/+(?:[A-Za-z]:)?[\\/]*" + _SEGS + ")?",
+                re.IGNORECASE), "<path>"),
+    (re.compile(r"(?<![a-z+.-])(?!https?://)[a-z][a-z0-9+.-]+://\S*", re.IGNORECASE), "<url>"),
+    # scheme-relative //host/x, also a forward-slash UNC path //server/share/First Last/x
+    (re.compile(r"(?<![\w/])(?<![A-Za-z]:)//[\w.-]+[^\s\\/]*(?:[\\/]+" + _SEGS + ")?"), "<url>"),
     # UNC: two slashes of either kind, at least one a backslash, then the host
     # (also the \\?\ and \\.\ long forms, whose host is a drive)
-    (re.compile(r"(?:\\[\\/]|/\\)(?:[.?][\\/][A-Za-z]:|[^\s\\/]+)(?:[\\/]" + _SEGS + ")?"),
+    (re.compile(r"(?<![\\/\w:])(?=[\\/]*\\)[\\/]{2,}(?:[.?][\\/]+[A-Za-z]:|[^\s\\/]+)"
+                r"(?:[\\/]+" + _SEGS + ")?"),
      "<path>"),
     (re.compile(r"(?<![A-Z0-9])A(?:KI|SI)A[0-9A-Z]{16}(?![A-Z0-9])"), "<redacted>"),
 ]
 _SCRUB_PATHS = [
     # a drive path (either slash, folder names may hold spaces) or a POSIX root
-    (re.compile(r"(?<![A-Za-z])[A-Za-z]:(?:\\|/(?!/))" + _SEGS), "<path>"),
+    (re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/]+" + _SEGS), "<path>"),
     (re.compile(r"/(?:root|home|Users|etc|var|tmp|opt|srv|c|mnt|media|usr|proc|dev|run|snap"
-                r"|Volumes|private)/" + _SEGS), "<path>"),
+                r"|Volumes|private)[\\/]+" + _SEGS), "<path>"),
     (re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_-])"), "<redacted>"),
 ]
 

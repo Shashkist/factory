@@ -500,6 +500,8 @@ def _directory_problem(rel: str) -> str | None:
         or rel.endswith(("/", "\\"))
         or re.search(r"(?:^|[/\\])\.{1,2}$", rel)
         or (last != "" and not last.strip(". "))  # Windows drops trailing dots and spaces
+        or not last.strip()  # whitespace only, ASCII or not
+
     ):
         return "must name a file, not a directory"
     return None
