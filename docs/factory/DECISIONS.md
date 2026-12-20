@@ -2564,3 +2564,17 @@ A fresh reviewer verifies round 3 at the new head, re-running round 2's repros (
 **Revert.** Allow batch-file hooks again and let `--repo` keep the working directory's status hook (D166 as built in #511).
 
 Decides: #464 review round 2 findings 1, 2, 6 and 8
+
+## D168 · #499: review round 1 of #513: one path segment rule for every path form, the last-segment limit, Windows trailing dots and spaces (amends D160)
+
+**Decision (2026-12-20, pass lf-m7r2).** Review round 1 of #513 (CHANGES at 85e7e5c) found that only the drive-letter rule of `progress.scrub` tolerates spaces: a POSIX-root path (`/c/Users/First Last/...`, `/Users/First Last/...`, `/mnt/data/First Last/...`), a UNC path and a `\\?\` long path still leak everything after the first space, and the drive rule's segment class misses names such as `Jo O'Neil Smith`. Round 2 fixes this on a `-5` branch, exam cases first (L1):
+1. **One segment pattern** shared by the drive, POSIX-root and UNC rules, accepting any character Windows allows in a name (not `\ / : * ? " < > |` or a line break), with spaces inside folder names.
+2. **The last segment stays cut at its first space.** A regex cannot tell `My Secret Notes.txt` from the prose after a path; a name with spaces in the last segment leaks its later words. The other direction is accepted: prose up to a later slash is swallowed into `<path>`, which only hides more.
+3. **`retro_collect` scrubs `OSError` text too** (the `gh ... failed` and `git ... failed` lines), through the same path scrub.
+4. **`owner_files.decisions` refuses a last name made only of dots and spaces** (`docs/...`, `docs/ `, `...`, whitespace only): Windows drops trailing dots and spaces, so these name a folder there. `docs/profile.md` says so.
+The three notes left in #499's comments (a directory `--profile`, profile text that looks like a path, a denied retros listing) and round 1's minor note 6 (`render` and the extra bidi marks) move to **#514**; #499 closes with this PR.
+**Why.** Criterion 1 asks for a whole path "also with spaces in a folder name" and names POSIX roots in the same sentence; Git Bash paths on the owner's Windows laptop are POSIX-root paths.
+**Alternatives.** Scrub everything after a path root to the end of the line (hides the message's useful tail); merge and fix later (criterion 1 is not met).
+**Revert.** Go back to the drive-only space rule of 85e7e5c.
+
+Decides: #513 review round 1 findings 1-4
