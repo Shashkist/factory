@@ -299,7 +299,9 @@ class _Validator:
         owner = d.owner
         if "decisions" in m:
             decisions = self.string(m["decisions"], _join(path, "decisions"), True) or ""
-            if decisions and (msg := _inside_problem(decisions)) is not None:
+            if decisions and (
+                msg := _inside_problem(decisions) or _directory_problem(decisions)
+            ) is not None:
                 self.err(_join(path, "decisions"), msg)
         if "owner" in m:
             owner = self.string(m["owner"], _join(path, "owner"), True) or ""
@@ -480,6 +482,28 @@ def _inside_problem(rel: str) -> str | None:
                 return "must stay inside the repository root (a '..' segment leaves it)"
         elif part not in ("", "."):
             depth += 1
+    return None
+
+
+def _directory_problem(rel: str) -> str | None:
+    """Why a relative path names a directory, not a file, else None (#499)."""
+    parts: list[str] = []
+    for part in re.split(r"[/\\]", rel):
+        if part == "..":
+            if parts:
+                parts.pop()
+        elif part not in ("", "."):
+            parts.append(part)
+    last = re.split(r"[/\\]", rel)[-1]
+    if (
+        not parts
+        or rel.endswith(("/", "\\"))
+        or re.search(r"(?:^|[/\\])\.{1,2}$", rel)
+        or (last != "" and not last.strip(". "))  # Windows drops trailing dots and spaces
+        or not last.strip()  # whitespace only, ASCII or not
+
+    ):
+        return "must name a file, not a directory"
     return None
 
 
