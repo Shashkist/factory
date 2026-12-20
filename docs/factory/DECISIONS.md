@@ -2578,3 +2578,15 @@ The three notes left in #499's comments (a directory `--profile`, profile text t
 **Revert.** Go back to the drive-only space rule of 85e7e5c.
 
 Decides: #513 review round 1 findings 1-4
+
+## D169 · #499: review round 2 of #515 (the last): separator runs and forward-slash UNC fixed after the round, exam cases and the notes go to #516 (amends D168)
+
+**Decision (2026-12-20, pass lf-w5j3).** Review round 2 of #515 (CHANGES at b5df2a3) found two path forms that still leak folder words after a space. The first is a run of separators: `str(OSError)` prints backslashes doubled, and `_SEGS` wants a name character before each separator. The second is forward-slash UNC and scheme forms: `//server/share/...`, `//wsl$/...`, `file:///C:/...` and `C://...` end at `\S*`. Round 2 was the last review round, and a third re-sequence for exam cases is what L11 says not to do. So:
+1. **A code commit on the same branch** accepts `[\\/]+` wherever a separator is expected and gives the scheme-relative and `file:` rules the shared segment tail. It also refuses whitespace-only `owner_files.decisions` last names (non-blocking finding 5). Unit cases under `tests/unit/` cover the commit, built from a real `str(OSError)`.
+2. **A fresh reviewer verifies that commit**, and its verdict is posted as `Review round 2: APPROVE|CHANGES at <new head>`. The merge gate runs with `--decisions`.
+3. **The exam cases for both forms**, plus non-blocking findings 3 (any one-letter Git Bash root, `/workspace`, `/data`), 4 (a left boundary so relative paths stay as they are) and 6 (`_stderr` cleans ANSI and bidi), go to **#516** (p3).
+**Why.** Both leaks put a person's folder name on the public progress page, so they cannot wait for #516. The exam integrity rule refuses an exam commit after code on this branch, so the exam cases need their own issue.
+**Alternatives.** A `-6` branch with exam cases first, which is a third re-sequence (L11). Or merge as is and fix in #516, which leaves a known leak live.
+**Revert.** Drop the fix commit; #516 then carries the fix as well.
+
+Decides: #515 review round 2 findings 1, 2 and 5; findings 3, 4 and 6 -> #516
